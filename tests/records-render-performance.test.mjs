@@ -5,7 +5,18 @@ const {MinutesTree}=await load('apps/web/src/components/MinutesViews.tsx');
 const {applyRecordDelta}=await load('apps/web/src/record-subscription.ts');const {Transcript}=await load('apps/web/src/components/Transcript.tsx');const {updateMinutesDraftItem}=await load('apps/web/src/components/Minutes.tsx');
 const delta=(cursor,changes={})=>({baseCursor:String(cursor),cursor:String(cursor+1),set:{pendingChunks:1},remove:[],segments:{upsert:[],remove:[],...changes}});
 test('metadata delta preserves segment collection identity and prior objects',()=>{const record={cursor:'1',segments:[{id:'a',text:'original'}],title:'same'};const next=applyRecordDelta(record,delta(1));assert.equal(next.segments,record.segments);assert.notEqual(next,record);assert.equal(next.segments[0],record.segments[0]);assert.equal(next.cursor,'2');});
-test('actual upsert/remove/order still replace collection without mutating previous data',()=>{const record={cursor:'1',segments:[{id:'a',text:'original'},{id:'b',text:'keep'}]};const next=applyRecordDelta(record,delta(1,{upsert:[{id:'a',text:'changed'}],order:['b','a']}));assert.notEqual(next.segments,record.segments);assert.equal(next.segments[0],record.segments[1]);assert.equal(next.segments[1].text,'changed');assert.equal(record.segments[0].text,'original');const removed=applyRecordDelta(record,delta(1,{remove:['a']}));assert.deepEqual([...removed.segments].map(s=>s.id),['b']);assert.equal(applyRecordDelta(record,delta(1,{order:[]})).segments.length,0);});
+test('actual upsert/remove/order still replace collection without mutating previous data',()=>{const record={cursor:'1',segments:[{id:'a',text:'original'},{id:'b',text:'keep'}]};const next=applyRecordDelta(record,delta(1,{upsert:[{id:'a',text:'changed'}],order:['b','a']}));assert.notEqual(next.segments,record.segments);assert.equal(next.segments[0],record.segments[1]);assert.equal(next.segments[1].text,'changed');assert.equal(record.segments[0].text,'original');const removed=applyRecordDelta(record,delta(1,{remove:['a']}));assert.deepEqual([...removed.segments].map(s=>s.id),['b']);assert.equal(applyRecordDelta(record,delta(1,{remove:['a','b'],order:[]})).segments.length,0);});
+test('incompatible segment deltas require snapshot recovery without corrupting the current collection', () => {
+ const record = {cursor:'1',segments:[{id:'a'},{id:'b'}]};
+ for (const changes of [
+  {order:['a','missing']}, {order:['a','a']}, {order:['a']}, {order:[]},
+  {upsert:null}, {upsert:[null]}, {remove:null}, {order:{length:2}},
+ ]) {
+  assert.equal(applyRecordDelta(record, delta(1, changes)), null);
+  assert.deepEqual(record.segments.map(segment => segment.id), ['a','b']);
+ }
+ assert.equal(applyRecordDelta(record, {...delta(1),remove:['segments']}), null);
+});
 const segment=(id,revision=1)=>({id,revision,startMs:0,endMs:1000,speaker:'synthetic',text:'synthetic',sourceId:'source'});const render=(segments,topics)=>renderToStaticMarkup(React.createElement(Transcript,{record:{id:'synthetic',capture:'completed',sources:[],speakers:[],segments,transcriptRevision:1,liveMinutes:{transcriptRevision:1,topics}},highlighted:'',save:async()=>true}));
 test('topic index keeps first match and overlap membership semantics',()=>{const a=segment('a'),b=segment('b'),ref=s=>({segmentId:s.id,revision:s.revision});const html=render([a,b],[{title:'First-topic',summary:'first',evidence:[ref(a)]},{title:'Second-topic',summary:'second',evidence:[ref(a),ref(b)]}]);assert.match(html,/First-topic/);assert.doesNotMatch(html,/Second-topic/,'b belongs to second but previous a is also second member, so no new chapter header');});
 test('topic evidence is keyed by both segment ID and revision',()=>{const html=render([segment('a',2)],[{title:'Stale-topic',summary:'old',evidence:[{segmentId:'a',revision:1}]}]);assert.doesNotMatch(html,/Stale-topic/);});

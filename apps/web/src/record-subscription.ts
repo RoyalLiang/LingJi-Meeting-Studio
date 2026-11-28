@@ -124,17 +124,38 @@ export function subscribeToRecord<T extends { cursor: string }>(options: Subscri
 
 export function applyRecordDelta<T extends {cursor:string;segments:{id:string}[]}>(record:T,input:unknown):T|null {
   const delta=input as {baseCursor:string;cursor:string;set:Partial<T>;remove:string[];segments:{upsert:T['segments'];remove:string[];order?:string[]}};
-  if(!delta || !/^\d{1,20}$/.test(delta.cursor))return null;
-  if(BigInt(delta.cursor)<=BigInt(record.cursor))return record;
-  if(delta.baseCursor!==record.cursor || !delta.set || !delta.segments)return null;
-  let nextSegments=record.segments;
-  if(delta.segments.remove.length || delta.segments.upsert.length || delta.segments.order !== undefined){
-    const segments=new Map(record.segments.map(segment=>[segment.id,segment]));
-    for(const id of delta.segments.remove)segments.delete(id);
-    for(const segment of delta.segments.upsert)segments.set(segment.id,segment);
-    nextSegments=(delta.segments.order ? delta.segments.order.map(id=>segments.get(id)) : [...segments.values()]) as T['segments'];
+  if (!delta || typeof delta.cursor !== 'string' || !/^\d{1,20}$/.test(delta.cursor)) return null;
+  if (BigInt(delta.cursor) <= BigInt(record.cursor)) return record;
+  const {set, remove, segments: changes} = delta;
+  if (delta.baseCursor !== record.cursor || !set || typeof set !== 'object' || Array.isArray(set) ||
+      !Array.isArray(remove) || !remove.every(key => typeof key === 'string' && key !== 'cursor' && key !== 'segments') ||
+      !Array.isArray(changes?.upsert) || !Array.isArray(changes.remove)) return null;
+
+  let nextSegments = record.segments;
+  const {upsert, remove: removed, order} = changes;
+  if (removed.length || upsert.length || order !== undefined) {
+    const segments = new Map(record.segments.map(segment => [segment.id, segment]));
+    for (const id of removed) {
+      if (typeof id !== 'string') return null;
+      segments.delete(id);
+    }
+    for (const segment of upsert) {
+      if (typeof segment?.id !== 'string' || !segment.id) return null;
+      segments.set(segment.id, segment);
+    }
+    if (order === undefined) nextSegments = [...segments.values()];
+    else {
+      if (!Array.isArray(order) || order.length !== segments.size) return null;
+      nextSegments = [];
+      for (const id of order) {
+        const segment = segments.get(id);
+        if (!segment) return null;
+        nextSegments.push(segment);
+        segments.delete(id);
+      }
+    }
   }
-  const next={...record,...delta.set,cursor:delta.cursor,segments:nextSegments};
-  for(const key of delta.remove)delete (next as Record<string,unknown>)[key];
+  const next={...record,...set,cursor:delta.cursor,segments:nextSegments};
+  for(const key of remove)delete (next as Record<string,unknown>)[key];
   return next as T;
 }

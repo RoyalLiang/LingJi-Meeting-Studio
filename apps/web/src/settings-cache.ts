@@ -6,9 +6,9 @@ export function createSettingsCache(generation:()=>number,now:()=>number=Date.no
   async read<T>(path:string,fetcher:()=>Promise<T>,signal?:AbortSignal):Promise<T>{
    const current=generation();if(auth!==current){auth=current;revision++;entries.clear();}
    signal?.throwIfAborted();let entry=entries.get(path);
-   if(!entry||now()-entry.at>3000){
+   if(!entry||(!entry.pending&&now()-entry.at>3000)){
     entry={at:now(),revision};const selected=entry;entries.set(path,entry);
-    selected.pending=fetcher().then(value=>{if(auth===current&&revision===selected.revision&&entries.get(path)===selected){selected.value=structuredClone(value);selected.pending=undefined;}return value;}).catch(error=>{if(entries.get(path)===selected)entries.delete(path);throw error;});
+    selected.pending=fetcher().then(value=>{if(auth===current&&revision===selected.revision&&entries.get(path)===selected){selected.value=structuredClone(value);selected.at=now();selected.pending=undefined;}return value;}).catch(error=>{if(entries.get(path)===selected)entries.delete(path);throw error;});
    }
    const pending=entry.pending||Promise.resolve(entry.value);
    if(!signal){const value=await pending;if(generation()!==current)throw new DOMException('Session changed','AbortError');return structuredClone(value) as T;}

@@ -7,6 +7,25 @@ test('settings cache coalesces reads, rejects stale auth and never revives pre-s
  cache.invalidate();const stale=cache.read('/settings/providers',fetcher);cache.invalidate();finish({value:'stale'});await stale;const fresh=cache.read('/settings/providers',fetcher);finish({value:'saved'});assert.equal((await fresh).value,'saved');assert.equal(calls,3);
  cache.invalidate();const oldAccount=cache.read('/settings/providers',fetcher);generation++;finish({value:'other-account'});await assert.rejects(oldAccount,{name:'AbortError'});
 });
+test('settings cache keeps a slow request in flight and starts expiry on success', async () => {
+ const {createSettingsCache} = await compile('apps/web/src/settings-cache.ts');
+ let now = 0, calls = 0;
+ const response = Promise.withResolvers();
+ const cache = createSettingsCache(() => 1, () => now);
+ const fetcher = () => {calls++; return response.promise;};
+ const first = cache.read('/settings/providers', fetcher);
+ now = 4500;
+ const second = cache.read('/settings/providers', fetcher);
+ response.resolve({value:'saved'});
+ await Promise.all([first, second]);
+ assert.equal(calls, 1);
+ now += 3000;
+ assert.equal((await cache.read('/settings/providers', fetcher)).value, 'saved');
+ assert.equal(calls, 1);
+ now++;
+ await cache.read('/settings/providers', fetcher);
+ assert.equal(calls, 2);
+});
 test('checking updates does not start downloading; download and installation are explicit separate actions',async()=>{
  const jsx=(type,props)=>({type,props:props||{}}),proxy=new Proxy({},{get:(_,name)=>name});
  const {ClientUpdateActions}=await compile('apps/web/src/components/ClientUpdates.tsx',id=>id==='react/jsx-runtime'?{jsx,jsxs:jsx}:id==='react'?{useState:()=>[false,()=>{}]}:id.endsWith('package.json')?{version:'test'}:proxy);
