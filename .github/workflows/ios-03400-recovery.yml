@@ -66,10 +66,9 @@ jobs:
           await writeFile(join(e.LINGJI_EXPORT_DIR,'export.zip'),Buffer.from(await response.arrayBuffer()));
           JS
           cd "$work"
-          printf "%s  %s\n" "8471a61439097c0ce0a0f27cfb00bf6ef6724271fd70f84b13dd0062d5067dd8" export.zip | shasum -a 256 -c -
-          printf '%s  %s\n' 0318df7d809a0c6e27f47f771344189bcbff84f67558b9719bf04062cd914206 export.zip | shasum -a 256 -c -
+          printf '%s  %s\n' 8471a61439097c0ce0a0f27cfb00bf6ef6724271fd70f84b13dd0062d5067dd8 export.zip | shasum -a 256 -c -
           unzip -p export.zip 'TM Markdown app-store/LingJi.ipa' > LingJi.ipa
-          printf '%s  %s\n' 1f904bae40b5f8ca412b398ed3e8dd57091f05ce35c576bd28600510ec4818df LingJi.ipa | shasum -a 256 -c -
+          printf '%s  %s\n' 2383fcae31220b0cf425c44b8ae4cd78d8f750e21b199c3258e98339406a45d2 LingJi.ipa | shasum -a 256 -c -
           unzip -q LingJi.ipa
           app=Payload/LingJi.app
           /usr/bin/codesign --verify --strict --deep "$app"
