@@ -1,0 +1,83 @@
+name: Upload LingJi iOS 0.3.40.0 internal candidate
+on:
+  push:
+    branches: [dev_ios_03400]
+    paths: ['.github/workflows/ios-03400-recovery.yml']
+permissions:
+  contents: read
+concurrency:
+  group: lingji-ios-03400-beta
+  cancel-in-progress: false
+jobs:
+  upload:
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      PRODUCT_SHA: 2cbe513b4b96a5c7d09584cc3e5316dbdb548b14
+      ASC_RUN: 529a46b8-1933-4cca-89e2-5ea7ae267956
+      ASC_ACTION: faa50332-d260-42d4-b2fc-94243a7f178b
+      ASC_EXPORT: c898f865-a8b6-4c30-9057-b892144798fa
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 2cbe513b4b96a5c7d09584cc3e5316dbdb548b14
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26.12.1'
+          package-manager-cache: false
+      - name: Verify and upload the signed LingJi iOS archive
+        env:
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/lingji-ios-search.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          export LINGJI_EXPORT_DIR="$work"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {writeFile} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {storeJwt} from './scripts/upload-testflight.mjs';
+          const e=process.env;
+          const token=storeJwt({privateKey:e.APPLE_API_PRIVATE_KEY,keyId:e.APPLE_API_KEY_ID,issuer:e.APPLE_API_ISSUER});
+          async function api(path) {
+            const r=await fetch('https://api.appstoreconnect.apple.com/v1/'+path,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(15000)});
+            assert.ok(r.ok,'App Store Connect returned '+r.status);
+            return (await r.json()).data;
+          }
+          const run=await api('ciBuildRuns/'+e.ASC_RUN);
+          assert.equal(run.attributes.sourceCommit.commitSha,e.PRODUCT_SHA);
+          assert.equal(run.attributes.number,15);
+          const actions=await api('ciBuildRuns/'+e.ASC_RUN+'/actions?limit=50');
+          assert.ok(actions.some(item=>item.id===e.ASC_ACTION&&item.attributes.actionType==='ARCHIVE'));
+          const artifacts=await api('ciBuildActions/'+e.ASC_ACTION+'/artifacts?limit=50');
+          assert.ok(artifacts.some(item=>item.id===e.ASC_EXPORT&&item.attributes.fileType==='ARCHIVE_EXPORT'));
+          const archive=await api('ciArtifacts/'+e.ASC_EXPORT);
+          const url=new URL(archive.attributes.downloadUrl);
+          assert.equal(url.protocol,'https:');
+          const response=await fetch(url,{signal:AbortSignal.timeout(60000)});
+          assert.ok(response.ok,'Apple artifact host returned '+response.status);
+          await writeFile(join(e.LINGJI_EXPORT_DIR,'export.zip'),Buffer.from(await response.arrayBuffer()));
+          JS
+          cd "$work"
+          printf "%s  %s\n" "8471a61439097c0ce0a0f27cfb00bf6ef6724271fd70f84b13dd0062d5067dd8" export.zip | shasum -a 256 -c -
+          printf '%s  %s\n' 0318df7d809a0c6e27f47f771344189bcbff84f67558b9719bf04062cd914206 export.zip | shasum -a 256 -c -
+          unzip -p export.zip 'TM Markdown app-store/LingJi.ipa' > LingJi.ipa
+          printf '%s  %s\n' 1f904bae40b5f8ca412b398ed3e8dd57091f05ce35c576bd28600510ec4818df LingJi.ipa | shasum -a 256 -c -
+          unzip -q LingJi.ipa
+          app=Payload/LingJi.app
+          /usr/bin/codesign --verify --strict --deep "$app"
+          /usr/bin/codesign -dv "$app" 2> signature.log
+          grep -Fx "TeamIdentifier=$APPLE_TEAM_ID" signature.log
+          test "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = com.tts.meeting
+          test "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = 15
+          test "$(/usr/bin/plutil -extract ITSAppUsesNonExemptEncryption raw -o - "$app/Info.plist")" = false
+          mkdir private_keys
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "private_keys/AuthKey_$APPLE_API_KEY_ID.p8"
+          xcrun altool --upload-app --type ios --file LingJi.ipa --apiKey "$APPLE_API_KEY_ID" --apiIssuer "$APPLE_API_ISSUER" --output-format json
