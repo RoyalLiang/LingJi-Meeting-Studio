@@ -1,0 +1,390 @@
+/* finesse · register=product · design-language=apple · apple-mode=spatial
+ * Jade-Sage Liquid Glass across chrome and floating overlays; reading sheets stay crisp paper. */
+
+:root {
+  --lg-surface: linear-gradient(180deg, rgb(255 255 255 / .74), rgb(245 250 247 / .58) 54%, rgb(252 255 253 / .68));
+  --lg-surface-strong: linear-gradient(180deg, rgb(255 255 255 / .88), rgb(247 251 248 / .78));
+  --lg-paper: rgb(251 252 250 / .95);
+  --lg-lens: linear-gradient(180deg, rgb(255 255 255 / .96), color-mix(in srgb, var(--accent-soft, #e4eee7) 84%, white));
+  --lg-rim: inset 0 1px 0 rgb(255 255 255 / .92), inset 0 -1px 0 rgb(36 99 79 / .07);
+  --lg-edge: rgb(38 66 52 / .14);
+  --lg-shadow: 0 12px 30px -16px rgb(24 61 49 / .22), 0 2px 6px -2px rgb(24 61 49 / .07);
+  --lg-shadow-float: 0 24px 60px -22px rgb(20 52 40 / .28), 0 4px 14px -6px rgb(20 52 40 / .1);
+  --lg-blur: blur(18px) saturate(1.48);
+}
+
+:root[data-theme="dark"] {
+  --lg-surface: linear-gradient(180deg, rgb(48 66 58 / .66), rgb(31 43 38 / .56) 54%, rgb(41 56 49 / .64));
+  --lg-surface-strong: linear-gradient(180deg, rgb(44 60 53 / .84), rgb(32 44 39 / .78));
+  --lg-paper: rgb(35 46 42 / .94);
+  --lg-lens: linear-gradient(180deg, rgb(74 102 90 / .76), rgb(51 73 63 / .72));
+  --lg-rim: inset 0 1px 0 rgb(214 244 229 / .24), inset 0 -1px 0 rgb(0 0 0 / .36);
+  --lg-edge: rgb(206 232 218 / .16);
+  --lg-shadow: 0 14px 32px -16px rgb(0 0 0 / .52);
+  --lg-shadow-float: 0 26px 64px -20px rgb(0 0 0 / .68);
+}
+
+:root[data-glass-tier="blur"] {
+  --lg-blur: blur(12px) saturate(1.22);
+}
+
+:root[data-glass-tier="opaque"] {
+  --lg-surface: linear-gradient(180deg, var(--bg, var(--phone-field, #fbfcfa)), var(--panel-2, var(--phone-panel, #f0f4f0)));
+  --lg-surface-strong: linear-gradient(180deg, var(--bg, var(--phone-field, #fbfcfa)), var(--panel-2, var(--phone-panel, #f0f4f0)));
+  --lg-paper: var(--bg, var(--phone-field, #fbfcfa));
+  --lg-blur: none;
+}
+
+/* 1. Ambient botanical-jade canvas behind floating glass surfaces */
+html:not(.recording-capsule-mode) body,
+.app-shell {
+  background:
+    radial-gradient(640px 440px at 10% 8%, var(--ambient-a), transparent 72%),
+    radial-gradient(680px 480px at 90% 92%, var(--ambient-a), transparent 74%),
+    linear-gradient(145deg, var(--page), var(--ambient-b));
+}
+
+.app-shell::before {
+  border-color: var(--lg-edge);
+  box-shadow: var(--lg-rim);
+}
+
+/* Keep the central reading surface crisp paper with a subtle specular glass rim */
+.app-shell > .workspace {
+  background: var(--lg-paper);
+  border: 1px solid var(--lg-edge);
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
+/* 2. Desktop left navigation rail & right context rail glass chrome */
+.v10-sidebar .workspace-picker-card,
+.v10-sidebar .new-record,
+.v10-sidebar .project-navigation > .button[aria-current="page"],
+.v10-sidebar .record-row.selected,
+.v10-sidebar .sidebar-account[aria-current="page"] {
+  background: var(--lg-lens);
+  border-color: var(--lg-edge);
+  box-shadow: var(--lg-rim), var(--lg-shadow);
+}
+
+.v10-sidebar .project-navigation > .button:hover,
+.v10-sidebar .record-row:hover,
+.v10-sidebar .sidebar-account:hover {
+  background: var(--lg-surface);
+  box-shadow: var(--lg-rim);
+}
+
+.workbench-context .context-item {
+  padding: 13px 15px;
+  margin-bottom: 10px;
+  border-radius: 16px;
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-surface);
+  box-shadow: var(--lg-rim), var(--lg-shadow);
+}
+
+.workbench-context .context-tabs {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  gap: 3px;
+  padding: 3px;
+  margin-bottom: 14px;
+  border-radius: 999px;
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-surface);
+  box-shadow: var(--lg-rim);
+}
+
+.workbench-context .context-tabs > button {
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 999px;
+  font-weight: 540;
+}
+
+.workbench-context .context-tabs > button[aria-current="page"] {
+  background: var(--lg-lens);
+  color: var(--accent);
+  font-weight: 620;
+  box-shadow: var(--lg-rim), 0 3px 10px -4px rgb(24 61 49 / .22);
+}
+
+/* 3. Topbar search, status pills & meeting header / audio / document tabs */
+.workspace .topbar-search,
+.workspace .meeting-focus-trigger,
+.workspace .meeting-document-tabs > div:first-child {
+  background: var(--lg-surface);
+  border: 1px solid var(--lg-edge);
+  box-shadow: var(--lg-rim), var(--lg-shadow);
+}
+
+.workspace .meeting-document-tabs {
+  background: var(--lg-surface-strong);
+  isolation: isolate;
+}
+
+.workspace .meeting-document-tabs > div:first-child button[aria-current="page"] {
+  background: var(--lg-lens);
+  color: var(--accent);
+  font-weight: 620;
+  box-shadow: var(--lg-rim), 0 3px 10px -4px rgb(24 61 49 / .24);
+}
+
+.audio-player {
+  border-radius: 18px;
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-surface);
+  box-shadow: var(--lg-rim), var(--lg-shadow);
+}
+
+.workspace .meeting-highlights {
+  border-color: var(--lg-edge);
+  background: var(--lg-surface-strong);
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
+/* 4. Workspace home, directory gallery, AI assistant, settings & account surfaces */
+.workspace-home .week-activity,
+.workspace-home .period-stats > article,
+.workspace-home .directory-stats > div,
+.workspace-home .directory-charts > section,
+.workspace-home .workspace-analysis,
+.workspace-home .directory-outcomes,
+.workspace-home .history-summaries article,
+.workspace-home .digest-bubble,
+.directory-grid > button,
+.meeting-agent-center .ma-composer,
+.meeting-agent-center .ma-run-summary > div,
+.meeting-agent-center .ma-permission,
+.settings-page .settings-section,
+.provider-module-fields,
+.account-panel,
+.account-overview-card {
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-surface);
+  box-shadow: var(--lg-rim), var(--lg-shadow);
+}
+
+.workspace-home .week-activity {
+  padding: 16px 18px 12px;
+  border-radius: 18px;
+}
+
+.surface-tabs > button[aria-current="page"] {
+  background: var(--lg-lens);
+  border-color: var(--lg-edge);
+  box-shadow: var(--lg-rim), 0 3px 10px -4px rgb(24 61 49 / .2);
+}
+
+.account-overview-banner.account-card-jade,
+.mobile-account-card.account-card-jade {
+  box-shadow: inset 0 1px 0 rgb(218 255 236 / .32), 0 16px 36px -16px rgb(16 48 38 / .48);
+}
+
+.meeting-agent-center .ma-heading,
+.meeting-agent-center .ma-navigation,
+.account-tabs.surface-tabs {
+  background: var(--lg-surface-strong);
+  isolation: isolate;
+}
+
+/* 5. Desktop login, public shared meeting, modals, popovers & toasts */
+.auth-card.glass,
+.shared-page.glass {
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-paper);
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
+.modal.glass,
+.modal {
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-surface-strong);
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
+.modal > .modal-header,
+.ma-layer .modal.glass > .modal-header,
+.ma-layer .ma-drawer-footer {
+  background: var(--lg-surface);
+}
+
+.select-menu,
+.select-popover,
+.select-options.select-portal,
+.toast.feedback-toast {
+  border-color: var(--lg-edge);
+  background: var(--lg-surface-strong);
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
+.voice-person-list > button {
+  background: var(--lg-surface);
+  border-color: var(--lg-edge);
+  box-shadow: var(--lg-rim);
+}
+
+.voice-person-list > button[aria-pressed="true"] {
+  background: var(--lg-lens);
+  box-shadow: var(--lg-rim), 0 4px 12px -6px rgb(24 61 49 / .28);
+}
+
+/* 6. Mobile app Liquid Glass shell (iOS Tier 1, Android automatically Tier 3 via data-glass-tier) */
+.quick-record-document,
+.quick-record-document body,
+.quick-mobile-app,
+.phone-auth,
+.phone-entry {
+  background:
+    radial-gradient(280px 240px at 84% 6%, color-mix(in srgb, var(--phone-accent, #24634f) 11%, transparent), transparent 72%),
+    var(--phone-paper, #edf2ee);
+}
+
+.mobile-sync-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--phone-dock-edge, var(--lg-edge));
+  background: var(--lg-surface);
+  box-shadow: var(--lg-rim);
+}
+
+.mobile-nav,
+.quick-mobile-mini {
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
+.mobile-nav-lens {
+  background: var(--lg-lens);
+  box-shadow: var(--lg-rim), 0 3px 10px -4px rgb(24 61 49 / .24);
+}
+
+.mobile-source-sheet {
+  border: 1px solid var(--phone-dock-edge, var(--lg-edge));
+  background: var(--lg-surface-strong);
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
+.phone-auth .phone-auth-card {
+  padding: 26px 22px;
+  border-radius: 26px;
+  border: 1px solid var(--phone-dock-edge, var(--lg-edge));
+  background: var(--lg-surface-strong);
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
+/* 7. Tier 1 & Tier 2 real backdrop blur ONLY on stationary chrome / floating layers (never nested) */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root:not([data-glass-tier="opaque"]) :is(
+    .v10-sidebar.is-open,
+    .workbench-context.is-open,
+    .workspace .topbar-search,
+    .workspace .meeting-focus-trigger,
+    .workspace .meeting-document-tabs,
+    .workspace .meeting-highlights,
+    .meeting-agent-center .ma-heading,
+    .meeting-agent-center .ma-navigation,
+    .account-tabs.surface-tabs,
+    .auth-card.glass,
+    .modal.glass,
+    .select-menu,
+    .select-popover,
+    .select-options.select-portal,
+    .toast.feedback-toast,
+    .minutes-follow,
+    .recording-capsule,
+    .mobile-nav,
+    .quick-mobile-mini,
+    .mobile-source-sheet,
+    .phone-auth .phone-auth-card
+  ) {
+    -webkit-backdrop-filter: var(--lg-blur);
+    backdrop-filter: var(--lg-blur);
+  }
+}
+
+/* 8. WCAG AA contrast uplift & visible focus rings (Audit Dimension 18) */
+.period-stats article[data-period="week"] { --period-tone: #614f86; }
+.period-stats article[data-period="month"] { --period-tone: #6f562e; }
+.period-stats article[data-period="year"] { --period-tone: #2f625c; }
+.summary-pill[data-tone="violet"] { color: #644886; }
+.account-card-jade .storage-total small,
+.account-card-jade .mobile-account-identity small { color: #def3e8; }
+
+.app-shell :is(input, textarea, select, .select-trigger):focus-visible,
+.modal :is(input, textarea, select, .select-trigger):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* 9. Tier 3 opaque fallback, reduced transparency, high contrast & forced colors */
+:root[data-glass-tier="opaque"] :is(
+  .glass,
+  .v10-sidebar,
+  .workbench-context,
+  .workspace .topbar-search,
+  .workspace .meeting-focus-trigger,
+  .workspace .meeting-document-tabs,
+  .workspace .meeting-highlights,
+  .modal,
+  .modal > header,
+  .modal::backdrop,
+  .select-menu,
+  .select-popover,
+  .select-options.select-portal,
+  .minutes-follow,
+  .recording-capsule,
+  .mobile-nav,
+  .quick-mobile-mini,
+  .mobile-source-sheet,
+  .phone-auth .phone-auth-card
+) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --lg-surface: linear-gradient(180deg, var(--bg, var(--phone-field, #fbfcfa)), var(--panel-2, var(--phone-panel, #f0f4f0)));
+    --lg-surface-strong: var(--bg, var(--phone-field, #fbfcfa));
+    --lg-paper: var(--bg, var(--phone-field, #fbfcfa));
+    --lg-blur: none;
+  }
+  :is(
+    .glass,
+    .modal,
+    .modal > header,
+    .modal::backdrop,
+    .select-menu,
+    .select-popover,
+    .select-options.select-portal,
+    .minutes-follow,
+    .recording-capsule,
+    .mobile-nav,
+    .quick-mobile-mini,
+    .mobile-source-sheet,
+    .phone-auth .phone-auth-card
+  ) {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --lg-edge: var(--ink-2, var(--phone-ink, #27372f));
+    --lg-blur: none;
+  }
+  :is(.workspace, .modal, .mobile-nav, .quick-mobile-mini, .recording-capsule, .mobile-source-sheet) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border: 1.5px solid var(--ink-2, var(--phone-ink, #27372f));
+  }
+}
+
+@media (forced-colors: active) {
+  :is(.workspace, .modal, .mobile-nav, .quick-mobile-mini, .recording-capsule, .account-navigation) {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+}
