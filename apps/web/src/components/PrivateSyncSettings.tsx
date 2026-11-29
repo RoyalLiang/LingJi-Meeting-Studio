@@ -7,11 +7,10 @@ import { authenticateAccount, openAccountVault, wrapAccountVault } from '../sync
 import { readDeviceVault, rememberDeviceVault, type DeviceVault } from '../sync/device';
 import { clearJournalCache, loadMeetingCopy, meetingCopies, queueMeeting, syncMeetings, type CopySummary } from '../sync/journal';
 import type { WorkspaceDirectory } from '../workspace-model';
-import { enrollPasskey, unlockPasskey } from '../sync/passkey';
 import { LIVE_AUDIO_FLUSH_THRESHOLD, acknowledgeMobileRecording, nextMobileRecording, pushLiveAudio, receiveMobileRecordings } from '../sync/mobile';
 import { receiveLiveAudio } from '../sync/mobile-desktop';
-import { Button } from './ui';
-import { ExternalLink } from './ExternalLink';
+import { Button, Modal } from './ui';
+import { AccountStorageUsageView, storageSize, type AccountStorageUsage } from './AccountStorage';
 import { FeedbackNotice } from './FeedbackNotice';
 import { MobileDirectReceive } from './MobileDirectAudio';
 import { MobileAccountDevices, MobileAccountFactor } from './MobileAccountPanels';
@@ -35,12 +34,8 @@ const accountTabs = [
 
 const desktopTabs = [
   ['overview', '概览'], ['account', '账号资料'], ['sync', '会议同步'],
-  ['devices', '设备'], ['security', '安全与恢复'], ['space', '存储'],
+  ['devices', '设备'], ['security', '安全'], ['space', '存储'],
 ] as const;
-type Usage = { meetings: number; audio: number; quota: number };
-const sizeLabel = (bytes: number) => bytes >= 1024 ** 3
-  ? (bytes / 1024 ** 3).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' GiB'
-  : (bytes / 1024 ** 2).toLocaleString('zh-CN', { maximumFractionDigits: 1 }) + ' MiB';
 
 function AccountSection({ title, children }: { title: string; children: ReactNode }) {
   return <section className="account-section">
@@ -69,14 +64,11 @@ function syncError(error: unknown) {
       invalid_credentials: '邮箱或密码有误',
       already_exists: '该邮箱已注册，请登录',
       sync_pair_unavailable: '配对已过期或已被另一台设备领取',
-      sync_challenge_expired: '通行密钥验证已过期，请重试',
-      sync_webauthn_verification_failed: '通行密钥验证未通过',
       sync_restore_conflict: '先前恢复的副本已删除或过期',
     };
     if (messages[error.code]) return messages[error.code];
   }
-  if (error instanceof DOMException && error.name === 'OperationError') return '解锁失败，请核对恢复密钥或通行密钥';
-  if (error instanceof DOMException && error.name === 'NotAllowedError') return '通行密钥验证未完成，你也可以用恢复密钥或配对解锁';
+  if (error instanceof DOMException && error.name === 'OperationError') return '无法解密同步资料，请核对恢复密钥。';
   return messageOf(error);
 }
 
@@ -123,7 +115,12 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   recording?: boolean;
 }) {
   const [tab, setTab] = useState<typeof accountTabs[number][0] | typeof desktopTabs[number][0]>(desktop ? 'overview' : 'account');
-  const [storage, setStorage] = useState<{ email: string; usage: Usage | null }>();
+  const [storage, setStorage] = useState<{ email: string; usage: AccountStorageUsage | null }>();
+  const [storageRefresh, refreshStorage] = useState(0);
+  const [reclaimOpen, setReclaimOpen] = useState(false);
+  const [reclaimBusy, setReclaimBusy] = useState(false);
+  const [reclaimError, setReclaimError] = useState('');
+  const reclaiming = useRef(false);
   const [session, setSession] = useState<Session | null>(null);
   const [register, setRegister] = useState(false);
   const [legacyPrompt, setLegacyPrompt] = useState(false);
@@ -131,7 +128,6 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   const [legacyAccount, setLegacyAccount] = useState(false);
   const [newLoginNeeded, setNewLoginNeeded] = useState(false);
   const [emptyUpgrade, setEmptyUpgrade] = useState(false);
-  const [hasPasskey, setHasPasskey] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
   const [vault, setVault] = useState<Vault>();
   const [liveAudio, setLiveAudio] = useState(false);
@@ -159,13 +155,13 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   useEffect(() => {
     if (!desktop || !visible || !online || !accountEmail || !unlocked || (tab !== 'overview' && tab !== 'space')) return;
     const controller = new AbortController();
-    void api<Usage>('/private-sync/usage', 'GET', undefined, controller.signal).then(usage => {
+    void api<AccountStorageUsage>(tab === 'space' ? '/private-sync/usage?manage=1' : '/private-sync/usage', 'GET', undefined, controller.signal).then(usage => {
       if (!controller.signal.aborted) setStorage({ email: accountEmail, usage });
     }).catch(() => {
       if (!controller.signal.aborted) setStorage({ email: accountEmail, usage: null });
     });
     return () => controller.abort();
-  }, [desktop, visible, online, accountEmail, unlocked, tab]);
+  }, [desktop, visible, online, accountEmail, unlocked, tab, storageRefresh]);
   useEffect(() => {
     onCopies?.(unlocked && accountEmail ? copies : []);
   }, [onCopies, unlocked, accountEmail, copies]);
@@ -211,7 +207,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     let local: DeviceVault | null = null;
     setLiveAudio(false);
     try {
-      const getVault = () => api<{ vault: Vault | null; account?: Envelope; legacy: boolean; hasPasskey?: boolean; emptyUpgrade?: boolean; liveAudio?: boolean; liveAudioV2?: boolean }>('/private-sync/vault', 'GET', undefined, signal);
+      const getVault = () => api<{ vault: Vault | null; account?: Envelope; legacy: boolean; emptyUpgrade?: boolean; liveAudio?: boolean; liveAudioV2?: boolean }>('/private-sync/vault', 'GET', undefined, signal);
       let remote = await getVault();
       let cloud = remote.vault;
       signal.throwIfAborted();
@@ -245,7 +241,6 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       setLiveAudio(remote.liveAudio === true);
       setLiveAudioV2(remote.liveAudioV2 === true);
       setLegacyAccount(remote.legacy);
-      setHasPasskey(remote.hasPasskey === true);
       setEmptyUpgrade(remote.emptyUpgrade === true);
       setVault(cloud);
       if (local?.vault.id === cloud.id && local.vault.salt === cloud.salt) {
@@ -577,18 +572,6 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     });
   }
 
-  function useBoundPasskey(localVault: Vault) {
-    run(async signal => {
-      try {
-        await enter({ vault: localVault, root: await unlockPasskey(localVault, signal) }, signal, true);
-      } catch (failure) {
-        if (!(failure instanceof ApiError) || failure.code !== 'sync_no_passkey') throw failure;
-        signal.throwIfAborted();
-        setHasPasskey(false);
-      }
-    });
-  }
-
   function recover(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -717,11 +700,9 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   </AccountSection>;
   const canSync = Boolean(vault && unlocked);
   const recoverAccess = vault && !unlocked && <AccountSection title="恢复访问">
-    <p>{newLoginNeeded ? '退出账号再登录，即可解锁同步。' : '可在此设备用恢复文件或已绑定的通行密钥解锁。也可以请另一台已登录且能打开同步资料的设备协助配对。'}</p>
+    <p>{newLoginNeeded ? '退出账号再登录，即可解锁同步。' : '可用恢复文件解锁，也可请另一台已解锁的设备协助配对。'}</p>
     <details className="sync-options">
       <summary>其他恢复方式</summary>
-      {!desktop && hasPasskey && typeof PublicKeyCredential !== 'undefined' &&
-        <Button disabled={!online || busy} onClick={() => useBoundPasskey(vault)}>使用已绑定的通行密钥</Button>}
       <details className="sync-options">
         <summary>从旧设备配对</summary>
         <form className="sync-form" onSubmit={useInvitation}>
@@ -752,11 +733,25 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   }
 
   const usage = storage?.email === accountEmail ? storage?.usage : undefined;
-  const usageView = usage && usage.quota > 0 ? <>
-    <div className="account-usage-label"><span>同步存储</span><b>{sizeLabel(usage.meetings + usage.audio)} / {sizeLabel(usage.quota)}</b></div>
-    <meter aria-label="同步存储用量" min={0} max={usage.quota} value={Math.min(usage.meetings + usage.audio, usage.quota)}/>
-    <small>会议与纪要 {sizeLabel(usage.meetings)} · 手机录音 {sizeLabel(usage.audio)}</small>
-  </> : <small role="status">{!online ? '联网后查看用量' : !unlocked ? '解锁后查看用量' : usage === null ? '暂时无法读取用量' : '正在读取用量…'}</small>;
+  const usageStatus = <small role="status">{!online ? '联网后查看用量' : !unlocked ? '解锁后查看用量' : usage === null ? '暂时无法读取用量' : '正在读取用量…'}</small>;
+  const signOut = () => run(async signal => {
+    if (!session) return;
+    await api('/private-sync/session', 'DELETE', undefined, signal);
+    lock(); setNotice(''); setSession({ ...session, email: null }); accountChanged?.(null);
+    setVault(undefined); setLegacyAccount(false); setNewLoginNeeded(false); setProfile(''); setName(''); setShowLogin(false); setTab('overview');
+  });
+  async function reclaimAudio() {
+    if (reclaiming.current) return;
+    reclaiming.current = true;
+    setReclaimBusy(true); setReclaimError('');
+    try {
+      const result = await api<{ reclaimed: number }>('/private-sync/usage/reclaim-audio', 'POST', {});
+      setReclaimOpen(false);
+      setNotice(result.reclaimed ? '已释放 ' + storageSize(result.reclaimed) : '暂无可清理的录音传输副本');
+      refreshStorage(value => value + 1);
+    } catch (failure) { setReclaimError(syncError(failure)); }
+    finally { reclaiming.current = false; setReclaimBusy(false); }
+  }
   return <div className={desktop ? 'sync-settings account-desktop' : 'sync-settings'} aria-label="个人中心">
     {desktop && <section className="account-overview-banner" aria-label="账号概览">
       <div>
@@ -764,9 +759,12 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
           <span className="account-avatar" aria-hidden="true">{(profile.trim() || accountEmail || '').slice(0, 1).toUpperCase() || <User size={18}/>}</span>
           <div className="sync-intro"><h2>{profile || '个人账号'}</h2><span title={accountEmail ?? undefined}>{accountEmail}</span></div>
         </div>
-        <Button className="account-profile-action" onClick={() => setTab('account')}>编辑资料</Button>
+        <div className="account-overview-actions">
+          <Button className="account-profile-action" onClick={() => setTab('account')}>编辑资料</Button>
+          <Button className="account-profile-action" variant="ghost" disabled={!online || busy} onClick={signOut}><SignOut size={16}/>退出账号</Button>
+        </div>
       </div>
-      <div className="account-usage">{usageView}</div>
+      <div className="account-usage">{usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage} compact/> : usageStatus}</div>
     </section>}
     <nav className="surface-tabs account-tabs" aria-label="个人中心分类">
       {(desktop ? desktopTabs : accountTabs).map(([id, label]) => <button type="button" key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>{label}</button>)}
@@ -787,7 +785,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       </section>
       <section className="account-overview-card">
         <header><h2>已登录设备</h2><Button variant="ghost" onClick={() => setTab('devices')}>管理设备</Button></header>
-        {visible && online ? <MobileAccountDevices desktop summary/> : <p className="account-card-empty">联网后查看设备</p>}
+        {visible && online ? <MobileAccountDevices key={accountEmail} desktop summary/> : <p className="account-card-empty">联网后查看设备</p>}
       </section>
     </div>}
     {feedback}
@@ -804,10 +802,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
           <label>显示名称<input autoComplete="nickname" maxLength={60} value={name} disabled={!online || busy} onChange={event => setName(event.target.value)}/></label>
           <Button type="submit" disabled={!online || busy || name.trim() === profile}>保存</Button>
         </form>
-        {desktop && session && <Button className="account-sign-out" variant="ghost" disabled={!online || busy} onClick={() => run(async signal => {
-          await api('/private-sync/session', 'DELETE', undefined, signal);
-          lock(); setSession({ ...session, email: null }); accountChanged?.(null); setVault(undefined); setLegacyAccount(false); setNewLoginNeeded(false); setProfile(''); setName(''); setShowLogin(false); setTab('overview');
-        })}><SignOut size={16}/>退出账号</Button>}
+
       </AccountSection>
     </div>
     <div hidden={tab !== (desktop ? 'sync' : 'account')}>
@@ -850,34 +845,24 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       </AccountSection>}
     </div>
     {desktop && tab === 'devices' && <AccountSection title="已登录设备">
-      {visible && online ? <MobileAccountDevices desktop/> : <p className="account-muted">联网后查看设备。</p>}
-      {unlocked && <Button disabled={busy || !online} onClick={() => { setTab('security'); pair(); }}>配对新设备</Button>}
+      {visible && online ? <MobileAccountDevices key={accountEmail} desktop/> : <p className="account-muted">联网后查看设备。</p>}
+      {unlocked && <div className="sync-actions">
+        {!invitation && <Button disabled={busy || !online} onClick={pair}>配对新设备</Button>}
+        {backup && <Button variant="ghost" onClick={() => downloadKit(backup)}>下载恢复文件</Button>}
+      </div>}
+      {invitation && <div className="sync-invitation">
+        <img src={qr} width={220} height={220} alt="新设备配对二维码"/>
+        <div className="sync-stack">
+          <p>在新设备登录同一账号后，读取二维码图片或粘贴配对码。邀请五分钟内有效。</p>
+          <label>配对码<input value={invitation.code} readOnly onFocus={event => event.currentTarget.select()}/></label>
+          {approve && <Button variant="primary" onClick={approve}>确认允许新设备访问会议</Button>}
+          <Button onClick={cancelPair}>取消配对</Button>
+        </div>
+      </div>}
     </AccountSection>}
     <div hidden={tab !== 'security'}>
       {desktop && tab === 'security' && visible && online && accountEmail && <AccountSection title="双重验证">
         <MobileAccountFactor email={accountEmail} desktop legacy={legacyAccount} done={() => setNotice('双重验证设置已更新')}/>
-      </AccountSection>}
-      <AccountSection title="资料保护"><p>会议内容在设备上加密，云端保存密文。</p></AccountSection>
-      {vault && unlocked && <AccountSection title="备份与恢复">
-        <details className="sync-options" open={invitation ? true : undefined}>
-          <summary>设备与恢复选项</summary>
-          <div className="sync-actions">
-            {!invitation && <Button onClick={pair} disabled={busy}>配对新设备</Button>}
-            {desktop ? <ExternalLink href={relay}>在浏览器管理通行密钥</ExternalLink> :
-              <Button disabled={busy} onClick={() => run(async signal => { await enrollPasskey(vault, secret.current!, signal); setHasPasskey(true); setNotice('已信任此浏览器'); })}>信任此浏览器</Button>}
-            {backup && <Button onClick={() => downloadKit(backup)}>下载恢复文件</Button>}
-            <Button variant="ghost" onClick={lock}>锁定当前会话</Button>
-          </div>
-          {invitation && <div className="sync-invitation">
-            <img src={qr} width={220} height={220} alt="新设备配对二维码"/>
-            <div className="sync-stack">
-              <p>在新设备登录同一账号后，读取二维码图片或粘贴配对码。邀请五分钟内有效。</p>
-              <label>配对码<input value={invitation.code} readOnly onFocus={event => event.currentTarget.select()}/></label>
-              {approve && <Button variant="primary" onClick={approve}>确认允许新设备访问会议</Button>}
-              <Button onClick={cancelPair}>取消配对</Button>
-            </div>
-          </div>}
-        </details>
       </AccountSection>}
       {vault && !unlocked && tab === 'security' && <AccountSection title="恢复资料库">
         <Button type="button" onClick={() => setTab(desktop ? 'sync' : 'account')}>查看解锁方式</Button>
@@ -897,10 +882,28 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         </div>
       </AccountSection>
     </div>
-    <div hidden={tab !== 'space'}>
-      {desktop && <AccountSection title="同步用量"><div className="account-usage">{usageView}</div></AccountSection>}
+    {tab === 'space' && <div>
+      {desktop && <AccountSection title="云端存储">
+        {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage}/> : usageStatus}
+        <div className="storage-management">
+          {usage?.reclaimableAudio != null && <span>可清理的传输副本 {storageSize(usage.reclaimableAudio)}</span>}
+          <div className="sync-actions">
+            <Button variant="ghost" disabled={!online || !unlocked || reclaimBusy} onClick={() => refreshStorage(value => value + 1)}>刷新用量</Button>
+            {usage?.reclaimableAudio != null && <Button disabled={!online || !unlocked || busy || reclaimBusy || usage.reclaimableAudio === 0}
+              onClick={() => { setReclaimError(''); setReclaimOpen(true); }}>清理传输副本</Button>}
+          </div>
+        </div>
+      </AccountSection>}
       {localSpace}
       <AccountSection title="同步范围">{protection}</AccountSection>
-    </div>
+    </div>}
+    {reclaimOpen && <Modal title="清理已接收的传输副本？" className="account-confirmation" initialFocus="footer" closeDisabled={reclaimBusy}
+      onClose={() => setReclaimOpen(false)} footer={<>
+        <Button disabled={reclaimBusy} onClick={() => setReclaimOpen(false)}>取消</Button>
+        <Button variant="danger" disabled={reclaimBusy || !online} onClick={() => void reclaimAudio()}>{reclaimBusy ? '正在清理…' : '清理传输副本'}</Button>
+      </>}>
+      <p>每次清理至多约 32 MiB 已由电脑接收的云端录音传输副本。会议、纪要和各设备上的录音会保留。尚未接收的其他电脑可能无法从云端获得这些副本。</p>
+      {reclaimError && <p role="alert">{reclaimError}</p>}
+    </Modal>}
   </div>;
 });

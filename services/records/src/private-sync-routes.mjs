@@ -98,8 +98,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       const { planId, period } = await readBody(req, 1024);
       send(res, 200, billingQuote(planId, period));
     } else if (route === 'devices' && method === 'GET') {
-      await auth.identifyDevice(user, req);
-      send(res, 200, auth.devices(user, req));
+      send(res, 200, auth.devices(await auth.identifyDevice(user, req), req));
     } else if (route === 'devices' && method === 'DELETE') {
       const { id } = await readBody(req, 1024);
       requireThat(validId(id), 'account_device_unavailable', 400);
@@ -120,7 +119,10 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
         send(res, 200, { ok: true });
       }
     } else if (route === 'usage' && method === 'GET') {
-      send(res, 200, await store.usage(owner));
+      send(res, 200, await store.usage(owner, url.searchParams.get('manage') === '1'));
+    } else if (route === 'usage/reclaim-audio' && method === 'POST') {
+      limit('private-sync-reclaim:' + user.id, 12);
+      send(res, 200, await store.reclaimConfirmedAudio(owner));
     } else if (route === 'vault' && method === 'GET') {
       let vault = await store.vault(owner);
       if (!vault && user.replacementVault) {

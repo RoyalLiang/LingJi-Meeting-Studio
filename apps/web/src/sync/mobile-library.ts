@@ -68,7 +68,7 @@ export async function finishMobileRecording(vault: Vault, root: Uint8Array<Array
   await writeRecording(vault, root, entry);
 }
 
-export async function deleteMobileRecording(vault: Vault, id: string) {
+export async function deleteMobileRecording(vault: Vault, id: string, hide = true) {
   const db = await database();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['recordings', 'audio'], 'readwrite');
@@ -77,7 +77,7 @@ export async function deleteMobileRecording(vault: Vault, id: string) {
     tx.objectStore('recordings').delete([vault.id, id]);
     const audio = tx.objectStore('audio');
     audio.delete(IDBKeyRange.bound([vault.id, id], [vault.id, id, []]));
-    audio.put(true, ['hidden', vault.id, id]);
+    if (hide) audio.put(true, ['hidden', vault.id, id]);
   });
   const cached = metadataCache.get(vault.id);
   if (cached) metadataCache.set(vault.id, cached.filter(item => item.id !== id));

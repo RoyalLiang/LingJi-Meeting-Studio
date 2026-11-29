@@ -109,6 +109,70 @@ test('desktop account reuses its named device after logout and restart', async t
   }
 });
 
+test('mobile logins reuse one installation across relaunches without merging devices that share a name', async t => {
+  const { request } = await cloud(t);
+  const account = {email:'device-identity@example.test', password:'synthetic-backend-phrase'};
+  const metadata = {
+    'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) LingJi-iOS/1.0',
+    'X-LingJi-Device-ID': randomUUID(),
+    'X-LingJi-Device-Name': encodeURIComponent('小李的 iPhone'),
+  };
+  async function login(method, headers) {
+    const result = await request('/auth/' + method, 'POST', account, headers);
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    return { ...headers, Cookie:result.cookies[0].split(';')[0], 'X-CSRF-Token':result.data.csrf };
+  }
+  const old = await login('register', metadata);
+  const current = await login('login', {...metadata, 'X-LingJi-Device-OS':'26.3'});
+  assert.equal((await request('/private-sync/devices', 'GET', undefined, old)).status, 401);
+  const second = {...metadata, 'X-LingJi-Device-ID':randomUUID()};
+  await login('login', second);
+  const list = (await request('/private-sync/devices', 'GET', undefined, current)).data;
+  assert.equal(list.items.length, 2);
+  assert.equal(list.items[0].current, true);
+  assert.equal(list.items[0].name, '小李的 iPhone');
+  assert.equal(list.items[0].systemVersion, '26.3');
+  assert.equal(list.items[1].systemVersion, '26.2');
+  assert.equal(list.items[1].platform, 'iOS');
+  assert.ok(!Object.hasOwn(list.items[0], 'installationId'));
+  const withoutMetadata = { ...current };
+  delete withoutMetadata['X-LingJi-Device-Name'];
+  delete withoutMetadata['X-LingJi-Device-OS'];
+  assert.deepEqual((await request('/private-sync/devices', 'GET', undefined, withoutMetadata)).data.items[0], list.items[0]);
+  assert.equal((await request('/private-sync/devices', 'DELETE', {id:list.items[0].id}, current)).status, 400);
+  const sameName = await login('login', second);
+  assert.equal((await request('/private-sync/devices', 'DELETE', {id:list.items[1].id}, current)).status, 200);
+  assert.equal((await request('/private-sync/devices', 'GET', undefined, sameName)).status, 401);
+});
+
+test('storage management reclaims only acknowledged audio and preserves meeting records and retry receipts', async t => {
+  const { account } = await cloud(t);
+  const owner = await account('storage-management@example.test');
+  const other = await account('storage-neighbor@example.test');
+  const {vault, root} = await createVault();
+  assert.equal((await owner('/private-sync/vault', 'PUT', vault)).status, 201);
+  const make = async purpose => {
+    const id = randomUUID();
+    return { id, ...await seal(root, vault, purpose, id, encoder.encode(stamp)) };
+  };
+  const record = await make('revision');
+  const [delivered, pending] = await Promise.all([make('audio'), make('audio')]);
+  assert.equal((await owner('/private-sync/delta', 'POST', {vault:vault.id,operations:[record]})).status, 200);
+  assert.equal((await owner('/private-sync/audio', 'POST', {vault:vault.id,operations:[delivered,pending]})).status, 200);
+  assert.equal((await owner('/private-sync/audio?vault='+vault.id+'&before=1', 'DELETE')).status, 200);
+  const eligible = Buffer.byteLength(JSON.stringify(delivered));
+  const before = (await owner('/private-sync/usage?manage=1')).data;
+  assert.equal(before.reclaimableAudio, eligible);
+  assert.equal((await other('/private-sync/usage?manage=1')).data.reclaimableAudio, 0);
+  assert.equal((await owner('/private-sync/usage/reclaim-audio','POST', {}, {'X-CSRF-Token':''})).status, 403);
+  assert.deepEqual((await owner('/private-sync/usage/reclaim-audio','POST', {})).data, {reclaimed:eligible});
+  const after = (await owner('/private-sync/usage?manage=1')).data;
+  assert.deepEqual(after, {...before, audio:before.audio-eligible, reclaimableAudio:0});
+  assert.deepEqual((await owner('/private-sync/audio?vault='+vault.id)).data.operations.map(op=>op.id),[pending.id]);
+  assert.deepEqual((await owner('/private-sync/delta?vault='+vault.id)).data.operations.map(op=>op.id),[record.id]);
+  assert.deepEqual((await owner('/private-sync/audio','POST',{vault:vault.id,operations:[delivered]})).data.acknowledgements,[{id:delivered.id,seq:1}]);
+});
+
 test('encrypted delta across authenticated accounts preserves ordering and idempotent retry', async t => {
   const { account, request } = await cloud(t);
   const first = await account('sync-first@example.test');
@@ -130,7 +194,7 @@ test('encrypted delta across authenticated accounts preserves ordering and idemp
   });
   assert.equal(identified.status, 200);
   assert.deepEqual((await first('/private-sync/devices')).data.items[0],
-    { ...originalDevice, name: '聆记 Android' }, 'legacy sessions learn the App label even after a proxy rewrites User-Agent');
+    { ...originalDevice, name: '聆记 Android', platform: 'Android' }, 'legacy sessions learn the App label even after a proxy rewrites User-Agent');
   assert.equal((await first('/private-sync/mobile-session', 'POST', undefined, { 'X-CSRF-Token': '' })).status, 403);
   const renewed = await first('/private-sync/mobile-session', 'POST', undefined, { 'User-Agent': 'Mozilla/5.0 LingJi-Android' });
   assert.equal(renewed.status, 200);
@@ -138,7 +202,7 @@ test('encrypted delta across authenticated accounts preserves ordering and idemp
   assert.equal(renewed.data.csrf, mobile.data.csrf);
   assert.match(renewed.cookies[0], /HttpOnly; SameSite=Strict/);
   const device = (await first('/private-sync/devices', 'GET', undefined, { Cookie: renewed.cookies[0].split(';')[0] })).data.items[0];
-  assert.deepEqual(device, { ...originalDevice, name: '聆记 Android' }, 'refresh preserves the device ID and original sign-in time');
+  assert.deepEqual(device, { ...originalDevice, name: '聆记 Android', platform: 'Android' }, 'refresh preserves the device ID and original sign-in time');
   assert.equal((await first('/private-sync/vault', 'PUT', vault, { Origin: 'https://other.example.test' })).status, 403);
   assert.equal((await first('/private-sync/vault', 'PUT', vault, { 'X-CSRF-Token': '' })).status, 403);
   assert.equal((await first('/private-sync/vault', 'PUT', vault)).status, 201);
@@ -997,6 +1061,9 @@ test('a compressed phone recording beyond five minutes plays locally and seals o
     }
   });
   assert.deepEqual(receivedLegacy, ['pcm', 'finish']);
+  await mobile.deleteMobileRecording(vault, legacyEntry.id, false);
+  assert.equal(await mobile.mobilePlayback(vault, root, legacyEntry.id), null);
+  assert.ok(!(await mobile.hiddenMobileRecordings(vault)).has(legacyEntry.id));
 });
 
 test('leaving mobile playback cancels decryption before decoding remaining frames', async t => {

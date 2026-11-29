@@ -152,16 +152,34 @@ export async function createPrivateSyncStore({ root, pool }) {
     releaseEmptyUpgrade(owner, fence) {
       return write(conn => run(conn, 'UPDATE sync_vaults SET head=0 WHERE owner=$1 AND head=$2', [owner, fence]));
     },
-    usage(owner) {
-    return read(async conn => {
-      const rows = await run(conn, 'SELECT owner,bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4)', [owner, ...audioOwners(owner)]);
-      return {
-        meetings: Number(rows.find(row => row.owner === owner)?.bytes || 0),
-        audio: rows.filter(row => row.owner !== owner).reduce((bytes, row) => bytes + Number(row.bytes), 0),
-        quota: VAULT_QUOTA,
-      };
-    });
-  },
+    usage(owner, includeReclaimable = false) {
+      return read(async conn => {
+        const rows = await run(conn, 'SELECT owner,bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4)', [owner, ...audioOwners(owner)]);
+        const usage = {
+          meetings: Number(rows.find(row => row.owner === owner)?.bytes || 0),
+          audio: rows.filter(row => row.owner !== owner).reduce((bytes, row) => bytes + Number(row.bytes), 0),
+          quota: VAULT_QUOTA,
+        };
+        if (includeReclaimable) {
+          const [result] = await run(conn, `SELECT COALESCE(SUM(${operationBytes}),0) AS bytes
+            FROM sync_audio_retention AS retention JOIN sync_delta AS audio ON
+            audio.owner=retention.owner AND audio.seq<=retention.acknowledged
+            WHERE retention.owner IN ($1,$2,$3)`, audioOwners(owner));
+          usage.reclaimableAudio = Number(result.bytes);
+        }
+        return usage;
+      });
+    },
+    reclaimConfirmedAudio(owner) {
+      return write(async conn => {
+        const [vault] = await run(conn, 'SELECT head FROM sync_vaults WHERE owner=$1' + (pool ? ' FOR UPDATE' : ''), [owner]);
+        requireThat(vault && !reserved(vault), 'sync_vault_unavailable', 404);
+        const batchLimit = 32 * 1024 * 1024;
+        let reclaimed = 0;
+        for (const stream of audioOwners(owner)) reclaimed += await reclaimAudio(conn, stream, batchLimit - reclaimed);
+        return { reclaimed };
+      });
+    },
   push(owner, vaultId, operations, parentOwner) {
       return write(async conn => {
         // Meeting and audio writes share the parent lock and one quota.

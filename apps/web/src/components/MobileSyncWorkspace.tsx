@@ -140,12 +140,14 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
     finally { root.fill(0); }
   }, [vault]);
 
-  const deleteLocalRecording = useCallback(async (id: string) => {
+  const deleteLocalRecording = useCallback(async (id: string, keepCloudVisible = false) => {
     if (!vault) throw new Error('资料库未解锁');
-    await deleteMobileRecording(vault, id);
-    await releaseHeldAudio(vault, id, false);
+    await deleteMobileRecording(vault, id, !keepCloudVisible);
+    if (!keepCloudVisible) {
+      await releaseHeldAudio(vault, id, false);
+      setHidden(items => new Set([...items, id]));
+    }
     setPhoneCopies(items => items.filter(item => item.id !== id));
-    setHidden(items => new Set([...items, id]));
   }, [vault]);
 
   const searchMobileMeetings = useCallback(async (query: string) => {

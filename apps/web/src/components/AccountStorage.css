@@ -1,0 +1,25 @@
+.account-storage { display: grid; gap: 12px; min-width: 0; }
+.storage-total, .storage-breakdown > div {
+  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
+  font-size: .84rem;
+}
+.storage-total strong, .storage-breakdown dd { font-variant-numeric: tabular-nums; }
+.storage-total small { font-size: .82em; font-weight: 500; }
+.storage-meter {
+  display: flex; height: 8px; overflow: hidden; border-radius: 999px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  --meeting-storage-color: var(--accent, var(--phone-accent));
+  --audio-storage-color: #73968d;
+}
+.storage-meter > .storage-meetings { background: var(--meeting-storage-color); }
+.storage-meter > .storage-audio { background: var(--audio-storage-color); }
+.storage-breakdown { display: grid; gap: 8px; margin: 0; }
+.storage-breakdown dd { margin: 0; }
+.storage-breakdown dt { color: var(--ink-2, var(--phone-muted)); }
+.storage-breakdown dt::before {
+  content: ''; display: inline-block; width: 7px; height: 7px; margin-inline-end: 8px;
+  border-radius: 50%; background: var(--border, var(--phone-line)); vertical-align: 2px;
+}
+.storage-breakdown dt.storage-meetings::before { background: var(--accent, var(--phone-accent)); }
+.storage-breakdown dt.storage-audio::before { background: #73968d; }
+.account-overview-banner .storage-meter { --meeting-storage-color: #dbe8bc; }

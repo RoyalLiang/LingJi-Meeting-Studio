@@ -110,10 +110,7 @@ function Workspace() {
   const [meetingViewsTarget,setMeetingViewsTarget]=useState<HTMLDivElement|null>(null);
   const [agentTitle,setAgentTitle]=useState('Skills'),[automationVisible,setAutomationVisible]=useState(false),[automationTasksTarget,setAutomationTasksTarget]=useState<HTMLDivElement|null>(null);
   const [agentOpen,setAgentOpen] = useState(() => new URLSearchParams(location.search).get('agent') === '1');
-  const [accountLogin, setAccountLogin] = useState<AccountLogin>();
-  const storeAccountLogin = useCallback((login?: AccountLogin) => {
-    setAccountLogin(previous => { previous?.material.fill(0); return login; });
-  }, []);
+  const discardAccountLogin = useCallback((login?: AccountLogin) => { login?.material.fill(0); }, []);
   const [boot, setBoot] = useState<Bootstrap | null>(null), [authReady, setAuthReady] = useState(false), [loading, setLoading] = useState(true);
   const syncCompanion = Boolean(boot?.privateSync && !boot.localAccount);
   const desktopAccount = Boolean(boot?.localAccount && boot.privateSync);
@@ -493,18 +490,15 @@ function Workspace() {
   if (loading) return <main className="loading-page" role="status"><Brand markOnly/><p>正在打开会议空间…</p></main>;
   function logoutCompanion() {
     void api('/auth/logout', 'POST').then(() => {
-      storeAccountLogin();
       setAuthReady(false); setBoot(null);
     }).catch(failure => setError(messageOf(failure)));
   }
   if (authReady && syncCompanion) return <main className="sync-companion">
     <header className="surface-heading"><Brand /><h1>个人中心</h1>{online && <Button onClick={logoutCompanion}>退出账号</Button>}</header>
     {error && <FeedbackNotice key={error} message={error} error />}
-    <Suspense fallback={<p role="status">正在加载个人中心…</p>}>
-      <PrivateSyncSettings desktop={false} email={boot?.email} accountLogin={accountLogin} online={online}/>
-    </Suspense>
+    <p>请在聆记客户端管理账号、设备和存储。</p>
   </main>;
-  if (!authReady || !boot) return <Auth ready={() => loadBoot()} accountLogin={storeAccountLogin} prepare={loadPrivateSyncSettings}/>;
+  if (!authReady || !boot) return <Auth ready={() => loadBoot()} accountLogin={discardAccountLogin} prepare={loadPrivateSyncSettings}/>;
   const sourceReady = boot.providers.asr || boot.providers.fixture;
   return <div className="app-shell"><a className="skip-link" href="#workspace">跳到会议内容</a>
     <RecordingRuntime record={record} recording={recording} busy={busy||stopping.current} signals={signals} manifests={localAudio.recordId===record?.id?localAudio.manifests:[]} onError={setError}/><AppSidebar directories={directories} scope={scope} records={records} syncedCopies={syncEmail ? syncedCopies : []} openSyncedCopy={copy=>{if(copyOpener.current)copyOpener.current(copy,setError);}} recordId={id} page={workspacePage} extensionOpen={agentOpen} settingsOpen={modal==='settings'} voiceOpen={voiceOpen} open={sidebarOpen} disabled={recording||busy} canRecord={sourceReady} name={desktopAccount ? (online ? accountOverview?.displayName || syncEmail || '' : '') : localBackend ? '我的会议空间' : boot.email.split('@')[0]} account={desktopAccount ? (online ? syncEmail || '' : '') : localBackend ? '本机账户' : boot.email} openAccount={desktopAccount ? () => openSettings('account') : undefined} accountOpen={accountOpen} version={<ClientVersion updates={updates} compact/>} notice={boot.providers.fixture&&<span className="fixture-badge">开发测试模式 · 测试数据</span>} tools={<>{!boot.localAccount&&<Button aria-label="退出登录" disabled={recording} onClick={async()=>{try{await api('/auth/logout','POST');setCsrf('');setQueueRecords([]);setAuthReady(false);selectRecord('');}catch(e){setError(messageOf(e));}}}><SignOut size={16}/></Button>}</>} chooseScope={chooseScope} navigate={page=>{chooseScope(scope);setWorkspacePage(page);}} selectRecord={next=>{setModal(null);setSidebarOpen(false);selectRecord(next);}} create={newDirectory} prepare={()=>{setSidebarOpen(false);setModal('new');}} quick={()=>{setSidebarOpen(false);void quickRecord();}} extensions={()=>{setModal(null);setSidebarOpen(false);setTranslationOpen(false);setAgentOpen(true);}} settings={()=>openSettings()} voices={()=>{setSidebarOpen(false);setVoiceOpen(true);}} search={()=>{chooseScope(scope);setWorkspacePage('meetings');requestAnimationFrame(()=>document.getElementById('record-search')?.focus());}} close={closeSidebar}/>

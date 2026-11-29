@@ -52,6 +52,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "lingji.rookiehouse.com";
@@ -382,7 +383,17 @@ public final class MainActivity extends Activity {
 
             @Override public void onPageFinished(WebView view, String url) {
                 if (!trusted(Uri.parse(url))) return;
-                if (APP_PATH.equals(Uri.parse(url).getPath())) connectRecordingPort(view);
+                if (APP_PATH.equals(Uri.parse(url).getPath())) {
+                    String name = Build.MODEL;
+                    try {
+                        String configured = Settings.Global.getString(getContentResolver(), "device_name");
+                        if (configured != null && !configured.trim().isEmpty()) name = configured;
+                    } catch (SecurityException ignored) { /* Some Android builds hide the configured name. */ }
+                    view.evaluateJavascript("if (location.origin === 'https://" + HOST + "' && location.pathname === '" + APP_PATH
+                        + "') globalThis.lingjiDevice = { name: " + JSONObject.quote(name) + ", version: "
+                        + JSONObject.quote(Build.VERSION.RELEASE) + " };", null);
+                    connectRecordingPort(view);
+                }
                 int attempt = pageAttempt;
                 view.evaluateJavascript("document.title",
                     value -> {

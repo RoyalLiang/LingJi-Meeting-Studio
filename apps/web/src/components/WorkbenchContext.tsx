@@ -53,7 +53,6 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
           {localSpace ? <small>当前范围 {records.length} 场会议</small> : account?.status === 'unlocked' && <small>{account.copies} 条同步记录</small>}
         </div>
         {!localSpace && <article className="context-item"><p>自动同步</p><small>{account?.retrying ? '遇到网络问题，将自动重试' : account?.status === 'unlocked' ? (account.automatic ? '已开启' : '已暂停') : '登录并解锁后可用'}</small></article>}
-        <article className="context-item"><p>资料保护</p><small>会议内容由设备加密，云端保存密文。</small></article>
       </>:mode==='automation'?null:<><div className="context-section-title">{mode==='settings'?'当前配置':'本次范围'}</div><article className="context-item"><p>{mode==='settings'?'账户与本机配置':'会议资料按 Workspace 选择'}</p>{mode!=='settings'&&<small>运行前核对会议范围</small>}</article><article className="context-item"><p>{mode==='settings'?'项目资料保持原有范围':'外部写入需要确认'}</p><small>{mode==='settings'?'保存设置不会改变会议归属与分享权限。':'飞书目标与 Git 仓库分别核对。'}</small></article></>}
     <div className="automation-context-tasks" ref={tasksRef} hidden={mode!=='automation'}/></div>
   </aside></>;

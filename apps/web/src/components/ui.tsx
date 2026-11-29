@@ -52,20 +52,20 @@ export function CloseButton({ label = '关闭', className = '', ...props }: Omit
     <X className="close-symbol" size={20} weight="bold" aria-hidden="true"/>
   </Button>;
 }
-export function Modal({ title, children, onClose, wide = false, explicitCloseOnly = false, initialFocus = 'heading', footer, headerActions, className = '' }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean; explicitCloseOnly?: boolean; initialFocus?: 'heading' | 'field'; footer?: ReactNode; headerActions?: ReactNode; className?: string }) {
+export function Modal({ title, children, onClose, wide = false, explicitCloseOnly = false, closeDisabled = false, initialFocus = 'heading', footer, headerActions, className = '' }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean; explicitCloseOnly?: boolean; closeDisabled?: boolean; initialFocus?: 'heading' | 'field' | 'footer'; footer?: ReactNode; headerActions?: ReactNode; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const backdropDown = useRef(false);
   const closing=useRef<ReturnType<typeof setTimeout>|null>(null);
-  const requestClose=()=>{if(closing.current)return;if(matchMedia('(prefers-reduced-motion: reduce)').matches){onClose();return;}ref.current?.classList.add('is-closing');closing.current=setTimeout(onClose,140);};
+  const requestClose=()=>{if(closeDisabled||closing.current)return;if(matchMedia('(prefers-reduced-motion: reduce)').matches){onClose();return;}ref.current?.classList.add('is-closing');closing.current=setTimeout(onClose,140);};
   useLayoutEffect(() => {
     const dialog = ref.current;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const fallback = document.querySelector<HTMLElement>('.workspace .record-title button:not(:disabled), .workspace .topbar button:not(:disabled)');
     dialog?.showModal();
     const field = initialFocus === 'field' ? dialog?.querySelector<HTMLElement>('input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled)') : null;
-    (field || heading.current)?.focus({ preventScroll: true });
+    (field || (initialFocus === 'footer' && dialog?.querySelector<HTMLElement>('.modal-footer button:not(:disabled)')) || heading.current)?.focus({ preventScroll: true });
     return () => {
       if(closing.current)clearTimeout(closing.current);closing.current=null;dialog?.close();
       const target = opener?.isConnected && opener !== document.body && !opener.closest('[inert]') ? opener : fallback;
@@ -76,7 +76,7 @@ export function Modal({ title, children, onClose, wide = false, explicitCloseOnl
       const startedOnBackdrop = backdropDown.current; backdropDown.current = false;
       if (!explicitCloseOnly && startedOnBackdrop && event.target === event.currentTarget) requestClose();
     }} aria-labelledby={titleId}>
-    <header className="modal-header"><h2 id={titleId} ref={heading} tabIndex={-1}>{title}</h2>{headerActions}<CloseButton className="modal-close" onClick={requestClose}/></header><div className="modal-body">{children}</div>{footer && <footer className="modal-footer">{footer}</footer>}
+    <header className="modal-header"><h2 id={titleId} ref={heading} tabIndex={-1}>{title}</h2>{headerActions}<CloseButton className="modal-close" disabled={closeDisabled} onClick={requestClose}/></header><div className="modal-body">{children}</div>{footer && <footer className="modal-footer">{footer}</footer>}
   </dialog>;
 }
 export function Empty({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {

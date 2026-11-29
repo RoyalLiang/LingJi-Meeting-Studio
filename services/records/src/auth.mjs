@@ -71,19 +71,46 @@ export async function createAuth(repo, options = {}) {
     if (/Linux/i.test(agent)) return 'Linux';
     return '浏览器';
   };
-  const desktopIdentity = request => {
-    if (!/^LingJi-Desktop-(macOS|Windows|Linux)$/.test(request?.headers['user-agent'] || '')) return;
-    const installationId = request.headers['x-lingji-device-id'];
-    if (typeof installationId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(installationId)) return;
-    const encoded = request.headers['x-lingji-device-name'];
-    if (typeof encoded === 'string' && encoded.length <= 960) {
-      try {
-        const name = [...decodeURIComponent(encoded).replace(/[\p{Cc}\p{Cf}]/gu, '').trim()].slice(0, 80).join('');
-        if (name) return { installationId, name };
-      } catch { /* Use the platform label for malformed input. */ }
-    }
-    return { installationId, name: appLabel(request) };
+  const describeDevice = request => {
+    const agent = request?.headers['user-agent'] || '';
+    const app = appLabel(request);
+    const platform = app ? app.slice(3) : undefined;
+    const installationId = request?.headers['x-lingji-device-id'];
+    const identity = { name: app || label(request), ...(platform && { platform }) };
+    if (!app || typeof installationId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(installationId)) return identity;
+    const read = (header, max) => {
+      const raw = request.headers[header];
+      if (typeof raw !== 'string' || raw.length > max * 12) return '';
+      try { return [...decodeURIComponent(raw).replace(/[\p{Cc}\p{Cf}]/gu, '').trim()].slice(0, max).join(''); }
+      catch { return ''; }
+    };
+    const fallbackVersion = platform === 'Android' ? /Android ([\d.]+)/.exec(agent)?.[1]
+      : platform === 'iOS' ? /(?:CPU (?:iPhone )?OS) ([\d_]+)/.exec(agent)?.[1].replaceAll('_', '.') : '';
+    const systemVersion = read('x-lingji-device-os', 60) || fallbackVersion;
+    return { ...identity, installationId, name: read('x-lingji-device-name', 80) || identity.name,
+      ...(systemVersion && { systemVersion }) };
   };
+  const sameInstallation = (left, right) => Boolean(left.installationId &&
+    left.installationId === right.installationId && left.platform === right.platform);
+  const matchPrevious = (device, identity) => sameInstallation(device, identity) ||
+    Boolean(identity.installationId && device.installationId === identity.installationId && !device.platform);
+  function deviceListId(owner, device) {
+    if (!device.installationId || !device.platform) return device.id;
+    // Management targets stay stable when a login rotates the underlying session.
+    const hash = sign(JSON.stringify(['device', owner, device.platform, device.installationId]));
+    return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  }
+  function learnedDetails(device, identity, request) {
+    if (!device?.installationId || !matchPrevious(device, identity)) return identity;
+    return {
+      ...identity,
+      ...(identity.name === appLabel(request) && { name: device.name }),
+      ...(device.systemVersion && !request.headers['x-lingji-device-os'] && { systemVersion: device.systemVersion }),
+    };
+  }
+  const deviceUpdate = (device, identity, request) => !identity.platform && device.name !== '浏览器'
+    ? {} : device.installationId && !matchPrevious(device, identity) ? {}
+      : Object.fromEntries(Object.entries(learnedDetails(device, identity, request)).filter(([key, value]) => device[key] !== value));
   function requireFresh(current, token) {
     requireThat(totp && token.sid && token.issuedAt > Date.now() - freshFor &&
       active(current).some(device => device.id === token.sid), 'account_recent_login_required', 403);
@@ -119,17 +146,19 @@ export async function createAuth(repo, options = {}) {
         }
         token.sid = randomUUID();
         token.issuedAt = now;
-        const desktop = desktopIdentity(request);
+        const identity = describeDevice(request);
         await repo.change(user.id, current => {
           requireThat(current.authVersion === user.authVersion, 'session_expired', 401);
           if (current.totp) {
             requireThat(totp, 'account_factor_unavailable', 503);
             totp.consume(current, factor);
           }
-          const entries = active(current, now).filter(device =>
-            device.id !== previousId && (!desktop || device.installationId !== desktop.installationId));
-          const identity = desktop || { name: appLabel(request) || label(request) };
-          current.devices = [{ id: token.sid, ...identity, issuedAt: now, expires: token.expires, version: token.version }, ...entries].slice(0, 32);
+          const devices = active(current, now);
+          const known = devices.find(device => matchPrevious(device, identity));
+          const entries = devices.filter(device =>
+            device.id !== previousId && !matchPrevious(device, identity));
+          current.devices = [{ id: token.sid, ...learnedDetails(known, identity, request),
+            issuedAt: now, expires: token.expires, version: token.version }, ...entries].slice(0, 32);
         });
       }
       const data = Buffer.from(JSON.stringify(token)).toString('base64url');
@@ -141,17 +170,17 @@ export async function createAuth(repo, options = {}) {
       return token.sid ? token.expires : null;
     },
     async identifyDevice(user, request) {
-      if (!options.trackDevices) return;
-      const app = appLabel(request);
-      const name = app || label(request);
-      if (name === '浏览器') return;
+      if (!options.trackDevices) return user;
+      const identity = describeDevice(request);
+      if (identity.name === '浏览器') return user;
       const token = session(request);
       const device = active(user).find(entry => entry.id === token.sid);
-      if (!device || device.installationId || device.name === name || (!app && device.name !== '浏览器')) return;
+      if (!device || !Object.keys(deviceUpdate(device, identity, request)).length) return user;
       await repo.change(user.id, current => {
         const currentDevice = active(current).find(entry => entry.id === token.sid);
-        if (currentDevice && !currentDevice.installationId && (app || currentDevice.name === '浏览器')) currentDevice.name = name;
+        if (currentDevice) Object.assign(currentDevice, deviceUpdate(currentDevice, identity, request));
       });
+      return auth.user(request);
     },
     async refreshSession(user, request) {
       const token = session(request);
@@ -164,7 +193,7 @@ export async function createAuth(repo, options = {}) {
         requireThat(device && token.expires > now, 'session_expired', 401);
         expires = Math.max(device.expires, now + ttl);
         device.expires = expires;
-        if (androidApp(request)) device.name = '聆记 Android';
+        Object.assign(device, deviceUpdate(device, describeDevice(request), request));
       });
       const data = Buffer.from(JSON.stringify({ ...token, expires })).toString('base64url');
       return { cookie: cookie(`${data}.${sign(data)}`), expires };
@@ -180,25 +209,40 @@ export async function createAuth(repo, options = {}) {
     },
     devices(user, request) {
       const token = session(request);
-      return { current: Boolean(token.sid), items: active(user).map(({ id, name, issuedAt, installationId }) => ({
-        id, name: id === token.sid && !installationId ? appLabel(request) || (name === '浏览器' ? label(request) : name) : name,
-          issuedAt, current: id === token.sid,
-      })) };
+      const devices = active(user);
+      const current = devices.find(device => device.id === token.sid);
+      const ordered = [...devices].sort((left, right) => Number(right === current) - Number(left === current) || right.issuedAt - left.issuedAt);
+      const groups = new Set();
+      const items = ordered.flatMap(device => {
+        const id = deviceListId(user.id, device);
+        if (groups.has(id)) return [];
+        groups.add(id);
+        const { name, issuedAt, platform, systemVersion } = device;
+        return [{ id, name, issuedAt, current: device === current, ...(platform && { platform }), ...(systemVersion && { systemVersion }) }];
+      });
+      return { current: Boolean(current), items };
     },
     async revoke(user, request, id) {
       const token = session(request);
       requireThat(token.sid && id !== token.sid, 'account_device_unavailable', 400);
       await repo.change(user.id, current => {
         const devices = active(current);
-        requireThat(devices.some(device => device.id === token.sid), 'session_expired', 401);
-        current.devices = devices.filter(device => device.id !== id);
+        const self = devices.find(device => device.id === token.sid);
+        requireThat(self, 'session_expired', 401);
+        const target = devices.find(device => device.id === id || deviceListId(user.id, device) === id);
+        if (!target) return;
+        requireThat(!sameInstallation(self, target), 'account_device_unavailable', 400);
+        current.devices = devices.filter(device => device !== target && !sameInstallation(device, target));
       });
     },
     async logout(user, request) {
       const token = session(request);
       await repo.change(user.id, current => {
-        if (options.trackDevices && token.sid) current.devices = active(current).filter(device => device.id !== token.sid);
-        else current.authVersion++;
+        if (options.trackDevices && token.sid) {
+          const devices = active(current);
+          const self = devices.find(device => device.id === token.sid);
+          current.devices = devices.filter(device => device !== self && (!self || !sameInstallation(device, self)));
+        } else current.authVersion++;
       });
     },
     factorStatus(user, request) {

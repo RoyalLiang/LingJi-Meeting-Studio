@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Desktop, DeviceMobile, Globe, Shield, ShieldCheck } from '@phosphor-icons/react';
 import { api, ApiError, getAuthGeneration, messageOf } from '../api';
-import { Button } from './ui';
+import { Button, Modal } from './ui';
 import { MobileSheet } from './MobileSheet';
 
-type Device = { id: string; name: string; issuedAt: number; current: boolean };
+type Device = { id: string; name: string; issuedAt: number; current: boolean; platform?: string; systemVersion?: string };
 type DeviceList = { current: boolean; items: Device[] };
 type FactorStatus = { available: boolean; enabled: boolean; recent: boolean };
 
@@ -25,14 +25,17 @@ export function MobileAccountDevices({ desktop = false, summary = false }: { des
   const [error, setError] = useState('');
   const [revoke, setRevoke] = useState<Device>();
   const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const submitting = useRef(false);
   useEffect(() => {
     let active = true;
-    void loadMobileDevices(desktop).then(value => { if (active) setDevices(value); })
+    void loadMobileDevices(desktop || retry > 0).then(value => { if (active) setDevices(value); })
       .catch(error => { if (active) setError(messageOf(error)); });
     return () => { active = false; };
-  }, [desktop]);
+  }, [desktop, retry]);
   async function remove() {
-    if (!revoke || busy) return;
+    if (!revoke || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setError('');
     try {
@@ -41,35 +44,34 @@ export function MobileAccountDevices({ desktop = false, summary = false }: { des
       setDevices(items => items && { ...items, items: items.items.filter(item => item.id !== revoke.id) });
       setRevoke(undefined);
     } catch (failure) { setError(messageOf(failure)); }
-    finally { setBusy(false); }
+    finally { submitting.current = false; setBusy(false); }
   }
+  const cancel = () => { if (!submitting.current) { setError(''); setRevoke(undefined); } };
+  const removalNote = revoke && <><p><strong>{revoke.name}</strong> 将退出账号，本机和云端的会议资料会保留。</p>{error && <p role="alert">{error}</p>}</>;
+  const removalActions = <><Button autoFocus disabled={busy} onClick={cancel}>取消</Button><Button variant="danger" disabled={busy} onClick={() => void remove()}>{busy ? '正在移除…' : '移除设备'}</Button></>;
   return <>
-    {error && !revoke && <p role="alert">{error}</p>}
+    {error && !revoke && <div role="alert"><p>{error}</p><Button onClick={() => { setError(''); setRetry(value => value + 1); }}>重试</Button></div>}
     {!devices && !error && <p role="status">正在加载设备…</p>}
     {devices && !devices.current && <p className="mobile-sheet-note">重新登录可登记当前设备。</p>}
     {devices && !devices.items.length && <p className="mobile-sheet-note">暂无已登录设备</p>}
     <ul className="mobile-record-list mobile-device-list">{(summary ? devices?.items.slice(0, 3) : devices?.items)?.map(device => {
-      const platform = device.current && /\bLingJi-(Android|iOS)\//.exec(navigator.userAgent)?.[1];
-    const name = platform ? '聆记 ' + platform : device.name;
-      const unknown = name === '浏览器';
-      const Icon = /Android|iPhone|iPad|iOS/.test(name) ? DeviceMobile : unknown ? Globe : Desktop;
-      const title = unknown ? '未识别设备' : name;
-      return <li className="mobile-device" key={device.id}>
-        <Icon size={20} aria-hidden="true"/>
-        <div><strong>{title}</strong><small>{new Date(device.issuedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}</small></div>
+      const platform = device.platform || (device.current ? /\bLingJi-(Android|iOS)\//.exec(navigator.userAgent)?.[1] : undefined);
+      const name = device.name === '浏览器' ? '旧版登录记录' : device.name;
+      const Icon = /Android|iPhone|iPad|iOS/.test(platform || name) ? DeviceMobile : device.name === '浏览器' ? Globe : Desktop;
+      const system = [platform, device.systemVersion].filter(Boolean).join(' ');
+      return <li className="mobile-device" data-current={device.current} key={device.id}>
+        <span className="account-device-icon"><Icon size={18} aria-hidden="true"/></span>
+        <div><strong title={name}>{name}</strong>{system && <small>{system}</small>}
+          <time dateTime={new Date(device.issuedAt).toISOString()}>登录于 {new Date(device.issuedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}</time></div>
         {device.current ? <small className="mobile-device-current">当前设备</small> : !summary &&
-          <Button variant="ghost" disabled={!devices?.current} aria-label={'移除 ' + title} onClick={() => { setError(''); setRevoke({ ...device, name: title }); }}>移除</Button>}
+          <Button variant="ghost" disabled={!devices?.current} aria-label={'移除 ' + name} onClick={() => { setError(''); setRevoke({ ...device, name }); }}>移除</Button>}
       </li>;
     })}</ul>
-    {revoke && <MobileSheet title="移除设备？" placement="center" showClose={false}
-      closeDisabled={busy} close={() => { setError(''); setRevoke(undefined); }}>
-      <p className="mobile-sheet-note">{revoke.name} 将退出同步账号。</p>
-      {error && <p role="alert">{error}</p>}
-      <div className="mobile-sheet-actions mobile-sheet-paired">
-        <Button autoFocus disabled={busy} onClick={() => { setError(''); setRevoke(undefined); }}>取消</Button>
-        <Button variant="danger" disabled={busy} onClick={() => void remove()}>{busy ? '正在移除…' : '移除设备'}</Button>
-      </div>
-    </MobileSheet>}
+    {revoke && (desktop ? <Modal title="移除设备？" className="account-confirmation device-removal" initialFocus="footer" closeDisabled={busy} onClose={cancel} footer={removalActions}>
+      {removalNote}
+    </Modal> : <MobileSheet title="移除设备？" placement="center" showClose={false} closeDisabled={busy} close={cancel}>
+      {removalNote}<div className="mobile-sheet-actions mobile-sheet-paired">{removalActions}</div>
+    </MobileSheet>)}
   </>;
 }
 

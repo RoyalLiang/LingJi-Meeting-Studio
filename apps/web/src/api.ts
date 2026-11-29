@@ -221,11 +221,28 @@ export async function uploadAudio<T>(path: string, chunk: AudioChunk, signal?:Ab
   const bytes = pcmBytes(pcm);
   return request<T>(path, 'POST', bytes, { 'Content-Type': 'application/octet-stream', 'X-Record-Audio': JSON.stringify(metadata) },signal);
 }
+function mobileDeviceHeaders(path: string) {
+  if (typeof navigator === 'undefined' ||
+      !/^\/(?:auth\/(?:account|login|register)|bootstrap|private-sync\/(?:mobile-session|devices))$/.test(path)) return {};
+  const platform = /\bLingJi-(Android|iOS)(?:\/|\s|$)/.exec(navigator.userAgent)?.[1];
+  if (!platform || typeof localStorage === 'undefined') return {};
+  try {
+    const key = 'lingji:installation:' + platform;
+    const id = localStorage.getItem(key) || crypto.randomUUID();
+    localStorage.setItem(key, id);
+    const metadata = (globalThis as typeof globalThis & { lingjiDevice?: { name: string; version: string } }).lingjiDevice;
+    return {
+      'X-LingJi-Device-ID': id,
+      ...(metadata?.name ? { 'X-LingJi-Device-Name': encodeURIComponent([...metadata.name].slice(0, 80).join('')) } : {}),
+      ...(metadata?.version ? { 'X-LingJi-Device-OS': encodeURIComponent(metadata.version) } : {}),
+    };
+  } catch { return {}; }
+}
 async function request<T>(path: string, method: string, body: BodyInit | undefined, headers: Record<string, string>, signal?: AbortSignal): Promise<T> {
   const started = performance.now(), traceId = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(16)}-${Math.random().toString(16).slice(2).padEnd(16,'0')}`;
   const response = await serviceFetch(`/api${path}`, { method, credentials: 'same-origin', signal,
     headers: {
-      ...headers, 'X-Record-Trace': traceId, ...(method === 'GET' ? {} : { 'X-CSRF-Token': csrf }),
+      ...headers, ...mobileDeviceHeaders(path), 'X-Record-Trace': traceId, ...(method === 'GET' ? {} : { 'X-CSRF-Token': csrf }),
       ...(typeof navigator !== 'undefined' && /\bLingJi-Android\b/.test(navigator.userAgent) ? { 'X-LingJi-Client': 'android' } : {}),
     },
     ...(body === undefined ? {} : { body }) });

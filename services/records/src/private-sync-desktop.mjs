@@ -2,7 +2,9 @@ import { DomainError, requireThat } from '../../../packages/records/src/record.m
 import { SYNC_PAGE_BYTES } from './private-sync-store.mjs';
 import { randomUUID } from 'node:crypto';
 import { link, readFile, rm, writeFile } from 'node:fs/promises';
-import { hostname } from 'node:os';
+import { hostname, release } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { join } from 'node:path';
 
 export const PRIVATE_SYNC_COMPANION = 'https://lingji.rookiehouse.com';
@@ -11,6 +13,7 @@ const routes = new Map([
   ['factor', new Set(['GET', 'POST', 'DELETE'])],
   ['factor/enroll', new Set(['POST'])],
   ['usage', new Set(['GET'])],
+  ['usage/reclaim-audio', new Set(['POST'])],
   ['profile', new Set(['GET', 'PATCH'])],
   ['audio', new Set(['GET', 'POST', 'DELETE'])],
   ['live-audio', new Set(['GET', 'POST', 'DELETE'])],
@@ -56,7 +59,12 @@ async function installationId(root) {
 export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetcher = fetch, root, deviceName = hostname() } = {}) {
   const platform = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }[process.platform];
   const name = [...deviceName.replace(/\.local$/i, '').trim()].slice(0, 80).join('').toWellFormed();
-  let session, deviceId, generation = 0;
+  let session, deviceId, systemVersion, generation = 0;
+  function readSystemVersion() {
+    if (platform === 'macOS') return promisify(execFile)('/usr/bin/sw_vers', ['-productVersion'], { timeout: 1500 })
+      .then(result => result.stdout.trim(), () => '');
+    return Promise.resolve(platform === 'Windows' ? release() : platform === 'Linux' ? '内核 ' + release() : '');
+  }
   function startSession(upstream, data, current) {
     const cookie = upstream.headers.getSetCookie().map(value => value.split(';')[0]).find(value => value.startsWith('record_session='));
     requireThat(cookie && typeof data.csrf === 'string' && typeof data.email === 'string', 'sync_sign_in_failed', 502);
@@ -77,6 +85,7 @@ export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetc
               throw error;
             })),
             'X-LingJi-Device-Name': encodeURIComponent(name),
+            'X-LingJi-Device-OS': encodeURIComponent(await (systemVersion ??= readSystemVersion())),
           } : {}),
           ...(body ? { 'Content-Type': 'application/json' } : {}),
           ...(auth ? { Cookie: auth.cookie, 'X-CSRF-Token': auth.csrf } : {}),
@@ -104,7 +113,13 @@ export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetc
       requireThat(generation === current, 'sync_account_changed', 409);
       send(res, 200, body.step && body.step !== 'finish' ? data : startSession(upstream, data, current));
     } else if (route === 'session' && req.method === 'DELETE') {
-      generation++;
+      const previous = session;
+      const current = ++generation;
+      if (previous) {
+        const upstream = await remote('/api/auth/logout', 'POST', null, previous);
+        requireThat(upstream.ok || upstream.status === 401, 'sync_sign_out_failed', 502);
+      }
+      requireThat(generation === current, 'sync_account_changed', 409);
       session = undefined;
       send(res, 200, { ok: true });
     } else {

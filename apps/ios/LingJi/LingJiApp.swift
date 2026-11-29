@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 @main
@@ -27,6 +28,15 @@ struct MeetingWebView: UIViewRepresentable {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.userContentController.add(context.coordinator, name: "lingjiMicrophone")
         configuration.userContentController.add(context.coordinator, name: "lingjiTheme")
+        let device = UIDevice.current
+        if let data = try? JSONSerialization.data(withJSONObject: ["name": device.name, "version": device.systemVersion]),
+           let metadata = String(data: data, encoding: .utf8) {
+            configuration.userContentController.addUserScript(WKUserScript(source: """
+                if (location.origin === 'https://lingji.rookiehouse.com' && location.pathname === '/mobile-app') {
+                    globalThis.lingjiDevice = \(metadata);
+                }
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         configuration.userContentController.addUserScript(WKUserScript(source: """
             const syncLingJiTheme = () => {
                 let theme;
