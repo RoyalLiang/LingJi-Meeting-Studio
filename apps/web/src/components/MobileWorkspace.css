@@ -373,9 +373,24 @@
   inset: 0; width: min(calc(100% - 32px), 400px); height: fit-content;
   margin: auto; padding: 18px 20px; border-radius: 20px;
 }
-.mobile-workspace .mobile-profile-actions .button.mobile-sign-out { color: var(--phone-live); }
-.mobile-profile-actions { display: grid; justify-items: end; }
-.mobile-profile-actions .button { min-height: 44px; padding-inline: 8px; }
+.mobile-account-card.account-card-jade { margin-bottom: 0; padding: 16px; }
+.account-card-jade .mobile-account-identity { grid-template-columns: auto minmax(0, 1fr); }
+.account-card-jade .mobile-account-identity small { color: #c9e5d8; }
+.account-card-jade .mobile-account-identity .account-avatar { background: #c9e9d8; color: #193f32; }
+.account-card-jade .mobile-encryption-pill,
+.account-card-jade .mobile-encryption-pill[data-unlocked=true] { background: #d9ffee1a; color: #d9ffee; }
+.mobile-profile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 10px 0; }
+.mobile-workspace .mobile-profile-actions .button {
+  min-height: 44px;
+  padding-inline: 12px;
+  color: #f2fbf5;
+  background: #d9ffee14;
+  border: 1px solid #ddfff13d;
+}
+.mobile-profile-actions + .account-banner-storage { margin-top: 12px; }
+.mobile-account-devices h2 { margin: 0 0 8px; font-size: 1rem; }
+.mobile-workspace .account-navigation { --accent-soft: var(--phone-selection); }
+.mobile-workspace .account-navigation button { min-height: 48px; }
 .mobile-about-link { margin-block-start: 16px; }
 .mobile-about-build {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;

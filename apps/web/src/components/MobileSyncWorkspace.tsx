@@ -607,7 +607,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
     ? <FeedbackNotice key={error} message={error} error/>
     : notice ? <FeedbackNotice key={notice} message={notice} warning={false}/> : null;
 
-  const account = (logout: ReactNode) => <section className="mobile-account-card" aria-label="账号资料">
+  const account = (logout: ReactNode, storage: ReactNode) => <section className="mobile-account-card account-card-jade" aria-label="账号资料">
     <div className="mobile-account-identity">
       <span className="account-avatar" aria-hidden="true">{(profile || email || '聆').slice(0, 1).toUpperCase()}</span>
       <div><strong>{profile || '个人账号'}</strong><small title={email}>{email}</small>
@@ -615,11 +615,12 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
           <ShieldCheck size={13} aria-hidden="true"/>{unlocked ? '端到端加密' : '资料库未解锁'}
         </span>
       </div>
-      <div className="mobile-profile-actions">
-        <Button variant="ghost" onClick={() => { setName(null); setProfileError(''); setProfileEditor(true); }}>编辑资料</Button>
-        {logout}
-      </div>
     </div>
+    <div className="mobile-profile-actions">
+      <Button variant="ghost" onClick={() => { setName(null); setProfileError(''); setProfileEditor(true); }}>编辑资料</Button>
+      {logout}
+    </div>
+    {storage}
     {profileEditor && <MobileSheet title="编辑资料" close={() => { if (!profileSaving) setProfileEditor(false); }}>
       <form className="mobile-profile-form" onSubmit={saveProfile}>
         <label htmlFor="phone-profile-name">显示名称</label>

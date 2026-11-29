@@ -1,5 +1,5 @@
 import { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowClockwise, CircleNotch, DeviceMobile, FileText, Headphones, Keyhole, Link, MagnifyingGlass, Microphone, Moon, Pause, Play, Trash, User, WifiSlash, CaretRight } from '@phosphor-icons/react';
+import { ArrowLeft, ArrowClockwise, CircleNotch, FileText, Headphones, Keyhole, Link, MagnifyingGlass, Microphone, Moon, Pause, Play, Trash, User, WifiSlash, CaretRight } from '@phosphor-icons/react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import type { Minutes, MinutesItem } from '../model';
 import type { CopySummary, MeetingAnnotations, MeetingCopy } from '../sync/journal';
@@ -14,6 +14,7 @@ import { MobileAudioNotice } from './MobileAudioNotice';
 import { MinutesVisuals } from './MinutesVisuals';
 import { SummaryTables } from './SummaryTables';
 import { AccountStorageUsageView, type AccountStorageUsage } from './AccountStorage';
+import { AccountNavigation, type AccountTab } from './AccountNavigation';
 import './MobileWorkspace.css';
 
 export type MobilePage = 'record' | 'meetings' | 'account';
@@ -456,7 +457,7 @@ export function MobileWorkspace({
   email: string; legacyAccount: boolean; signOut: () => Promise<void>; recording: boolean;
   page: MobilePage; setPage: (page: MobilePage) => void; online: boolean; unlocked: boolean;
   automatic: boolean; setAutomatic: (enabled: boolean) => void;
-  copies: CopySummary[]; saved: MobileRecording[]; hidden: ReadonlySet<string>; recorder: ReactNode; account: (logout: ReactNode) => ReactNode;
+  copies: CopySummary[]; saved: MobileRecording[]; hidden: ReadonlySet<string>; recorder: ReactNode; account: (logout: ReactNode, storage: ReactNode) => ReactNode;
   read: (id: string) => Promise<MeetingCopy | null>;
   play: (id: string, signal: AbortSignal) => Promise<Blob | null>;
   search: (query: string) => Promise<CopySummary[]>;
@@ -472,7 +473,8 @@ export function MobileWorkspace({
   const [usageRefresh, refreshUsage] = useState(0);
   const native = /\bLingJi-(?:Android|iOS)(?:\/|\s|$)/.test(navigator.userAgent);
   const [usageError, setUsageError] = useState(false);
-  const [sheet, setSheet] = useState<'devices' | 'factor' | 'logout' | 'about' | 'about-notice' | 'local-storage' | null>(null);
+  const [accountTab, setAccountTab] = useState<AccountTab>('overview');
+  const [sheet, setSheet] = useState<'factor' | 'logout' | 'about' | 'about-notice' | 'local-storage' | null>(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState('');
   const [factorBusy, setFactorBusy] = useState(false);
@@ -566,8 +568,16 @@ export function MobileWorkspace({
     {page === 'account' && <>
       {account(<Button className="mobile-sign-out" variant="ghost" disabled={recording || !online} onClick={() => {
         setLogoutError(''); setSheet('logout');
-      }}>退出登录</Button>)}
-      {native && <>
+      }}>退出登录</Button>, native && <button className="account-banner-storage" type="button" onClick={() => setAccountTab('storage')} aria-label="查看同步存储">
+        {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage} compact/> : <strong>同步存储</strong>}
+      </button>)}
+      {native && <div className="account-navigation-row"><AccountNavigation value={accountTab} change={setAccountTab}/></div>}
+
+      {native && accountTab === 'devices' && <section className="mobile-account-card mobile-account-devices" aria-labelledby="mobile-devices-title">
+        <h2 id="mobile-devices-title">已登录设备</h2>
+        {online ? <MobileAccountDevices key={email}/> : <p className="mobile-empty">联网后查看设备。</p>}
+      </section>}
+      {native && accountTab === 'storage' && <>
         <section className="mobile-account-card mobile-quota" aria-label="同步存储">
           <header><h2>同步存储</h2><Button variant="ghost" disabled={!online || !unlocked} onClick={() => refreshUsage(value => value + 1)}>刷新</Button></header>
           {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage}/> :
@@ -578,6 +588,7 @@ export function MobileWorkspace({
           <p>{saved.length} 条录音</p>
         </section>}
       </>}
+      {accountTab === 'overview' && <>
       <section className="mobile-account-section" aria-labelledby="mobile-preferences">
         <h2 id="mobile-preferences">偏好</h2>
         <div className="mobile-account-group">
@@ -600,13 +611,13 @@ export function MobileWorkspace({
         <div className="mobile-account-group">
         <button type="button" onClick={() => setSheet('factor')}><Keyhole size={17} aria-hidden="true"/><span>双重验证</span>
           <CaretRight size={14} aria-hidden="true"/></button>
-        <button type="button" aria-label="设备"  onClick={() => setSheet('devices')}><DeviceMobile size={17} aria-hidden="true"/><span>设备</span>
-          <CaretRight size={14} aria-hidden="true"/></button>
         </div>
       </section>}
       <div className="mobile-account-group mobile-about-link">
         <button type="button" onClick={() => setSheet('about')}><FileText size={17} aria-hidden="true"/><span>关于聆记</span><CaretRight size={14} aria-hidden="true"/></button>
       </div>
+      </>}
+
       {sheet === 'about' && <MobileSheet title="关于聆记" close={() => setSheet(null)}><MobileAbout openNotice={() => setSheet('about-notice')}/></MobileSheet>}
         {sheet === 'about-notice' && <MobileAudioNotice close={() => setSheet('about')}/>}
       {sheet === 'logout' && <MobileSheet title="退出登录？" placement="center" showClose={false}
@@ -632,9 +643,8 @@ export function MobileWorkspace({
         </ul>
         {!saved.length && <p className="mobile-empty">暂无本机录音</p>}
       </MobileSheet>}
-      {(sheet === 'devices' || sheet === 'factor') && <MobileSheet title={sheet === 'devices' ? '已登录设备' : '双重验证'} closeDisabled={sheet === 'factor' && factorBusy} close={() => setSheet(null)}>
-        {sheet === 'devices' && <MobileAccountDevices key={email}/>}
-        {sheet === 'factor' && <MobileAccountFactor email={email} legacy={legacyAccount} onBusy={setFactorBusy} done={() => setSheet(null)}/>}
+      {sheet === 'factor' && <MobileSheet title="双重验证" closeDisabled={factorBusy} close={() => setSheet(null)}>
+        <MobileAccountFactor email={email} legacy={legacyAccount} onBusy={setFactorBusy} done={() => setSheet(null)}/>
       </MobileSheet>}
     </>}
     {removing && <MobileSheet title={sheet === 'local-storage' ? '移除本机回听副本？' : '移除本机记录？'} showClose={false} closeDisabled={removeBusy} close={() => setRemoving(undefined)}>

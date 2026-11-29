@@ -1,0 +1,108 @@
+.account-navigation-row { margin-block: 14px 22px; }
+:is(.account-overview-banner, .mobile-account-card).account-card-jade {
+  background: radial-gradient(ellipse at right bottom, #26765c, transparent 69%), #143c31;
+  color: #f2fbf5;
+}
+.account-card-jade .account-banner-storage {
+  display: grid;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+  background: #e2fff214;
+  border: 1px solid #ddfff13d;
+  border-radius: 14px;
+  cursor: pointer;
+}
+.account-card-jade .account-banner-storage:hover { background: #e2fff221; }
+.account-card-jade .account-banner-storage:focus-visible { outline: 2px solid #e7fff2; outline-offset: 3px; }
+.account-card-jade .storage-meter {
+  background: #e8fff33b;
+  --meeting-storage-color: #e5f8ed;
+  --audio-storage-color: #79c9a8;
+}
+.account-card-jade .storage-total small { color: #c9e5d8; }
+.account-navigation {
+  --account-nav-base: var(--phone-paper, var(--bg));
+  --account-nav-ink: var(--phone-muted, var(--ink-2));
+  --account-nav-accent: var(--phone-accent, var(--accent));
+  --account-nav-rim: color-mix(in srgb, var(--account-nav-base) 82%, white);
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(294px, 100%);
+  padding: 4px;
+  box-sizing: border-box;
+  position: relative;
+  isolation: isolate;
+  border-radius: 999px;
+  background: var(--account-nav-base);
+  box-shadow: 0 0 0 1px var(--border);
+  touch-action: pan-y;
+  user-select: none;
+}
+.account-navigation-filter { position: absolute; pointer-events: none; }
+.account-navigation button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--account-nav-ink);
+  font-size: .84rem;
+  font-weight: 560;
+  cursor: pointer;
+}
+.account-navigation button[aria-current="page"] { color: var(--account-nav-accent); font-weight: 670; }
+.account-navigation button:focus-visible { outline: 2px solid var(--account-nav-accent); outline-offset: -2px; }
+.account-navigation-lens {
+  position: absolute;
+  z-index: -1;
+  inset-block: 4px;
+  inset-inline-start: 4px;
+  width: calc((100% - 8px) / 3);
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--accent-soft);
+  transform: translateX(calc(var(--account-nav-drag, var(--account-nav-index)) * 100%)) scaleX(var(--account-nav-compression, 1));
+  transition: transform .36s cubic-bezier(.21,.78,.27,1.08);
+}
+.account-navigation[data-dragging] .account-navigation-lens { transition: none; }
+@supports (backdrop-filter: blur(1px)) {
+  .account-navigation {
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--account-nav-base) 60%, transparent),
+      color-mix(in srgb, var(--account-nav-base) 87%, transparent) 31% 70%, color-mix(in srgb, var(--account-nav-base) 60%, transparent));
+    backdrop-filter: var(--account-nav-filter, blur(10px) saturate(1.35));
+    box-shadow: inset 0 1px 1px var(--account-nav-rim), 0 6px 18px -9px #183d3150, 0 0 0 1px var(--border);
+  }
+  .account-navigation::before {
+    content: "";
+    position: absolute;
+    z-index: -2;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(88px 15px at var(--account-nav-highlight, 35%) 0, var(--account-nav-rim), transparent);
+    pointer-events: none;
+  }
+  .account-navigation-lens {
+    background: linear-gradient(var(--account-nav-rim), color-mix(in srgb, var(--account-nav-base) 70%, var(--accent-soft)));
+    box-shadow: inset 0 1px 1px var(--account-nav-rim), 0 3px 9px -4px #183d315e;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .account-navigation-lens {
+    transition: none;
+    transform: translateX(calc(var(--account-nav-index) * 100%));
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .account-navigation { background: var(--account-nav-base); backdrop-filter: none; box-shadow: 0 0 0 1px var(--account-nav-ink); }
+  .account-navigation::before { display: none; }
+  .account-navigation-lens { background: var(--accent-soft); box-shadow: none; }
+}

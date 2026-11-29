@@ -131,15 +131,14 @@
   display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(160px, 1fr); align-items: center; gap: 24px;
   border-radius: 17px; background: var(--account-banner); color: var(--account-banner-ink);
 }
-.account-overview-banner .account-avatar { width: 50px; height: 50px; border-radius: 14px; background: #dbe8bc; color: #20352a; font-size: 1.2rem; }
+.account-overview-banner .account-avatar { width: 50px; height: 50px; border-radius: 50%; background: #cce9da; color: #173f32; font-size: 1.2rem; }
 .account-overview-banner h2 { margin: 0; font-size: 1.4rem; font-weight: 640; }
 .account-overview-banner .sync-intro span, .account-overview-banner small { color: var(--account-banner-muted); }
 .account-overview-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .account-overview-banner .account-profile-action { background: transparent; border-color: #f4f7ef55; color: var(--account-banner-ink);
 }
 .account-overview-banner .account-profile-action:hover { background: #ffffff1c; }
-.account-usage { display: grid; gap: 7px; min-width: 0; }
-.account-desktop .account-tabs { margin-block-start: 8px; }
+.account-desktop .account-navigation-row { margin-inline: 26px; }
 .account-overview-grid { display: grid; grid-template-columns: repeat(2,minmax(0, 1fr)); gap: 15px; align-items: start; margin: 16px 26px; }
 .account-overview-card { border: 1px solid var(--border); border-radius: 15px; background: var(--panel-2); min-width: 0; }
 .account-overview-card > header {
@@ -180,9 +179,7 @@
 @container (max-width: 620px) {
   .account-overview-grid { grid-template-columns: 1fr; }
   .account-overview-banner { grid-template-columns: 1fr; gap: 15px; }
-  .account-desktop .account-tabs { gap: 12px; overflow-x: auto; }
-  .account-desktop .account-tabs > button { flex: none; }
 }
 @container (max-width: 440px) {
-  .account-overview-grid, .account-overview-banner { margin-inline: 16px; }
+  .account-overview-grid, .account-overview-banner, .account-desktop .account-navigation-row { margin-inline: 16px; }
 }

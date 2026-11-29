@@ -11,6 +11,7 @@ import { LIVE_AUDIO_FLUSH_THRESHOLD, acknowledgeMobileRecording, nextMobileRecor
 import { receiveLiveAudio } from '../sync/mobile-desktop';
 import { Button, Modal } from './ui';
 import { AccountStorageUsageView, storageSize, type AccountStorageUsage } from './AccountStorage';
+import { AccountNavigation } from './AccountNavigation';
 import { FeedbackNotice } from './FeedbackNotice';
 import { MobileDirectReceive } from './MobileDirectAudio';
 import { MobileAccountDevices, MobileAccountFactor } from './MobileAccountPanels';
@@ -32,10 +33,7 @@ const accountTabs = [
   ['phone', '手机记录'], ['space', '空间与权益'],
 ] as const;
 
-const desktopTabs = [
-  ['overview', '概览'], ['account', '账号资料'], ['sync', '会议同步'],
-  ['devices', '设备'], ['security', '安全'], ['space', '存储'],
-] as const;
+type DesktopAccountTab = 'overview' | 'account' | 'sync' | 'devices' | 'security' | 'space';
 
 function AccountSection({ title, children }: { title: string; children: ReactNode }) {
   return <section className="account-section">
@@ -114,7 +112,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   visible?: boolean;
   recording?: boolean;
 }) {
-  const [tab, setTab] = useState<typeof accountTabs[number][0] | typeof desktopTabs[number][0]>(desktop ? 'overview' : 'account');
+  const [tab, setTab] = useState<typeof accountTabs[number][0] | DesktopAccountTab>(desktop ? 'overview' : 'account');
   const [storage, setStorage] = useState<{ email: string; usage: AccountStorageUsage | null }>();
   const [storageRefresh, refreshStorage] = useState(0);
   const [reclaimOpen, setReclaimOpen] = useState(false);
@@ -753,7 +751,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     finally { reclaiming.current = false; setReclaimBusy(false); }
   }
   return <div className={desktop ? 'sync-settings account-desktop' : 'sync-settings'} aria-label="个人中心">
-    {desktop && <section className="account-overview-banner" aria-label="账号概览">
+    {desktop && <section className="account-overview-banner account-card-jade" aria-label="账号概览">
       <div>
         <div className="account-identity">
           <span className="account-avatar" aria-hidden="true">{(profile.trim() || accountEmail || '').slice(0, 1).toUpperCase() || <User size={18}/>}</span>
@@ -764,15 +762,20 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
           <Button className="account-profile-action" variant="ghost" disabled={!online || busy} onClick={signOut}><SignOut size={16}/>退出账号</Button>
         </div>
       </div>
-      <div className="account-usage">{usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage} compact/> : usageStatus}</div>
+      <button className="account-usage account-banner-storage" type="button" onClick={() => setTab('space')} aria-label="查看同步存储">
+        {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage} compact/> : <><strong>同步存储</strong>{usageStatus}</>}
+      </button>
     </section>}
-    <nav className="surface-tabs account-tabs" aria-label="个人中心分类">
-      {(desktop ? desktopTabs : accountTabs).map(([id, label]) => <button type="button" key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>{label}</button>)}
-    </nav>
+    {desktop ? <div className="account-navigation-row">
+      <AccountNavigation value={tab === 'space' ? 'storage' : tab === 'devices' ? 'devices' : 'overview'}
+        change={next => setTab(next === 'storage' ? 'space' : next)}/>
+    </div> : <nav className="surface-tabs account-tabs" aria-label="个人中心分类">
+      {accountTabs.map(([id, label]) => <button type="button" key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>{label}</button>)}
+    </nav>}
 
     {desktop && tab === 'overview' && <div className="account-overview-grid">
       <section className="account-overview-card">
-        <header><h2>最近同步</h2><Button variant="ghost" onClick={() => setTab('sync')}>查看全部</Button></header>
+        <header><h2>最近同步</h2><Button variant="ghost" onClick={() => setTab('sync')}>会议同步</Button></header>
         {unlocked && copies.length > 0 ? <ul className="sync-copies">
           {copies.slice(0, 3).map(copy => <li key={copy.id}>
             <div className="account-copy">
@@ -786,6 +789,9 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       <section className="account-overview-card">
         <header><h2>已登录设备</h2><Button variant="ghost" onClick={() => setTab('devices')}>管理设备</Button></header>
         {visible && online ? <MobileAccountDevices key={accountEmail} desktop summary/> : <p className="account-card-empty">联网后查看设备</p>}
+      </section>
+      <section className="account-overview-card">
+        <header><h2>账号安全</h2><Button variant="ghost" onClick={() => setTab('security')}>安全设置</Button></header>
       </section>
     </div>}
     {feedback}
