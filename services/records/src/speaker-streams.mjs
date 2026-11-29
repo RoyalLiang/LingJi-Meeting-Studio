@@ -63,7 +63,8 @@ export async function processSpeakerSources(repo,candidate,config,createStream=c
       let active=await repo.get(candidate.id),current=active?.sources.find(s=>s.id===source.id);
       if(active.deleted || active.generation!==entry.generation || current?.asr?.fence!==entry.fence){entry.client.close();streams.delete(key);return;}
       if(entry.client.state.error)throw entry.client.state.error;
-      await speech({lease:Date.now()+90000});
+      const now=Date.now();
+      if((current.asr.lease||0)-now<30000)await speech({lease:now+90000});
       const chunk=active.chunks.find(c=>c.sourceId===source.id && c.sequence===current.asr.lastFedSequence+1 && c.sequence<=current.watermark);
       if(chunk && !current.asr.ended){
         await entry.client.write(await repo.readAudio(chunk.object));

@@ -14,6 +14,7 @@ const schema = [
   'CREATE TABLE IF NOT EXISTS sync_vaults (owner TEXT PRIMARY KEY, data TEXT NOT NULL, head BIGINT NOT NULL, bytes BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_delta (owner TEXT NOT NULL, seq BIGINT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,seq), UNIQUE(owner,op))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retention (owner TEXT PRIMARY KEY, acknowledged BIGINT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS sync_audio_confirmed (owner TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(owner,seq))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retired_ops (owner TEXT NOT NULL, op TEXT NOT NULL, seq BIGINT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(owner,op))',
   'CREATE TABLE IF NOT EXISTS sync_credentials (owner TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,id))',
   'CREATE TABLE IF NOT EXISTS sync_pairs (owner TEXT NOT NULL, id TEXT NOT NULL, expires BIGINT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,id))',
@@ -87,29 +88,33 @@ export async function createPrivateSyncStore({ root, pool }) {
   async function reclaimAudio(conn, owner, needed) {
     if (needed <= 0) return 0;
     const [checkpoint] = await run(conn, 'SELECT acknowledged FROM sync_audio_retention WHERE owner=$1', [owner]);
-    if (!checkpoint) return 0;
+
     let reclaimed = 0;
     while (reclaimed < needed) {
       const rows = await run(conn, `WITH page AS (
-        SELECT seq, ${operationBytes} AS bytes FROM sync_delta WHERE owner=$1 AND seq<=$2 ORDER BY seq LIMIT $3
+        SELECT seq, ${operationBytes} AS bytes FROM sync_delta WHERE owner=$1 AND
+            (seq<=$2 OR seq IN (SELECT seq FROM sync_audio_confirmed WHERE owner=$1)) ORDER BY seq LIMIT $3
       ), eligible AS (
         SELECT seq, COALESCE(SUM(bytes) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS earlier_bytes FROM page
       )
         SELECT delta.seq,delta.op,delta.data FROM eligible JOIN sync_delta AS delta ON delta.owner=$1 AND delta.seq=eligible.seq
-        WHERE eligible.earlier_bytes<$4 ORDER BY delta.seq`, [owner, checkpoint.acknowledged, PAGE_OPERATIONS, needed - reclaimed]);
+        WHERE eligible.earlier_bytes<$4 ORDER BY delta.seq`, [owner, checkpoint?.acknowledged || 0, PAGE_OPERATIONS, needed - reclaimed]);
       if (!rows.length) break;
       const params = [owner];
       const values = [];
-      let retired = 0;
+
       for (const row of rows) {
-        retired = Number(row.seq);
+
         reclaimed += Buffer.byteLength(row.data);
         params.push(row.op, row.seq, fingerprint(row.data));
         values.push(`($1,$${params.length - 2},$${params.length - 1},$${params.length})`);
       }
       // Retain only each operation's fingerprint so a lost response can be retried after reclamation.
       await run(conn, `INSERT INTO sync_audio_retired_ops(owner,op,seq,fingerprint) VALUES ${values.join(',')}`, params);
-      await run(conn, 'DELETE FROM sync_delta WHERE owner=$1 AND seq<=$2', [owner, retired]);
+      const seqs = rows.map(row => row.seq);
+      const ids = seqs.map((_, index) => '$' + (index + 2)).join(',');
+      await run(conn, `DELETE FROM sync_delta WHERE owner=$1 AND seq IN (${ids})`, [owner, ...seqs]);
+      await run(conn, `DELETE FROM sync_audio_confirmed WHERE owner=$1 AND seq IN (${ids})`, [owner, ...seqs]);
     }
     if (reclaimed > 0) await run(conn, 'UPDATE sync_vaults SET bytes=bytes-$2 WHERE owner=$1', [owner, reclaimed]);
     return reclaimed;
@@ -162,25 +167,31 @@ export async function createPrivateSyncStore({ root, pool }) {
         };
         if (includeReclaimable) {
           const [result] = await run(conn, `SELECT COALESCE(SUM(${operationBytes}),0) AS bytes
-            FROM sync_audio_retention AS retention JOIN sync_delta AS audio ON
-            audio.owner=retention.owner AND audio.seq<=retention.acknowledged
-            WHERE retention.owner IN ($1,$2,$3)`, audioOwners(owner));
+            FROM sync_delta AS audio WHERE audio.owner IN ($1,$2,$3)
+            AND (audio.seq <= COALESCE((SELECT acknowledged FROM sync_audio_retention WHERE owner=audio.owner),0)
+              OR EXISTS (SELECT 1 FROM sync_audio_confirmed WHERE owner=audio.owner AND seq=audio.seq))`, audioOwners(owner));
           usage.reclaimableAudio = Number(result.bytes);
         }
         return usage;
       });
     },
-    reclaimConfirmedAudio(owner) {
-      return write(async conn => {
-        const [vault] = await run(conn, 'SELECT head FROM sync_vaults WHERE owner=$1' + (pool ? ' FOR UPDATE' : ''), [owner]);
-        requireThat(vault && !reserved(vault), 'sync_vault_unavailable', 404);
-        const batchLimit = 32 * 1024 * 1024;
-        let reclaimed = 0;
-        for (const stream of audioOwners(owner)) reclaimed += await reclaimAudio(conn, stream, batchLimit - reclaimed);
-        return { reclaimed };
-      });
+    async reclaimConfirmedAudio(owner) {
+      const page = 4 * 1024 * 1024;
+      let reclaimed = 0;
+      while (reclaimed < 32 * 1024 * 1024) {
+        const bytes = await write(async conn => {
+          const [vault] = await run(conn, 'SELECT head FROM sync_vaults WHERE owner=$1' + (pool ? ' FOR UPDATE' : ''), [owner]);
+          requireThat(vault && !reserved(vault), 'sync_vault_unavailable', 404);
+          let count = 0;
+          for (const stream of audioOwners(owner)) count += await reclaimAudio(conn, stream, page - count);
+          return count;
+        });
+        reclaimed += bytes;
+        if (bytes < page) break;
+      }
+      return { reclaimed };
     },
-  push(owner, vaultId, operations, parentOwner) {
+    push(owner, vaultId, operations, parentOwner) {
       return write(async conn => {
         // Meeting and audio writes share the parent lock and one quota.
         const receipts = parentOwner && owner === parentOwner + ':live-receipts';
@@ -275,6 +286,7 @@ export async function createPrivateSyncStore({ root, pool }) {
         const operations = [];
         let bytes = 0;
         for (const next of deltaRows) {
+          if (operations.length && Number(next.seq) !== operations.at(-1).seq + 1) break;
           bytes += Buffer.byteLength(next.data) + 32;
           if (bytes > SYNC_PAGE_BYTES) break;
           operations.push({ ...decode(next), seq: Number(next.seq) });
@@ -285,13 +297,19 @@ export async function createPrivateSyncStore({ root, pool }) {
           ...(audio ? { acknowledged: Math.min(head, Number(checkpoint?.acknowledged || 0)) } : {}) };
       });
     },
-    acknowledgeAudio(owner, vaultId, beforeSeq, parentOwner) {
+    acknowledgeAudio(owner, vaultId, beforeSeq, parentOwner, confirmedOps = []) {
       return write(async conn => {
         const [parent] = await run(conn, 'SELECT data,head FROM sync_vaults WHERE owner=$1' + (pool ? ' FOR UPDATE' : ''), [parentOwner]);
         requireThat(decode(parent)?.id === vaultId && !reserved(parent), 'sync_vault_unavailable', 404);
         const [row] = await run(conn, 'SELECT data,head,bytes FROM sync_vaults WHERE owner=$1', [owner]);
         requireThat(row && decode(row)?.id === vaultId, 'sync_vault_unavailable', 404);
         requireThat(beforeSeq <= Number(row.head), 'sync_cursor_ahead', 409);
+        if (confirmedOps.length) {
+          const ids = confirmedOps.map((_, index) => '$' + (index + 2)).join(',');
+          await run(conn, `INSERT INTO sync_audio_confirmed(owner,seq)
+            SELECT owner,seq FROM sync_delta WHERE owner=$1 AND op IN (${ids})
+            ON CONFLICT(owner,seq) DO NOTHING`, [owner, ...confirmedOps]);
+        }
         const [updated] = await run(conn, `INSERT INTO sync_audio_retention(owner,acknowledged) VALUES($1,$2)
           ON CONFLICT(owner) DO UPDATE SET acknowledged=excluded.acknowledged
           WHERE sync_audio_retention.acknowledged<excluded.acknowledged RETURNING acknowledged`, [owner, beforeSeq]);
@@ -360,6 +378,15 @@ export async function createPrivateSyncStore({ root, pool }) {
         const rows = await run(conn, 'INSERT INTO sync_pairs(owner,id,expires,data) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id',
         [owner, id, now + PAIR_WINDOW, JSON.stringify({ hostProof, frames: [], direct })]);
         requireThat(rows.length === 1, 'sync_pair_exists', 409);
+      });
+    },
+    closeDirectRoom(owner, id, hostProof) {
+      return write(async conn => {
+        const [row] = await run(conn, 'SELECT data FROM sync_pairs WHERE owner=$1 AND id=$2' + (pool ? ' FOR UPDATE' : ''), [owner, id]);
+        if (!row) return;
+        const room = decode(row);
+        requireThat(room.direct && room.hostProof === hostProof, 'sync_pair_unavailable', 404);
+        await run(conn, 'DELETE FROM sync_pairs WHERE owner=$1 AND id=$2', [owner, id]);
       });
     },
     pair(owner, id, proof, frame, now, ice = false) {

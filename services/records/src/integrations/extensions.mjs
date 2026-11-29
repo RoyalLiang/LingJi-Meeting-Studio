@@ -1,3 +1,4 @@
+import {compile} from '@earendil-works/pi-schema';
 import {builtinSkill,builtinSkillStatuses} from '../builtin-skills.mjs';
 import { randomUUID } from 'node:crypto';
 import { DomainError, digest, requireThat } from '../../../../packages/records/src/record.mjs';
@@ -212,7 +213,12 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
   }
   async function call(owner,snapshot,{pluginId,toolName,arguments:args},signal,beforeCall){
     await validate(owner,snapshot);const selected=snapshot?.plugins.find(item=>item.id===pluginId);
-    requireThat(selected?.tools.some(tool=>tool.name===toolName)&&args&&typeof args==='object'&&!Array.isArray(args)&&JSON.stringify(args).length<=20000,'mcp_scope_required',400);
+    const tool=selected?.tools.find(tool=>tool.name===toolName);
+    requireThat(tool&&args&&typeof args==='object'&&!Array.isArray(args)&&JSON.stringify(args).length<=20000,'mcp_scope_required',400);
+    let valid;
+    try { valid=compile(tool.inputSchema).check(args); }
+    catch { requireThat(false,'invalid_mcp_schema',422); }
+    requireThat(valid,'invalid_mcp_arguments',400);
     const plugin=await get(owner,pluginId);
     return mcpSession(plugin,async call=>{
       await validate(owner,snapshot);await beforeCall?.();

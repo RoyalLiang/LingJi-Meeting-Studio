@@ -32,9 +32,18 @@ final class NativeMicrophone {
 
     NativeMicrophone(Context context, String id) {
         this.id = id;
-        file = new File(context.getCacheDir(), "recording-" + id + ".pcm");
+        file = new File(context.getNoBackupFilesDir(), "recording-" + id + ".pcm");
         lock = context.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LingJi:recording");
         lock.setReferenceCounted(false);
+    }
+
+    String restore() {
+        long length = file.length();
+        if (!file.exists()) return "missing";
+        if (!file.isFile() || !file.canRead() || length > WAV_LIMIT || length % 2 != 0) return "error";
+        available = length;
+        done = ready = true;
+        return status();
     }
 
     void start(Context context) {
@@ -46,7 +55,7 @@ final class NativeMicrophone {
             int min = AudioRecord.getMinBufferSize(RATE, mask, AudioFormat.ENCODING_PCM_16BIT);
         if (min <= 0) throw new IllegalStateException("Unsupported microphone format");
         AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            RATE, mask, AudioFormat.ENCODING_PCM_16BIT, Math.max(min * 2, RATE * 2));
+            RATE, mask, AudioFormat.ENCODING_PCM_16BIT, Math.max(min * 2, RATE * 2 * (mask == AudioFormat.CHANNEL_IN_STEREO ? 2 : 1)));
         if (record.getState() == AudioRecord.STATE_INITIALIZED) return record;
         record.release();
         throw new IllegalStateException("Microphone unavailable");
@@ -134,7 +143,7 @@ final class NativeMicrophone {
         if (offset < 0 || offset > length || offset % 2 != 0) return "error";
         int size = (int)Math.min(length - offset, RATE * 2);
         if (!done && size != RATE * 2) return ready ? "wait" : "starting";
-        if (size == 0) return failed ? "error" : "end";
+        if (size == 0) return failed ? "interrupted" : "end";
         byte[] bytes = new byte[size];
         try (RandomAccessFile source = new RandomAccessFile(file, "r")) {
             source.seek(offset);

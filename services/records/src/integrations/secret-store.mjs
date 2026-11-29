@@ -1,5 +1,5 @@
-import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { randomBytes, randomUUID, createCipheriv, createDecipheriv } from 'node:crypto';
+import { link, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Credentials stay encrypted in aggregates; the local key never enters exports or the client bundle.
@@ -9,8 +9,13 @@ export async function createSecretStore(root) {
   try { key = await readFile(file); }
   catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    try { await writeFile(file, randomBytes(32), {flag:'wx', mode:0o600}); }
-    catch (failure) { if (failure.code !== 'EEXIST') throw failure; }
+    const candidate = file + '.' + randomUUID();
+    try {
+      await writeFile(candidate, randomBytes(32), { flag: 'wx', mode: 0o600, flush: true });
+      try { await link(candidate, file); } catch (failure) { if (failure.code !== 'EEXIST') throw failure; }
+    } finally {
+      await unlink(candidate).catch(failure => { if (failure.code !== 'ENOENT') throw failure; });
+    }
     key = await readFile(file);
   }
   if (key.length !== 32) throw new Error('integrations_key_invalid');

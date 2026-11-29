@@ -1,6 +1,6 @@
 import {collectionFields as fields,recordBody as bodyOf,encodedCollections as encodeRows,encodedDocuments,hydrateCollections as collections,sameStorageSnapshot,storageHeader,collectionOffsets} from './record-storage-shape.mjs';
 import {randomUUID} from 'node:crypto';
-import {backup} from 'node:sqlite';
+import {backup,DatabaseSync} from 'node:sqlite';
 import {stat,chmod,open,link,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {flushAudioObject} from './audio-storage-sync.mjs';
@@ -8,18 +8,40 @@ import {encodeStorage,decodeStorage} from './storage-codec.mjs';
 import {requireThat} from '../../../packages/records/src/record.mjs';
 
 
+const listingFields = ['id','kind','owner','deleted','deleteAt','nextWorkAt','workAt','createdAt','recordId','status','automatic','syncRecording','syncSourceId','autoMinutes'];
+
+// New envelopes contain the indexed listing fields. Decode old envelopes and ad-hoc fields on demand.
+export function sqliteMetadataSource(kind, keys) {
+  if (kind !== 'record') return 'aggregates';
+  const missing = keys.every(key => listingFields.includes(key)) ? " AND json_type(a.data,'$.createdAt') IS NULL" : '';
+  return `(SELECT a.id, CASE WHEN json_extract(a.data,'$.$payload')='deflate-v1'${missing}
+    THEN lingji_record_header(a.data,(SELECT payload FROM aggregate_payloads WHERE id=a.id))
+    ELSE a.data END AS data FROM aggregates a
+    WHERE json_extract(a.data,'$.kind')='record' AND json_extract(a.data,'$.owner')=?)`;
+}
+
 export async function backupLegacyRecordStore(db,root){
   const hasCollections=!!db.prepare("SELECT 1 FROM sqlite_master WHERE name='record_collections'").get();
   const ready=!!db.prepare("SELECT 1 FROM sqlite_master WHERE name='record_storage_schema'").get() && !!db.prepare('SELECT 1 FROM record_storage_schema WHERE version=2').get();
   if(ready || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='aggregates'").get() || !db.prepare("SELECT 1 FROM aggregates WHERE json_extract(data,'$.kind')='record' LIMIT 1").get())return;
   const destination=join(root,hasCollections?'records.pre-collections-v2.sqlite':'records.pre-collections-v1.sqlite');
-  try{requireThat((await stat(destination)).size>0,'storage_backup_incomplete',500);return;}catch(error){if(error.code!=='ENOENT')throw error;}
+  function verifyBackup(path) {
+    const copy = new DatabaseSync(path, { readOnly: true });
+    try {
+      requireThat(copy.prepare('PRAGMA quick_check(1)').get()?.quick_check === 'ok'
+        && copy.prepare("SELECT 1 FROM aggregates WHERE json_extract(data,'$.kind')='record' LIMIT 1").get(),
+      'storage_backup_incomplete',500);
+    } finally { copy.close(); }
+  }
+  try { await stat(destination); verifyBackup(destination); return; }
+  catch(error) { if(error.code!=='ENOENT')throw error; }
   const temporary=join(root,`.tmp-record-backup-${randomUUID()}.sqlite`);
   try{
     await backup(db,temporary);await chmod(temporary,0o600);
     const handle=await open(temporary,'r+');try{await handle.sync();}finally{await handle.close();}
     try{await link(temporary,destination);}catch(error){if(error.code!=='EEXIST')throw error;}
     await flushAudioObject(destination,root);
+    verifyBackup(destination);
   }finally{await rm(temporary,{force:true});}
 }
 function readRows(db,id,offsets={}){
@@ -37,6 +59,13 @@ export const sameRecordSnapshot=sameStorageSnapshot;
 
 // The transaction belongs to the repository: collection rows and the header commit together.
 export function createSqliteRecordStore(db,{compressAggregates=false}={}){
+  function unpack(envelope, payload) {
+    requireThat(payload, 'storage_corrupt', 500);
+    const value = JSON.parse(decodeStorage(payload).toString());
+    // listWork repairs the scheduling envelope without recompressing the record body.
+    return {...value, workAt:envelope.workAt, nextWorkAt:envelope.nextWorkAt};
+  }
+  db.function('lingji_record_header', {deterministic:true}, (envelope,payload) => JSON.stringify(unpack(JSON.parse(envelope),payload)));
   db.exec('CREATE TABLE IF NOT EXISTS record_collections(record_id TEXT NOT NULL, field TEXT NOT NULL, position INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(record_id,field,position))');
   db.exec('CREATE TABLE IF NOT EXISTS record_storage_schema(version INTEGER PRIMARY KEY)');
   db.exec('CREATE TABLE IF NOT EXISTS record_documents(record_id TEXT NOT NULL,field TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(record_id,field))');
@@ -49,11 +78,7 @@ export function createSqliteRecordStore(db,{compressAggregates=false}={}){
     while(cache.size>3)cache.delete(cache.keys().next().value);
   }
   function hydrate(value){
-    if(value?.$payload==='deflate-v1'){
-      const stored=db.prepare('SELECT payload FROM aggregate_payloads WHERE id=?').get(value.id);
-      requireThat(stored,'storage_corrupt',500);
-      value=JSON.parse(decodeStorage(stored.payload).toString());
-    }
+    value=header(value);
     if(value?.$collections!==2){if(value?.kind==='record')cache.delete(value.id);return value?.$collections===1?collections(value,readRows(db,value.id,value.$offsets)):value;}
     let entry=cache.get(value.id);
     if(entry?.version!==value.$version){
@@ -135,7 +160,7 @@ export function createSqliteRecordStore(db,{compressAggregates=false}={}){
   function writeHeader(value,insert=false,patch){
     const json=JSON.stringify(value);
     const packed=compressAggregates&&value.kind==='record'?encodeStorage(Buffer.from(json)):{compressed:false};
-    const metadata=packed.compressed?JSON.stringify({id:value.id,kind:value.kind,owner:value.owner,deleted:value.deleted,deleteAt:value.deleteAt,nextWorkAt:value.nextWorkAt,workAt:value.workAt,$collections:2,$audioVersion:2,$payload:'deflate-v1'}):json;
+    const metadata=packed.compressed?JSON.stringify({...Object.fromEntries(listingFields.map(key=>[key,value[key]])),$collections:2,$audioVersion:2,$payload:'deflate-v1'}):json;
     if(insert)db.prepare('INSERT INTO aggregates(id,data) VALUES(?,?)').run(value.id,metadata);
     else db.prepare('UPDATE aggregates SET data=? WHERE id=?').run(metadata,value.id);
     if(packed.compressed)db.prepare('INSERT INTO aggregate_payloads(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload').run(value.id,packed.bytes);
@@ -154,7 +179,7 @@ export function createSqliteRecordStore(db,{compressAggregates=false}={}){
   function header(value){
     if(value?.$payload==='deflate-v1'){
       const stored=db.prepare('SELECT payload FROM aggregate_payloads WHERE id=?').get(value.id);
-      requireThat(stored,'storage_corrupt',500);return JSON.parse(decodeStorage(stored.payload).toString());
+      return unpack(value,stored?.payload);
     }
     return value;
   }

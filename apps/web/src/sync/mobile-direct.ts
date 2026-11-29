@@ -72,6 +72,10 @@ export async function createDirectRoom(vault: Vault, root: Uint8Array<ArrayBuffe
   return { room, code };
 }
 
+export function closeDirectRoom(room: Room) {
+  return api('/private-sync/pair/close', 'POST', room);
+}
+
 function exchange(room: Room, signal: AbortSignal, frame?: { step: number; data: string }) {
   return api<PairState>('/private-sync/pair/exchange', 'POST', { ...room, frame }, timeout(signal, 6500));
 }
@@ -167,7 +171,7 @@ function pipe(channel: RTCDataChannel, signal: AbortSignal) {
     start(controller) {
       channel.onmessage = ({data}) => {
         if (typeof data !== 'string' || data.length > 12_001 || !/^[01]/.test(data)
-          || partial.length + data.length - 1 > messageLimit || controller.desiredSize! <= 0) {
+          || partial.length + data.length - 1 > messageLimit || controller.desiredSize! < -transferWindow) {
           controller.error(new Error('直传数据无效'));
           channel.close();
           return;
@@ -189,13 +193,25 @@ function pipe(channel: RTCDataChannel, signal: AbortSignal) {
       });
       await pending(opened, timeout(signal, 10_000));
     },
-    send(value: unknown) {
+    async send(value: unknown) {
       signal.throwIfAborted();
       const data = JSON.stringify(value);
       if (data.length > messageLimit) throw new Error('直传片段超过容量');
       // Each SCTP message stays under 16 KiB.
       try {
         for (let start = 0; start < data.length; start += 12_000) {
+          if (channel.bufferedAmount > 128 * 1024) {
+            channel.bufferedAmountLowThreshold = 64 * 1024;
+            const wait = timeout(signal, 15_000);
+            let drained!: () => void;
+            const available = new Promise<void>(resolve => { drained = resolve; });
+            channel.addEventListener('bufferedamountlow', drained);
+            try {
+              if (channel.bufferedAmount > channel.bufferedAmountLowThreshold) await pending(available, wait);
+            } finally {
+              channel.removeEventListener('bufferedamountlow', drained);
+            }
+          }
           channel.send((start + 12_000 >= data.length ? '1' : '0') + data.slice(start, start + 12_000));
         }
       } catch (failure) {
@@ -228,7 +244,7 @@ async function connect(room: Room, signal: AbortSignal) {
   peer.onconnectionstatechange = () => {
     clearTimeout(disconnected);
     if (peer.connectionState === 'disconnected') {
-      disconnected = setTimeout(() => stopped.abort(new DirectUnavailableError('直传通道已断开')), 1800);
+      disconnected = setTimeout(() => stopped.abort(new DirectUnavailableError('直传通道已断开')), 5000);
     }
     if (peer.connectionState === 'failed') stopped.abort(new DirectUnavailableError('无法建立直传连接'));
     if (peer.connectionState === 'closed') stopped.abort(new DirectUnavailableError('直传通道已断开'));
@@ -308,7 +324,7 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
           const receipt = await receive(frame);
           if (receipt === 'deleted') throw new Error('桌面已删除该录音');
           if (!receipt) throw new Error('桌面缺少录音开头，等待加密同步补齐');
-          wire.send({ ...receipt, window: transferWindow });
+          await wire.send({ ...receipt, window: transferWindow });
           if (receipt.done) {
             progress('传输完成，录音已保存' + route);
             try { await wire.read<string>(2500); } catch { /* The recording is already saved. */ }
@@ -355,7 +371,7 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
         for (let i = 0; i < window; i++) {
           const packet = await heldAudio(vault, id, first + i);
           if (!packet) break;
-          wire.send(packet);
+          await wire.send(packet);
           batch.push(packet);
         }
         if (!batch.length) throw new Error('本机直传队列缺少录音片段');
@@ -369,7 +385,7 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
             if (final.kind === 'pcm') final.pcm.bytes.fill(0);
             if (final.kind !== 'finish' || receipt.next !== sequence) throw new Error('桌面结束回执不连续');
             await releaseHeldAudio(vault, id, false);
-            try { wire.send('received'); await wire.read<string>(2500); } catch { /* The durable receipt is already validated. */ }
+            try { await wire.send('received'); await wire.read<string>(2500); } catch { /* The durable receipt is already validated. */ }
             progress('传输完成，电脑已保存录音' + route);
             return;
           }

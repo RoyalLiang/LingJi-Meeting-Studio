@@ -172,6 +172,35 @@ test('storage management reclaims only acknowledged audio and preserves meeting 
   assert.deepEqual((await owner('/private-sync/delta?vault='+vault.id)).data.operations.map(op=>op.id),[record.id]);
   assert.deepEqual((await owner('/private-sync/audio','POST',{vault:vault.id,operations:[delivered]})).data.acknowledgements,[{id:delivered.id,seq:1}]);
 });
+test('a durable recording behind an incomplete one can be reclaimed without losing either side of the gap', async t => {
+  const { account } = await cloud(t);
+  const owner = await account('sparse-audio@example.test');
+  const { vault, root } = await createVault();
+  await owner('/private-sync/vault', 'PUT', vault);
+  const stream = '/private-sync/live-audio-v2';
+  const ops = await Promise.all(['pending', 'durable', 'pending'].map(async value => {
+    const id = randomUUID();
+    return { id, ...await seal(root, vault, 'fixture', id, encoder.encode(value)) };
+  }));
+  await owner(stream, 'POST', { vault: vault.id, operations: ops });
+  const path = stream + '?vault=' + vault.id;
+  assert.equal((await owner(path + '&sparse=1')).data.sparse, true);
+  for (let retry = 0; retry < 2; retry++) {
+    assert.equal((await owner(path + '&ops=' + ops[1].id, 'DELETE')).data.acknowledged, 0);
+  }
+  const eligible = Buffer.byteLength(JSON.stringify(ops[1]));
+  assert.equal((await owner('/private-sync/usage?manage=1')).data.reclaimableAudio, eligible);
+  assert.equal((await owner('/private-sync/usage/reclaim-audio', 'POST', {})).data.reclaimed, eligible);
+  const first = (await owner(path)).data;
+  assert.deepEqual(first.operations.map(op => op.id), [ops[0].id]);
+  assert.equal(first.more, true);
+  const last = (await owner(path + '&after=' + first.cursor)).data;
+  assert.deepEqual(last.operations.map(op => op.id), [ops[2].id]);
+  assert.equal(last.trimmed, true);
+  assert.equal(last.acknowledged, 0);
+  assert.deepEqual((await owner(stream, 'POST', { vault: vault.id, operations: [ops[1]] })).data.acknowledgements, [{ id: ops[1].id, seq: 2 }]);
+});
+
 
 test('encrypted delta across authenticated accounts preserves ordering and idempotent retry', async t => {
   const { account, request } = await cloud(t);
@@ -368,13 +397,16 @@ test('restoring a revision keeps its source citations and never overwrites local
   const content = {
     schemaVersion: 1, sourceRecordId: randomUUID(), title: '合成会议', scope: 'full', draft: false,
     minutes: { title: '纪要', revision: 3, transcriptRevision: 2, sections: [{ heading: '结论', items: [{ text: stamp, evidence: [citation] }] }],
-      actions: [], evidenceSnapshot: [segment] },
+      actions: [{ text: '待办', evidence: [citation] }], evidenceSnapshot: [segment] },
     segments: [segment],
   };
   const recordedAt = Date.parse('2026-09-03T08:15:00+08:00');
   const input = { id: randomUUID(), content, notes: '原始手记', recordedAt };
   const { createRecord } = await import('../packages/records/src/record.mjs');
   const newer = await repo.insert(createRecord('local', { title: '较新的会议' }));
+  const workspaceId = randomUUID();
+  await repo.insert({id:workspaceId,kind:'workspace',owner:'local',name:'会议'});
+  Object.assign(input, { workspaceId, completed:[0] });
   const first = await restorePrivateMeeting(repo, 'local', input);
   const record = await repo.get(first.id);
   assert.equal(Date.parse(record.createdAt), recordedAt);
@@ -382,6 +414,8 @@ test('restoring a revision keeps its source citations and never overwrites local
   const { privateRecordingResults } = await import('../services/records/src/private-sync-restore.mjs');
   const eligible = await privateRecordingResults(repo, 'local', { vault: randomUUID(), includeDesktop: true });
   assert.equal(eligible.some(item => item.id === first.id), false);
+  assert.equal(record.workspaceId, workspaceId);
+  assert.equal(record.minutes.actions[0].status, 'completed');
   assert.equal(record.retainAudio, false);
   assert.equal(record.syncSourceId, content.sourceRecordId);
   assert.equal(record.syncParent, input.id);
@@ -405,6 +439,12 @@ test('restoring a revision keeps its source citations and never overwrites local
   await restorePrivateMeeting(repo, 'local', { ...legacy, recordedAt });
   assert.equal(Date.parse((await repo.get(imported.id)).createdAt), recordedAt);
   assert.equal((await repo.get(imported.id)).recordedAt, recordedAt);
+  await repo.change(first.id, value => { value.deleted = true; });
+  await assert.rejects(restorePrivateMeeting(repo,'local',input),{code:'sync_restore_conflict'});
+  const replacement = await restorePrivateMeeting(repo,'local',{...input,recreate:true});
+  assert.notEqual(replacement.id, first.id);
+  assert.equal((await repo.get(first.id)).deleted, true);
+  assert.equal((await restorePrivateMeeting(repo,'local',{...input,recreate:true})).id, replacement.id);
 });
 
 test('encrypted mobile audio has its own idempotent cursor and imports only once per vault', async t => {
@@ -1048,6 +1088,13 @@ test('a compressed phone recording beyond five minutes plays locally and seals o
   assert.equal(stored.capture, 'sealed');
   assert.equal(stored.chunks.length, 302);
   assert.equal((await signed('/private-sync/live-audio-v2?vault=' + vault.id)).data.acknowledged, 303);
+  const offsets = [];
+  for (const [seek, start, end, more] of [[0,0,60,true],[60,60,120,true],[300.5,300,302,false],[12.25,12,72,true]]) {
+    const part = await mobile.mobilePlaybackWindow(vault, root, id, signal, seek, offsets);
+    assert.deepEqual([part.start, part.end, part.more], [start, end, more]);
+    assert.equal(part.blob.size, 44 + (end - start) * 32_000);
+    assert.deepEqual(Buffer.from(await part.blob.slice(-32_000).arrayBuffer()), Buffer.from(plain));
+  }
   const data = await mobile.mobilePlayback(vault, root, id);
   assert.equal(data.size, 44 + entry.seconds * 32_000);
   assert.deepEqual(Buffer.from(await data.slice(-32_000).arrayBuffer()), Buffer.from(plain));
@@ -1336,6 +1383,9 @@ test('direct ICE credentials are room-scoped and stable across reconnects', asyn
   assert.ok(reissued > Date.now() / 1000 + 7190 && reissued <= Date.now() / 1000 + 7201);
   assert.equal((await exchange(guest, 3, 'z'.repeat(24_001))).status, 400);
 
+  assert.equal((await owner('/private-sync/pair/close','POST',room)).status,200);
+  assert.equal((await owner('/private-sync/pair/close','POST',room)).status,200);
+  assert.equal((await ice(owner,room)).status,404);
   const legacy = { id: randomUUID(), proof: newPairSecret() };
   assert.equal((await owner('/private-sync/pair/start', 'POST', legacy)).status, 201);
   assert.deepEqual((await ice(owner, legacy)).data, { iceServers: [] });

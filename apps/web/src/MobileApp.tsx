@@ -32,6 +32,14 @@ export function MobileApp() {
     setLogin(previous => { previous?.material.fill(0); return value; });
   }, []);
 
+  const sessionExpired = useCallback(() => {
+    loginExpired.current = true;
+    try { localStorage.removeItem(savedEmailKey); } catch {}
+    if (!captureActive.current) {
+      rememberEmail(null);
+      storeLogin();
+    }
+  }, [rememberEmail, storeLogin]);
   const open = useCallback((direct?: AuthSession) => {
     if (signingOut.current) return Promise.resolve(false);
     // Skip redundant /mobile-session round-trip when login already returned email + csrf.
@@ -61,9 +69,7 @@ export function MobileApp() {
         return true;
       } catch (failure) {
         if (failure instanceof ApiError && failure.status === 401) {
-          if (captureActive.current) { loginExpired.current = true; return false; }
-          rememberEmail(null);
-          storeLogin();
+          sessionExpired();
         } else if (navigator.onLine) {
           setError(messageOf(failure));
         }
@@ -73,7 +79,7 @@ export function MobileApp() {
     boot.current = request;
     void request.then(() => { if (boot.current === request) boot.current = null; });
     return request;
-  }, [rememberEmail, storeLogin]);
+  }, [rememberEmail, sessionExpired]);
 
   useEffect(() => { void open(); }, [open]);
   useEffect(() => {
@@ -99,8 +105,8 @@ export function MobileApp() {
   const mobileActive = useCallback((active: boolean) => {
     captureActive.current = active;
     setRecording(active);
-    if (!active && loginExpired.current) void open();
-  }, [open]);
+    if (!active && loginExpired.current) sessionExpired();
+  }, [sessionExpired]);
   useEffect(() => {
     const updateChrome = () => {
       const dark = document.documentElement.dataset.theme === 'dark';
@@ -129,7 +135,7 @@ export function MobileApp() {
   return <main className="sync-companion quick-mobile-app">
     {error && <FeedbackNotice message={error} error/>}
     <MobileEntryBoundary>
-      <MobileSyncWorkspace key={email} email={email} accountLogin={login} signOut={signOut}
+      <MobileSyncWorkspace key={email} email={email} accountLogin={login} signOut={signOut} sessionExpired={sessionExpired}
         mobileActive={mobileActive} recording={recording} online={online}/>
     </MobileEntryBoundary>
   </main>;

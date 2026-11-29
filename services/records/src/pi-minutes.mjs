@@ -27,7 +27,7 @@ export async function completeMinutesWithPi(messages,env,options={},complete=com
   const profile=modelProfile(env),policy=contextPolicy(profile),source=messages.filter(item=>item.role==='user').map(item=>item.content).join('\n');
   let payload;try{payload=JSON.parse(source);}catch{payload={transcript:source};}
   const frozen=Object.fromEntries(['transcript','context','notes','summaries'].map(key=>[key,pages(payload[key]??[],policy.pageChars)]));
-  const registry=createRegistry(),toolCalls=requestBudget.tools,usage={};let rounds=0,compactions=0,allReported=true,reasoningFallback=false,failure,attempt,buffer='',previewStarted=false,firstTokenMs,requestStarted=false,requestUsage={};
+  const registry=createRegistry(),toolCalls=requestBudget.tools,usage={};let rounds=0,compactions=0,allReported=true,reasoningFallback=false,failure,attempt,buffer='',scanTail='',toolEnvelope=false,previewStarted=false,firstTokenMs,requestStarted=false,requestUsage={};
   registry.install(defineExtension({name:'minutes-readonly@1',tools:[
     defineTool({name:'read_selected_meeting',description:'Read only this immutable minutes window. Parts: transcript, context, notes, summaries. Follow nextPage.',parameters:obj({part:opt(str({maxLength:20})),page:opt(int({minimum:0,maximum:2047}))}),replay:'safe',execute:async args=>{
       signal.throwIfAborted();const part=args.part||'transcript',page=args.page??0;
@@ -54,7 +54,7 @@ export async function completeMinutesWithPi(messages,env,options={},complete=com
   const bridge=configuredModels(options.modelFactsRoot||options.repo?.root||null,{...env,...(options.reasoningEffort?{LLM_REASONING_EFFORT:options.reasoningEffort}:{})},options.timeoutMs||120000,undefined,async(_signal,meta)=>{
     signal.throwIfAborted();if(meta.replay)return;
     requireThat(requestBudget.used<6,'pi_minutes_round_limit',502);
-    attempt=rounds&&options.newAttempt?options.newAttempt():options;rounds++;buffer='';previewStarted=false;requestStarted=false;requestUsage={};
+    attempt=rounds&&options.newAttempt?options.newAttempt():options;rounds++;buffer='';scanTail='';toolEnvelope=false;previewStarted=false;requestStarted=false;requestUsage={};
   },async metric=>{
     if(metric.kind==='compaction'){compactions++;requestBudget.compactions++;}
     await reportUsage(metric.tokenUsage);
@@ -63,7 +63,17 @@ export async function completeMinutesWithPi(messages,env,options={},complete=com
     completeJson:complete,retryMalformed:false,initialSource:source,onRequest:()=>beginRequest(),onUsage:raw=>reportUsage(raw),resultSchema:options.jsonSchema,allowReasoningFallback:true,onReasoningFallback:()=>{reasoningFallback=true;},compactionReasoningEffort:minutesReasoningEffort({stage:'compression'},env),onError:error=>{failure=error;},
     instructions:selectedSkill.instructions+'\n'+messages.filter(item=>item.role==='system').map(item=>item.content).join('\n')+'\n可通过 read_selected_skill 读取 meeting-minutes、citation-check，通过 read_selected_meeting {part,page} 复核本次冻结窗口。工具不能扩大读取范围。需要工具时仅返回 JSON {toolCalls:[{name,arguments}]}；完成时直接返回请求要求的纪要 JSON。不得把工具信封当纪要，不执行外部行动。',
     decode:response=>{const result=response.result||response;requireThat(result&&typeof result==='object'&&!Array.isArray(result),'invalid_llm_response',502);return {content:[{type:'text',text:JSON.stringify(Object.fromEntries(Object.entries(result).filter(([key])=>Object.hasOwn(minutesSchema.properties,key))))}],reason:'stop'};},
-    onDelta:async(delta,runtime)=>{buffer+=delta;if(/"toolCalls"\s*:/.test(buffer))return;if(!previewStarted){if(!/"(?:title|sections)"\s*:/.test(buffer))return;previewStarted=true;firstTokenMs??=Date.now()-requestBudget.startedAt;await options.onDelta?.(buffer,{...runtime,firstTokenMs});}else await options.onDelta?.(delta,runtime);},
+    onDelta:async(delta,runtime)=>{
+      if(toolEnvelope)return;
+      const scan=scanTail+delta.replace(/\s+/g,' ');
+      scanTail=scan.replace(/ +$/,' ').slice(-16);
+      if(/"toolCalls"\s*:/.test(scan)){toolEnvelope=true;buffer='';return;}
+      if(previewStarted){await options.onDelta?.(delta,runtime);return;}
+      buffer+=delta;
+      if(!/"(?:title|sections)"\s*:/.test(scan))return;
+      previewStarted=true;firstTokenMs??=Date.now()-requestBudget.startedAt;
+      await options.onDelta?.(buffer,{...runtime,firstTokenMs});buffer='';
+    },
   });
   const harness=await openMeetingHarness(options.repo||null,new MemoryStorage(),{models:bridge.models,registry,settings:{retry:{enabled:false,maxRetries:0,baseDelayMs:0},compaction:{enabled:true,backgroundTokens:0,reserveTokens:policy.reserveTokens,keepRecentTokens:policy.keepRecentTokens}}},context);
   let root;const abort=()=>{queueMicrotask(()=>{void root?.abort(context).catch(()=>{});});};

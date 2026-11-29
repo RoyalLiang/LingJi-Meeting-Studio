@@ -230,7 +230,7 @@ function Workspace() {
           }
         }
         return true; }
-    catch (e) { if (!(e instanceof ApiError && e.status === 401) && navigator.onLine) setError(messageOf(e));
+    catch (e) { if (!(e instanceof ApiError && e.status === 401) && (localBackend || navigator.onLine)) setError(messageOf(e));
         setAuthReady(false);
         return false; } finally { setLoading(false); }
     })();
@@ -311,7 +311,7 @@ function Workspace() {
     return () => { removeEventListener('online', network); removeEventListener('offline', network); document.removeEventListener('visibilitychange', visible); clearInterval(timer); };
   }, [authReady, upload, localBackend, recording, Boolean(pending)]);
   useEffect(() => { const warn = (event: BeforeUnloadEvent) => { if (recording || pending) { event.preventDefault(); event.returnValue = ''; } }; addEventListener('beforeunload', warn); return () => removeEventListener('beforeunload', warn); }, [recording, pending]);
-  useEffect(() => { const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) setTranslationOpen(false); }; addEventListener('keydown', escape); return () => removeEventListener('keydown', escape); }, []);
+  useEffect(() => { const escape = (e: KeyboardEvent) => { if (!e.isComposing && e.keyCode !== 229 && e.key === 'Escape' && !document.querySelector('dialog[open]')) setTranslationOpen(false); }; addEventListener('keydown', escape); return () => removeEventListener('keydown', escape); }, []);
   useEffect(() => { if(record) traceCommit(record.id,record.cursor); }, [record?.cursor]);
   useEffect(() => {
     if (!record) return;
@@ -394,6 +394,7 @@ function Workspace() {
     const controller = capture.current = controllerFor(created.then(next => next.id));
     // Request permissions in this click, before waiting for the new record ID.
     const started = controller.startMeeting();
+    void started.catch(() => {}); // Creation and microphone permissions settle independently.
     try {
       const next = await created;
       activeId.current = next.id; selectRecord(next.id); rememberRecord(next); setModal(null);
@@ -410,7 +411,10 @@ function Workspace() {
       })().catch(e => setError(messageOf(e)));
       return controller.active ? next.id : undefined;
     } catch (e) {
-      await started; await controller.stop(); capture.current = null; setRecording(false); setError(messageOf(e));
+      try { await started; } catch { /* Preserve the original create/start error. */ }
+      let message = messageOf(e);
+      try { await controller.stop(); } catch (failure) { message += '；停止采集失败：' + messageOf(failure); }
+      capture.current = null; setRecording(false); setError(message);
     } finally { setBusy(false); setCapturePhase('idle'); if (!controller.active) capture.current = null; }
   }
   async function startCapture(kind: 'microphone' | 'display' | 'meeting') {

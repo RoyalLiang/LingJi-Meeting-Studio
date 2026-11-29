@@ -20,13 +20,14 @@ test('initializeGlassTier writes dataset.glassTier and reacts to reduced-transpa
   const source = stripTypeScriptTypes(await readFile(new URL('../apps/web/src/glass-tier.ts', import.meta.url), 'utf8')).replace(/^export /gm, '');
   const reduced = Object.assign(new EventTarget(), { matches: false });
   const contrast = Object.assign(new EventTarget(), { matches: false });
+  const forced = Object.assign(new EventTarget(), { matches: false });
   const events = [];
   const document = Object.assign(new EventTarget(), { documentElement: { dataset: {} } });
   document.addEventListener('lingji:glass-tier', event => events.push(event.detail));
   const stop = vm.runInNewContext(`${source}\ninitializeGlassTier(true);`, {
     document,
     navigator: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)', hardwareConcurrency: 8 },
-    matchMedia: query => (query.includes('reduced-transparency') ? reduced : contrast),
+    matchMedia: query => query.includes('reduced-transparency') ? reduced : query.includes('forced-colors') ? forced : contrast,
     CustomEvent,
   });
   assert.equal(document.documentElement.dataset.glassTier, 'full');
@@ -34,6 +35,11 @@ test('initializeGlassTier writes dataset.glassTier and reacts to reduced-transpa
   reduced.dispatchEvent(new Event('change'));
   assert.equal(document.documentElement.dataset.glassTier, 'opaque');
   assert.deepEqual(events, ['full', 'opaque']);
+  reduced.matches = false;
+  reduced.dispatchEvent(new Event('change'));
+  forced.matches = true;
+  forced.dispatchEvent(new Event('change'));
+  assert.equal(document.documentElement.dataset.glassTier, 'opaque');
   stop();
 });
 
@@ -42,7 +48,8 @@ test('AccountNavigation avoids pointermove layout thrashing and gates SVG optics
   const css = await readFile(new URL('../apps/web/src/components/AccountNavigation.css', import.meta.url), 'utf8');
   const moveBlock = tsx.slice(tsx.indexOf('onPointerMove={'), tsx.indexOf('onPointerUp={'));
   assert.doesNotMatch(moveBlock, /getBoundingClientRect|clientWidth/, 'onPointerMove must read cached bounds without triggering layout');
-  assert.match(tsx, /dataset\.glassTier === 'full'/);
+  assert.doesNotMatch(tsx, /toDataURL|createImageData/);
+  assert.match(css, /\[data-glass-tier="full"\]/);
   assert.match(css, /-webkit-backdrop-filter:/);
   assert.match(css, /\[data-glass-tier="opaque"\]/);
 });

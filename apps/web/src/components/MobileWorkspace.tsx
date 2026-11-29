@@ -1,3 +1,4 @@
+import type { ReadPlayback } from '../sync/mobile-library';
 import { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowClockwise, CircleNotch, FileText, Headphones, Keyhole, Link, MagnifyingGlass, Microphone, Moon, Pause, Play, Trash, User, WifiSlash, CaretRight } from '@phosphor-icons/react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
@@ -55,7 +56,7 @@ const RecordRow = memo(function RecordRow({ entry, opened, reveal, select, remov
     const seconds = entry.saved?.seconds ?? (entry.cloud?.durationMs === undefined ? null : Math.floor(entry.cloud.durationMs / 1000));
     const at = recordedAt(entry);
     return <li className="mobile-record-row" data-revealed={opened}>
-      {remove && <button type="button" className="mobile-row-delete" tabIndex={opened ? 0 : -1} aria-hidden={!opened}
+      {remove && <button type="button" className="mobile-row-delete" aria-label={'移除 ' + entry.title} onFocus={() => reveal(entry.id)}
         onClick={() => { reveal(null); remove(entry); }}><Trash size={18}/>移除</button>}
       <div className="mobile-record-slide" style={{ transform: `translateX(${opened ? -76 : 0}px)` }}
         onPointerDown={event => {
@@ -137,12 +138,15 @@ const RecordCards = memo(function RecordCards({ entries, select, empty, remove }
 type PlayerHandle = { playAt: (seconds: number) => void };
 const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
   saved: MobileRecording;
-  play: (id: string, signal: AbortSignal) => Promise<Blob | null>;
+  play: ReadPlayback;
   onError: (message: string) => void;
 }>(function MobileAudioPlayer({ saved, play, onError }, ref) {
   const [audio, setAudio] = useState('');
   const player = useRef<HTMLAudioElement>(null);
   const requestedTime = useRef(0);
+  const autoPlay = useRef(true);
+  const offsets = useRef<number[]>([]);
+  const playbackRange = useRef({ start: 0, end: 0, more: false });
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -155,7 +159,7 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
     const element = player.current;
     if (!audio || !element) return;
     let active = true;
-    void element.play().catch(() => {
+    if (autoPlay.current) void element.play().catch(() => {
       if (active) onError('无法播放录音，请重试');
     }).finally(() => {
       if (active) setAudioLoading(false);
@@ -166,52 +170,58 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
     };
   }, [audio, onError]);
 
-  const seek = useCallback((seconds: number) => {
-    const element = player.current;
-    if (!element || !Number.isFinite(element.duration)) return;
-    element.currentTime = Math.min(Math.max(0, seconds), element.duration);
-    setPosition(element.currentTime);
-  }, []);
-
-  const playLocal = useCallback(async (seconds = 0) => {
-    if (audioLoading || loading.current) return;
-    onError('');
-    if (player.current) {
-      seek(seconds);
-      void player.current.play().catch(() => onError('无法播放录音，请重试'));
+  const playLocal = useCallback(async (seconds = 0, resume = true) => {
+    const element = player.current, current = playbackRange.current;
+    if (element && Number.isFinite(element.duration) && seconds >= current.start &&
+        (seconds < current.end || (!current.more && seconds === current.end))) {
+      element.currentTime = Math.max(0, Math.min(seconds - current.start, element.duration));
+      setPosition(current.start + element.currentTime);
+      if (resume) void element.play().catch(() => onError('无法播放录音，请重试'));
       return;
     }
-    requestedTime.current = seconds;
+    loading.current?.abort();
+    element?.pause();
     const controller = new AbortController();
     loading.current = controller;
+    requestedTime.current = seconds;
+    autoPlay.current = resume;
     setAudioLoading(true);
+    onError('');
     try {
-      const blob = await play(saved.id, controller.signal);
+      const part = await play(saved.id, controller.signal, seconds, offsets.current);
       if (controller.signal.aborted) return;
-      if (!blob) throw new Error('本机没有保存这段音频');
-      setAudio(URL.createObjectURL(blob));
+      if (!part) throw new Error('本机没有保存这段音频');
+      playbackRange.current = { start: part.start, end: part.end, more: part.more };
+      setAudio(URL.createObjectURL(part.blob));
     } catch (failure) {
       if (!controller.signal.aborted) {
         onError(failure instanceof Error ? failure.message : '无法播放录音');
         setAudioLoading(false);
       }
     } finally {
-      loading.current = null;
+      if (loading.current === controller) loading.current = null;
     }
-  }, [audioLoading, onError, play, saved.id, seek]);
-
+  }, [onError, play, saved.id]);
   useImperativeHandle(ref, () => ({ playAt: seconds => { void playLocal(seconds); } }), [playLocal]);
 
   return <div className="mobile-playback">
     {audio && <audio ref={player} src={audio} preload="metadata"
       onLoadedMetadata={event => {
-        const element = event.currentTarget;
-        if (Number.isFinite(element.duration)) setDuration(element.duration);
-        if (element.playbackRate !== speed) element.playbackRate = speed;
-        seek(requestedTime.current);
-      }}
-      onTimeUpdate={event => setPosition(event.currentTarget.currentTime)}
-      onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+          const element = event.currentTarget;
+          const current = playbackRange.current;
+          if (Number.isFinite(element.duration)) {
+            const end = current.start + element.duration;
+            setDuration(current.more ? Math.max(saved.seconds, end) : end);
+            element.currentTime = Math.min(element.duration, Math.max(0, requestedTime.current - current.start));
+          }
+          setAudioLoading(false);
+          if (element.playbackRate !== speed) element.playbackRate = speed;
+        }}
+      onTimeUpdate={event => setPosition(playbackRange.current.start + event.currentTarget.currentTime)}
+      onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => {
+      setPlaying(false);
+      if (playbackRange.current.more) void playLocal(playbackRange.current.end);
+    }}
       onError={() => {
         setAudio('');
         setDuration(0);
@@ -225,6 +235,7 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
         aria-label={audioLoading ? '正在打开录音' : playing ? '暂停回听' : '播放录音'} disabled={audioLoading} onClick={() => {
           const element = player.current;
           if (!element) void playLocal();
+          else if (element.ended) void playLocal();
           else if (!element.paused) element.pause();
           else {
             onError('');
@@ -241,7 +252,7 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
           <span style={{ width: `${duration ? Math.min(100, position / duration * 100) : 0}%` }}/>
         </div>
         <input type="range" aria-label="回听进度" min={0} max={duration || saved.seconds} step={0.1} value={position}
-          aria-valuetext={clock(Math.floor(position))} disabled={!audio || !duration} onChange={event => seek(event.currentTarget.valueAsNumber)}/>
+          aria-valuetext={clock(Math.floor(position))} disabled={!audio || !duration} onChange={event => { void playLocal(Math.max(0, Math.min(event.currentTarget.valueAsNumber, duration - 1 / 16000)), playing); }}/>
       </div>
       <button type="button" className="mobile-player-rate" data-adjusted={rateIndex !== 0} aria-label={`播放速度 ${speed} 倍，点按切换`} onClick={() => {
         const next = (rateIndex + 1) % playbackRates.length;
@@ -260,14 +271,21 @@ const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlig
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    const measure = () => setMargin(list.getBoundingClientRect().top + window.scrollY);
+    let frame = 0;
+    const measure = () => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        const next = list.getBoundingClientRect().top + window.scrollY;
+        setMargin(previous => Math.abs(previous - next) < 1 ? previous : next);
+      });
+    };
     const observer = new ResizeObserver(measure);
     for (let node: HTMLElement | null = list; node?.parentElement; node = node.parentElement) {
       for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) observer.observe(sibling);
     }
     window.addEventListener('resize', measure);
     measure();
-    return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', measure); };
   }, []);
   const virtualizer = useWindowVirtualizer({
     count: lines.length,
@@ -299,7 +317,7 @@ const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlig
 function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncStatus }: {
   syncStatus?: string;
   send?: (entry: MobileRecording) => ReactNode;
-  entry: Entry; back: () => void; read: (id: string) => Promise<MeetingCopy | null>; play: (id: string, signal: AbortSignal) => Promise<Blob | null>;
+  entry: Entry; back: () => void; read: (id: string) => Promise<MeetingCopy | null>; play: ReadPlayback;
   saveAnnotations: (parent: string, changes: MeetingAnnotations) => Promise<void>;
 }) {
   const [tab, setTab] = useState<(typeof detailTabs)[number][0]>('minutes');
@@ -460,7 +478,7 @@ export function MobileWorkspace({
   automatic: boolean; setAutomatic: (enabled: boolean) => void;
   copies: CopySummary[]; saved: MobileRecording[]; hidden: ReadonlySet<string>; recorder: ReactNode; account: (logout: ReactNode, storage: ReactNode) => ReactNode;
   read: (id: string) => Promise<MeetingCopy | null>;
-  play: (id: string, signal: AbortSignal) => Promise<Blob | null>;
+  play: ReadPlayback;
   search: (query: string) => Promise<CopySummary[]>;
   saveAnnotations: (parent: string, changes: MeetingAnnotations) => Promise<string>;
   deleteLocal?: (id: string, keepCloudVisible?: boolean) => Promise<void>;
@@ -626,7 +644,7 @@ export function MobileWorkspace({
         <p className="mobile-sheet-note">本机录音会保留，再次登录同一账号后可继续使用。</p>
         {logoutError && <p role="alert">{logoutError}</p>}
         <div className="mobile-sheet-actions mobile-sheet-paired">
-          <Button autoFocus disabled={logoutBusy} onClick={() => setSheet(null)}>取消</Button>
+          <Button data-autofocus disabled={logoutBusy} onClick={() => setSheet(null)}>取消</Button>
           <Button variant="danger" disabled={recording || logoutBusy || !online} onClick={async () => {
             setLogoutBusy(true);
             setLogoutError('');
@@ -653,7 +671,7 @@ export function MobileWorkspace({
       <p className="mobile-sheet-note">此设备上的回听副本将被移除。云端及待同步副本会保留。</p>
       {removeError && <p role="alert">{removeError}</p>}
       <div className="mobile-sheet-actions mobile-sheet-paired">
-        <Button autoFocus disabled={removeBusy} onClick={() => setRemoving(undefined)}>取消</Button>
+        <Button data-autofocus disabled={removeBusy} onClick={() => setRemoving(undefined)}>取消</Button>
         <Button variant="danger" disabled={removeBusy} onClick={async () => {
           if (!deleteLocal) return;
           setRemoveBusy(true);

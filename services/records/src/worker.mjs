@@ -55,7 +55,7 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
           lane === 'translation-preview' ? 'preview' : lane === 'translation-live' ? 'live' : 'history');
         return;
       }
-      const hot=localAudio && candidate.$collections===2 && candidate.$audioVersion===2 && candidate.capture==='recording' && !candidate.deleted && Date.parse(candidate.deleteAt)>Date.now() && Date.now()-(candidate.gcAt || 0)<=3600000 && !audioBackupPending(candidate) && currentConfig.MINUTES_MODE!=='doubao-audio-only';
+      const hot=localAudio && candidate.$collections===2 && candidate.$audioVersion===2 && candidate.capture==='recording' && !candidate.deleted && Date.parse(candidate.deleteAt)>Date.now() && Date.now()-(candidate.gcAt || 0)<=3600000 && currentConfig.MINUTES_MODE!=='doubao-audio-only';
       if (hot && !await repo.localAsrNeedsCleanup(candidate)) {
         closeSpeakerStreams(repo,candidate.id);
         candidate.segments=await repo.localAsrTail(candidate.id);

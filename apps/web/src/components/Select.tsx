@@ -13,9 +13,10 @@ export function Select({ value, defaultValue, onChange, options, name, label, di
  useEffect(()=>{setIndex(current=>Math.max(0,Math.min(current,matches.length-1)));},[matches.length]);
  const choose=(next:string)=>{setLocal(next);setQuery('');onChange?.(next);setOpen(false);button.current?.focus();};
  useEffect(()=>{
+  if (!open) return;
   const outside=(e:PointerEvent)=>{if (!root.current?.contains(e.target as Node) && !popup.current?.contains(e.target as Node)) setOpen(false);};
   document.addEventListener('pointerdown',outside);return()=>document.removeEventListener('pointerdown',outside);
- },[]);
+ },[open]);
  useLayoutEffect(()=>{
   if (!open) return;
   popup.current?.showPopover();
@@ -32,7 +33,7 @@ export function Select({ value, defaultValue, onChange, options, name, label, di
  },[open,matches.length,menuMinWidth,menuMaxWidth]);
  useEffect(()=>{if(open){const menu=popup.current,option=menu?.querySelector<HTMLElement>(`[data-option-index="${index}"]`);if(menu&&option){const top=option.offsetTop,bottom=top+option.offsetHeight;if(top<menu.scrollTop)menu.scrollTop=top;else if(bottom>menu.scrollTop+menu.clientHeight)menu.scrollTop=bottom-menu.clientHeight;}}},[index,open]);
  return <div ref={root} className={`select select-enhanced ${compact?'select-compact':''} ${open?'is-open':''}`} onKeyDown={e=>{
-  if(disabled || readOnly || !options.length || e.nativeEvent?.isComposing)return;
+  if(disabled || readOnly || !options.length || e.nativeEvent?.isComposing || e.nativeEvent?.keyCode===229)return;
   if(e.key==='Escape'&&open){e.preventDefault();e.stopPropagation();setOpen(false);button.current?.focus();}
   if(e.key==='Tab')setOpen(false);
   if(['ArrowDown','ArrowUp',...(!searchable?['Home','End']:[])].includes(e.key)){
@@ -42,6 +43,6 @@ export function Select({ value, defaultValue, onChange, options, name, label, di
  }}>
   {name && <input type="hidden" name={name} value={selected}/>}
   {searchable?<div className="select-editable"><input ref={node=>{button.current=node;}} className="select-trigger" type="text" role="combobox" aria-label={label} title={options.find(o=>o.value===selected)?.label} aria-autocomplete="list" aria-haspopup="listbox" aria-controls={id} aria-expanded={open} aria-activedescendant={open&&matches.length?`${id}-${index}`:undefined} autoComplete="off" disabled={disabled||!options.length} readOnly={readOnly} placeholder="输入名称或路径" value={open?query:options.find(o=>o.value===selected)?.label||''} onFocus={()=>{if(!readOnly){setQuery('');setOpen(true);setIndex(0);}}} onClick={()=>{if(!readOnly&&!open){setQuery('');setOpen(true);setIndex(0);}}} onChange={e=>{setQuery(e.target.value);setOpen(true);setIndex(0);}} onBlur={()=>{setOpen(false);setQuery('');}}/><CaretDown size={16}/></div>:<button type="button" ref={node=>{button.current=node;}} disabled={disabled||!options.length} aria-disabled={disabled||readOnly||!options.length} className="select-trigger" role="combobox" aria-label={label} aria-haspopup="listbox" aria-controls={id} aria-expanded={open} aria-activedescendant={open?`${id}-${index}`:undefined} onClick={()=>{if(readOnly)return;button.current?.focus({preventScroll:true});setOpen(!open);setIndex(Math.max(0,options.findIndex(o=>o.value===selected)));}}><span title={options.find(o=>o.value===selected)?.label}>{triggerContent ?? options.find(o=>o.value===selected)?.label ?? label}</span><CaretDown size={16}/></button>}
-  {createPortal(<div ref={popup} popover="manual" className={`select-options select-portal select-menu ${singleLine?'select-single-line':''} ${compact?'select-compact':''}`} data-state={open?'open':'closed'} data-placement={position.bottom==='auto'?'bottom':'top'} style={position} role="listbox" id={id} aria-label={label}>{matches.map((option,i)=><div key={option.value} id={`${id}-${i}`} data-option-index={i} title={option.label} role="option" aria-selected={selected===option.value} className={index===i?'focused':''} onPointerMove={()=>setIndex(i)} onPointerDown={e=>{e.preventDefault();choose(option.value);}}><span>{option.label}</span><span className="select-option-indicator" aria-hidden="true">{selected===option.value && <Check size={15} weight="bold"/>}</span></div>)}{searchable&&!matches.length&&<div className="select-empty" role="status">没有匹配的项目</div>}</div>,button.current?.closest('dialog') || document.body)}
+  {createPortal(<div ref={popup} popover="manual" className={`select-options select-portal select-menu ${singleLine?'select-single-line':''} ${compact?'select-compact':''}`} data-state={open?'open':'closed'} data-placement={position.bottom==='auto'?'bottom':'top'} style={position} role="listbox" id={id} aria-label={label}>{matches.map((option,i)=><div key={option.value} id={`${id}-${i}`} data-option-index={i} title={option.label} role="option" aria-selected={selected===option.value} className={index===i?'focused':''} onPointerMove={()=>setIndex(i)} onPointerDown={e=>e.preventDefault()} onClick={()=>choose(option.value)}><span>{option.label}</span><span className="select-option-indicator" aria-hidden="true">{selected===option.value && <Check size={15} weight="bold"/>}</span></div>)}{searchable&&!matches.length&&<div className="select-empty" role="status">没有匹配的项目</div>}</div>,button.current?.closest('dialog') || document.body)}
  </div>;
 }

@@ -106,7 +106,11 @@ export async function mobileRecordings(vault: Vault, root: Uint8Array<ArrayBuffe
   return list;
 }
 
-export async function mobilePlayback(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, signal?: AbortSignal) {
+export type PlaybackWindow = { blob: Blob; start: number; end: number; more: boolean };
+export type ReadPlayback = (id: string, signal: AbortSignal, seconds: number, offsets: number[]) => Promise<PlaybackWindow | null>;
+
+export async function mobilePlaybackWindow(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string,
+  signal: AbortSignal | undefined, seconds: number, offsets: number[], maxBytes = 60 * 32_000): Promise<PlaybackWindow | null> {
   signal?.throwIfAborted();
   const db = await database();
   const operation = await request<Envelope | BinaryEnvelope | undefined>(db.transaction('audio').objectStore('audio').get([vault.id, id]));
@@ -115,27 +119,40 @@ export async function mobilePlayback(vault: Vault, root: Uint8Array<ArrayBuffer>
     const bytes = await unsealBinary(root, vault, 'phone-wav/1', id, operation);
     try {
       signal?.throwIfAborted();
-      return new Blob([bytes], { type: 'audio/wav' });
+      return { blob: new Blob([bytes], { type: 'audio/wav' }), start: 0, end: Infinity, more: false };
     } finally { bytes.fill(0); }
   }
   const pieces: Blob[] = [];
-  let size = 0;
+  const wanted = Math.max(0, Math.round(seconds * 16000)) * 2;
+  if (!offsets.length) offsets.push(0);
+  let sequence = offsets.length - 1;
+  while (sequence > 0 && offsets[sequence] > wanted) sequence--;
+  let start = offsets[sequence], size = 0;
+  const result = (more: boolean) => pieces.length ? {
+    blob: new Blob([wavHeader(size), ...pieces], { type: 'audio/wav' }),
+    start: start / 32_000, end: (start + size) / 32_000, more,
+  } : null;
   const pcmKey = await derivePurposeKey(root, vault, 'phone-pcm/2');
   for (;;) {
     signal?.throwIfAborted();
     const snapshot = db.transaction('audio').objectStore('audio');
-    const range = IDBKeyRange.bound([vault.id, id, pieces.length], [vault.id, id, []]);
+    const range = IDBKeyRange.bound([vault.id, id, sequence], [vault.id, id, []]);
     const [keys, chunks] = await Promise.all([request(snapshot.getAllKeys(range, 16)), request<BinaryEnvelope[]>(snapshot.getAll(range, 16))]);
     signal?.throwIfAborted();
     if (!chunks.length) break;
     for (let index = 0; index < chunks.length; index++) {
-      const sequence = (keys[index] as [string, string, number])[2];
-      if (sequence !== pieces.length) throw new Error('手机录音片段不连续');
+      if (size >= maxBytes) return result(true);
+      if ((keys[index] as [string, string, number])[2] !== sequence) throw new Error('手机录音片段不连续');
       const packet = await unsealBinary(root, vault, 'phone-pcm/2', id + ':' + sequence, chunks[index], pcmKey);
       try {
         signal?.throwIfAborted();
         if (packet.length < 4 || packet[0] > 2) throw new Error('手机录音片段无效');
         const length = new DataView(packet.buffer, packet.byteOffset).getUint16(1);
+        if (!length || length % 2 || length > 32_000 || offsets[sequence] + length > WAV_PCM_LIMIT) throw new Error('手机录音片段长度无效');
+        const at = offsets[sequence];
+        offsets[++sequence] = at + length;
+        if (at + length <= wanted) continue;
+        if (!pieces.length) start = at;
         const pcm = await unpackLocalMobilePcm({ codec: packet[0] === 2 ? 'delta-gzip' : packet[0] ? 'gzip' : 'pcm', length, bytes: packet.subarray(3) });
         try {
           signal?.throwIfAborted();
@@ -146,5 +163,11 @@ export async function mobilePlayback(vault: Vault, root: Uint8Array<ArrayBuffer>
       } finally { packet.fill(0); }
     }
   }
-  return pieces.length ? new Blob([wavHeader(size), ...pieces], { type: 'audio/wav' }) : null;
+  return result(false);
+}
+
+
+// Whole-file callers use the same decoder as interactive, windowed playback.
+export async function mobilePlayback(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, signal?: AbortSignal) {
+  return (await mobilePlaybackWindow(vault, root, id, signal, 0, [], Infinity))?.blob ?? null;
 }

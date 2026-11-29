@@ -48,7 +48,7 @@ export function MobileAccountDevices({ desktop = false, summary = false }: { des
   }
   const cancel = () => { if (!submitting.current) { setError(''); setRevoke(undefined); } };
   const removalNote = revoke && <><p><strong>{revoke.name}</strong> 将退出账号，本机和云端的会议资料会保留。</p>{error && <p role="alert">{error}</p>}</>;
-  const removalActions = <><Button autoFocus disabled={busy} onClick={cancel}>取消</Button><Button variant="danger" disabled={busy} onClick={() => void remove()}>{busy ? '正在移除…' : '移除设备'}</Button></>;
+  const removalActions = <><Button data-autofocus disabled={busy} onClick={cancel}>取消</Button><Button variant="danger" disabled={busy} onClick={() => void remove()}>{busy ? '正在移除…' : '移除设备'}</Button></>;
   return <>
     {error && !revoke && <div role="alert"><p>{error}</p><Button onClick={() => { setError(''); setRetry(value => value + 1); }}>重试</Button></div>}
     {!devices && !error && <p role="status">正在加载设备…</p>}

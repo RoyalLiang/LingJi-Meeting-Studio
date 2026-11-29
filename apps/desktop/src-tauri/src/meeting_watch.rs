@@ -211,10 +211,12 @@ mod macos {
             }
             objects.truncate(size as usize / 4);
             let (mut input, mut output) = (false, false);
+            let mut unknown = false;
             for object in objects {
-                let pid = property::<i32>(object, *b"ppid")?;
+                let Ok(pid) = property::<i32>(object, *b"ppid") else { unknown = true; continue };
                 if pid <= 0 {
-                    return Err("audio_process_identity_unavailable".into());
+                    unknown = true;
+                    continue;
                 }
                 if pid as u32 == std::process::id() {
                     continue;
@@ -231,7 +233,8 @@ mod macos {
                 ) != 0
                     || bundle.is_null()
                 {
-                    return Err("audio_bundle_unavailable".into());
+                    unknown = true;
+                    continue;
                 }
                 let mut name = [0i8; 1024];
                 let valid =
@@ -240,15 +243,24 @@ mod macos {
                 // CoreAudio transfers ownership of the bundle CFString to the caller.
                 CFRelease(bundle);
                 if !valid {
-                    return Err("audio_bundle_unavailable".into());
+                    unknown = true;
+                    continue;
                 }
                 let id = std::ffi::CStr::from_ptr(name.as_ptr()).to_string_lossy();
                 if !super::selected(&id, browser, feishu) {
                     continue;
                 }
-                input |= property::<u32>(object, *b"piri")? != 0;
-                output |= property::<u32>(object, *b"piro")? != 0;
+                match property::<u32>(object, *b"piri") {
+                    Ok(value) => input |= value != 0,
+                    Err(_) => unknown = true,
+                }
+                match property::<u32>(object, *b"piro") {
+                    Ok(value) => output |= value != 0,
+                    Err(_) => unknown = true,
+                }
+                if input && output { return Ok((true, true)); }
             }
+            if unknown { return Err("audio_process_identity_unavailable".into()); }
             Ok((input, output))
         }
     }

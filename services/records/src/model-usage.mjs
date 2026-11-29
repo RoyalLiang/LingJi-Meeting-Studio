@@ -81,7 +81,7 @@ export async function meterModelCall(config,options,call){
   if(!scope?.repo||!scope.owner)return call(options);
   const {repo,owner,workspaceId='inbox',recordId,taskId,kind='model'}=scope;
   await usageEpoch(repo,owner);
-  let id;
+  let id, starting;
   const update=async(value,finished=false)=>{
     if(!id)return;
     const previous=await repo.get(id),day=finished?dayOf(Date.now()):previous.day;
@@ -95,18 +95,30 @@ export async function meterModelCall(config,options,call){
       account(rows.find(row=>row.id===nextDay),request,1);
     });
   };
+  let callError;
   try{
     const result=await call({...options,onRequest:async()=>{
       await options.onRequest?.();
-      if(id)return;
-      const startedAt=new Date().toISOString(),day=dayOf(startedAt),bucket=await ensureDay(repo,owner,workspaceId,day);
-      id=randomUUID();
-      await repo.insert({id,kind:'model-usage',owner,workspaceId,recordId,taskId,requestKind:kind,model:String(config.LLM_MODEL||config.DOUBAO_TRANSLATION_MODEL||'').slice(0,200),createdAt:startedAt,startedAt,day,dayId:bucket,usage:{}});
-      await repo.change(bucket,row=>{row.requests++;row.incomplete++;});
+      return starting ??= (async () => {
+        const startedAt=new Date().toISOString(),day=dayOf(startedAt),bucket=await ensureDay(repo,owner,workspaceId,day);
+        const requestId = randomUUID();
+        const request = {id:requestId,kind:'model-usage',owner,workspaceId,recordId,taskId,requestKind:kind,model:String(config.LLM_MODEL||config.DOUBAO_TRANSLATION_MODEL||'').slice(0,200),createdAt:startedAt,startedAt,day,dayId:bucket,usage:{}};
+        await repo.changeMany([bucket], rows => { account(rows[0],request,1); }, { insert: request });
+        id = requestId;
+      })();
     },onUsage:async value=>{await update(value);await options.onUsage?.(value);}});
     await update(result?.tokenUsage||result?.usage);
     return result;
-  }finally{await update({},true);}
+  } catch (error) {
+    callError = error;
+    throw error;
+  } finally {
+    try { await update({},true); }
+    catch (error) {
+      if (!callError) throw error;
+      if (callError instanceof Error && !callError.cause) callError.cause = error;
+    }
+  }
 }
 
 export async function modelUsageOverview(repo,owner,scope='all',now=Date.now()){

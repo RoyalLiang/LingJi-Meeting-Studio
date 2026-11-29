@@ -11,10 +11,10 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
-type Recording = { id: string; title: string; mime: string; total: number };
+type Recording = { id: string; title: string; mime: string; total: number; sparse?: true };
 type AudioPart = Recording & { index: number; data: string };
 type Outbox = { id: string; operations: EncryptedOperation[]; next: number };
-type Delta = { cursor: number; more: boolean; trimmed?: boolean; acknowledged?: number; operations: (EncryptedOperation & { seq: number })[] };
+type Delta = { cursor: number; more: boolean; trimmed?: boolean; sparse?: true; acknowledged?: number; operations: (EncryptedOperation & { seq: number })[] };
 const pendingDesktopReceipts = new Map<string, symbol>();
 export const LIVE_AUDIO_FLUSH_THRESHOLD = 8;
 const LIVE_V2_UPLOAD_LIMIT = 32;
@@ -130,7 +130,7 @@ export async function receiveMobileRecordings(vault: Vault, root: Uint8Array<Arr
   const db = await database();
   for (let page = 0; page < 8; page++) {
     const after = await request<number | undefined>(db.transaction('cursor').objectStore('cursor').get(vault.id)) ?? 0;
-    const batch = await api<Delta>(endpoint + '?vault=' + vault.id + '&after=' + after, 'GET', undefined, signal);
+    const batch = await api<Delta>(endpoint + '?sparse=1&vault=' + vault.id + '&after=' + after, 'GET', undefined, signal);
     let cursor = after;
     const verified: { operation: EncryptedOperation; part: AudioPart }[] = [];
     for (let i = 0; i < batch.operations.length; i++) {
@@ -153,7 +153,7 @@ export async function receiveMobileRecordings(vault: Vault, root: Uint8Array<Arr
           if (index === total - 1) {
             const available = pieces.count(parts(vault, id));
             available.onsuccess = () => {
-              if (available.result === total) inbox.put({ id, title, mime, total } satisfies Recording, group(vault, id));
+              if (available.result === total) inbox.put({ id, title, mime, total, ...(batch.sparse ? { sparse: true as const } : {}) } satisfies Recording, group(vault, id));
             };
           }
         }
@@ -190,10 +190,17 @@ export async function nextMobileRecording(vault: Vault, root: Uint8Array<ArrayBu
   const extension = recording.mime.includes('mp4') ? 'm4a' : recording.mime.includes('wav') ? 'wav' : recording.mime.includes('ogg') ? 'ogg' : 'webm';
   const file = new File(chunks, recording.id + '.' + extension, { type: recording.mime });
   if (file.size > MOBILE_AUDIO_LIMIT) throw new Error('手机录音超过大小上限');
-  return { ...recording, file };
+  return { ...recording, file, confirmedOps: recording.sparse ? operations.map(operation => operation.id) : [] };
 }
 
-export async function acknowledgeMobileRecording(vault: Vault, id: string) {
+async function acknowledgeOperations(path: string, vault: Vault, ids: string[], signal?: AbortSignal) {
+  for (let start = 0; start < ids.length; start += 64) {
+    await api(path + '?vault=' + encodeURIComponent(vault.id) + '&ops=' + ids.slice(start, start + 64).join(','), 'DELETE', undefined, signal);
+  }
+}
+
+export async function acknowledgeMobileRecording(vault: Vault, id: string, confirmedOps: string[] = [], signal?: AbortSignal) {
+  await acknowledgeOperations(endpoint, vault, confirmedOps, signal);
   await change(['inbox', 'parts'], tx => {
     tx.objectStore('inbox').delete(group(vault, id));
     tx.objectStore('parts').delete(parts(vault, id));
@@ -323,11 +330,14 @@ export async function pushLiveAudio(vault: Vault, receiver: 'phone' | 'phone-v2'
       await pushLive(receiver === 'desktop' ? receiptEndpoint : receiver === 'phone-v2' ? liveV2Endpoint : liveEndpoint, vault, operations.slice(0, count), signal);
     } catch (error) {
       if (receiver === 'phone-v2' && count > 1 && !signal.aborted && error instanceof ApiError &&
-        (error.status === 413 || (error.cause as Error | undefined)?.name === 'TimeoutError')) {
+        ([413, 502, 504].includes(error.status) || (error.cause as Error | undefined)?.name === 'TimeoutError')) {
         const current = liveV2UploadLimits.get(vault) ?? LIVE_V2_UPLOAD_LIMIT;
         liveV2UploadLimits.set(vault, Math.min(current, Math.floor(count / 2)));
       }
       throw error;
+    }
+    if (receiver === 'phone-v2' && count === limit && limit < LIVE_V2_UPLOAD_LIMIT && liveV2UploadLimits.get(vault) === limit) {
+      liveV2UploadLimits.set(vault, limit + 1);
     }
     await change(['live-outbox'], tx => {
       const outbox = tx.objectStore('live-outbox');
@@ -397,25 +407,34 @@ export async function pullLiveAudio(
   const after = saved ?? 0;
   let confirmed = savedConfirmation ?? after;
   const pull = async (start: number) => {
-    const delta = await api<Delta>(path + '?vault=' + encodeURIComponent(vault.id) + '&after=' + start, 'GET', undefined, signal);
+    const delta = await api<Delta>(path + '?vault=' + encodeURIComponent(vault.id) + '&after=' + start + (receiver === 'desktop' ? '&sparse=1' : ''), 'GET', undefined, signal);
     const acknowledged = delta.acknowledged;
     if (receiver === 'desktop' && acknowledged !== undefined && Number.isSafeInteger(acknowledged) && acknowledged >= 0) {
       confirmed = Math.max(confirmed, acknowledged);
     }
+    const durableOps: string[] = [];
     let cursor = start;
     for (const { seq, ...operation } of delta.operations) {
       signal.throwIfAborted();
       const allowedJump = cursor === start && delta.trimmed && seq > cursor;
       if (!Number.isSafeInteger(seq) || (!allowedJump && seq !== cursor + 1) || !uuid.test(operation.id)) throw new Error('实时录音同步游标不连续');
+      if (delta.sparse && allowedJump && confirmed === start) confirmed = seq - 1;
       cursor = seq;
       const frame = await openLiveAudio(vault, root, operation, v2);
       try {
         if ((frame.kind === 'received') !== (receiver === 'phone')) throw new Error('实时录音事件类型无效');
-        if (await consume(frame) !== false && seq === confirmed + 1) confirmed = seq;
+        if (await consume(frame) !== false) {
+          if (seq === confirmed + 1) confirmed = seq;
+          else if (receiver === 'desktop' && delta.sparse && seq > confirmed) durableOps.push(operation.id);
+        }
       } finally { if (frame.kind === 'pcm') frame.pcm.bytes.fill(0); }
     }
-    if (!delta.operations.length && delta.trimmed && delta.cursor > cursor) cursor = delta.cursor;
+    if (!delta.operations.length && delta.trimmed && delta.cursor > cursor) {
+      if (delta.sparse && confirmed === start) confirmed = delta.cursor;
+      cursor = delta.cursor;
+    }
     if (cursor !== delta.cursor || (cursor === start && delta.more)) throw new Error('实时录音同步游标无效');
+    await acknowledgeOperations(path, vault, durableOps, signal);
     return delta;
   };
   // Repair previously skipped frames before reading new ones. An unresolved prefix must not starve newer recordings.

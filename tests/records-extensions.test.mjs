@@ -136,6 +136,7 @@ test('HTTP MCP initializes sessions, limits tools to explicit read grants and re
     await assert.rejects(extensions.snapshot('owner',{pluginIds:[installed.id]}),{code:'mcp_scope_required'});
     const scope=await extensions.snapshot('owner',{pluginIds:[installed.id],pluginVersions:{[installed.id]:installed.version},remoteToolsConfirmed:true});
     const result=await extensions.call('owner',scope,{pluginId:installed.id,toolName:'search',arguments:{query:'selected terms'}});assert.match(result,/Remote reference result/);
+    await assert.rejects(extensions.call('owner',scope,{pluginId:installed.id,toolName:'search',arguments:{}}),{code:'invalid_mcp_arguments'});
     await assert.rejects(extensions.call('owner',scope,{pluginId:installed.id,toolName:'write',arguments:{}}),{code:'mcp_scope_required'});
     assert.ok(fixture.calls.some(call=>call.options.method==='DELETE'&&call.options.headers['Mcp-Session-Id']==='fixture-session'));
     assert.ok(fixture.calls.every(call=>call.options.allowPrivateNetwork!==true&&call.options.allowProxyFakeIp===true));

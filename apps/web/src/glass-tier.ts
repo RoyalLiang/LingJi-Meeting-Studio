@@ -28,12 +28,13 @@ export function detectGlassTier({
 export function initializeGlassTier(desktop = false) {
   const reduced = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-transparency: reduce)') : null;
   const contrast = typeof matchMedia === 'function' ? matchMedia('(prefers-contrast: more)') : null;
+  const forced = typeof matchMedia === 'function' ? matchMedia('(forced-colors: active)') : null;
   const apply = () => {
     const tier = detectGlassTier({
       userAgent: typeof navigator === 'object' ? navigator.userAgent : '',
       desktop,
       reducedTransparency: reduced?.matches ?? false,
-      highContrast: contrast?.matches ?? false,
+      highContrast: Boolean(contrast?.matches || forced?.matches),
       hardwareConcurrency: typeof navigator === 'object' ? navigator.hardwareConcurrency : undefined,
     });
     if (document.documentElement.dataset.glassTier !== tier) {
@@ -45,8 +46,10 @@ export function initializeGlassTier(desktop = false) {
   apply();
   reduced?.addEventListener('change', apply);
   contrast?.addEventListener('change', apply);
+  forced?.addEventListener('change', apply);
   return () => {
     reduced?.removeEventListener('change', apply);
     contrast?.removeEventListener('change', apply);
+    forced?.removeEventListener('change', apply);
   };
 }

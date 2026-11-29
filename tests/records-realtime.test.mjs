@@ -80,6 +80,12 @@ test('SSE HTTP failure recreates the stream with a freshly validated snapshot cu
   h.stop();assert.ok(h.streams.every(s=>s.closed));
 });
 
+test('an SSE connection that never opens retries from a newly loaded cursor', async () => {
+  let cursor=0;const h=harness(async()=>({cursor:String(++cursor)}));
+  await settle();assert.equal(await h.tick(),35000);assert.equal(h.streams[0].closed,true);
+  assert.equal(await h.tick(),1000);assert.match(h.streams[1].url,/after=2$/);h.stop();
+});
+
 test('heartbeat-enabled SSE recovers from a silent stream without probing a comment-only server', async () => {
   let reads = 0;
   const h = harness(async () => ({cursor: String(++reads)}));
@@ -102,7 +108,8 @@ test('heartbeat-enabled SSE recovers from a silent stream without probing a comm
   const second = h.streams[1];
   assert.match(second.url, /after=2$/);
   first.listeners.heartbeat();
-  assert.equal(h.timers.size, 0);
+  assert.equal(h.timers.size, 1, 'stale callbacks leave the new connection deadline intact');
+  second.onopen();
   second.listeners.heartbeat();
   assert.equal(h.timers.size, 1);
   h.stop();

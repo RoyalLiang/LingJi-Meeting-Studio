@@ -21,6 +21,7 @@ const routes = new Map([
   ['live-receipts', new Set(['GET', 'POST'])],
   ['vault', new Set(['GET', 'PUT'])],
   ['delta', new Set(['GET', 'POST'])],
+  ['pair/close', new Set(['POST'])],
   ['pair/start', new Set(['POST'])],
   ['pair/exchange', new Set(['POST'])],
   ['direct/ice', new Set(['POST'])],
@@ -72,12 +73,13 @@ export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetc
     session = { cookie, csrf: data.csrf, email: data.email };
     return { email: data.email, companion: origin };
   }
-  async function remote(path, method, body, auth) {
+  async function remote(path, method, body, auth, traceId) {
     try {
       return await fetcher(new URL(path, origin), {
         method, redirect: 'error', signal: AbortSignal.timeout(15000),
         headers: {
           Origin: origin,
+          ...(traceId ? { 'X-Record-Trace': traceId } : {}),
           ...(platform ? { 'User-Agent': 'LingJi-Desktop-' + platform } : {}),
           ...(root && platform ? {
             'X-LingJi-Device-ID': await (deviceId ??= installationId(root).catch(error => {
@@ -130,7 +132,7 @@ export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetc
       const body = req.method === 'GET' || (req.method === 'DELETE' && (route === 'audio' || route.startsWith('live-audio')))
         ? null : await readBody(req, upgrade ? 8192 : SYNC_PAGE_BYTES);
       const current = generation;
-      const upstream = await remote(path + url.search, req.method, body, auth);
+      const upstream = await remote(path + url.search, req.method, body, auth, res?.getHeader?.('X-Record-Trace'));
       if (session !== auth) throw new DomainError('sync_account_changed', 409);
       if (upstream.status === 401 && !upgrade) session = undefined;
       const data = await jsonResponse(upstream);

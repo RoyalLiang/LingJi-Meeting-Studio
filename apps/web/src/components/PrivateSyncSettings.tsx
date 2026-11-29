@@ -139,6 +139,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   const [profile, setProfile] = useState(''), [name, setName] = useState('');
   const [automatic, setAutomatic] = useState(false);
   const seen = useRef(new Map<string, string>());
+  const [oversized, setOversized] = useState(0);
   const importedCallback = useRef(imported);
   importedCallback.current = imported;
   const [backgroundIssue, setBackgroundIssue] = useState('');
@@ -181,6 +182,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
 
   useEffect(() => {
     seen.current = readSeenMap(seenStorageKey);
+    setOversized([...seen.current.values()].filter(value => value.startsWith('oversized:')).length);
     try { setAutomatic(Boolean(automationKey && localStorage.getItem(automationKey) === '1')); }
     catch { setAutomatic(false); }
   }, [automationKey, seenStorageKey]);
@@ -300,7 +302,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       const revision = await loadMeetingCopy(vault, secret.current!, copy.id);
       signal.throwIfAborted();
       const result = await api<{ id: string }>('/private-sync/restore', 'POST', {
-        id: revision.id, content: revision.content, notes: revision.notes, recordedAt: copy.recordedAt, firstSyncedAt: copy.firstSyncedAt ?? copy.at,
+        id: revision.id, content: revision.content, notes: revision.notes,
+        workspaceId: revision.workspace?.id, completed: revision.completed, recreate: true, recordedAt: copy.recordedAt, firstSyncedAt: copy.firstSyncedAt ?? copy.at,
       }, signal);
       signal.throwIfAborted();
       setNotice('本机副本已就绪');
@@ -335,21 +338,24 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         const liveIds = new Set(records.map(item => item.id));
         let seenDirty = false;
         for (const id of seen.current.keys()) if (!liveIds.has(id)) { seen.current.delete(id); seenDirty = true; }
-        const stamp = (item: RecordListItem) => JSON.stringify(['recorded-at', item.updatedAt, item.transcriptRevision, item.minutesRevision]);
+        const stamp = (item: RecordListItem) => JSON.stringify(['sync-v2', item.updatedAt, item.transcriptRevision, item.minutesRevision]);
         const changed = records.filter(item => item.capture === 'completed' && item.segments > 0
-          && seen.current.get(item.id) !== stamp(item)).slice(0, 6);
+          && seen.current.get(item.id) !== stamp(item) && seen.current.get(item.id) !== 'oversized:' + stamp(item)).slice(0, 6);
         for (const item of changed) {
           const detail = await api<RecordDetail>('/records/' + item.id, 'GET', undefined, signal);
           signal.throwIfAborted();
           if (!detail.segments.length) continue;
-          await queueMeeting(localVault, key, detail, workspaceDirectories.current?.find(dir => dir.id === detail.workspaceId)).catch(failure => {
+          try {
+            await queueMeeting(localVault, key, detail, workspaceDirectories.current?.find(dir => dir.id === detail.workspaceId));
+            seen.current.set(item.id, stamp(item));
+          } catch (failure) {
             if (!(failure instanceof Error) || failure.message !== '会议超过同步大小上限') throw failure;
-            setNotice('有会议超过同步大小上限');
-          });
-          seen.current.set(item.id, stamp(item));
+            seen.current.set(item.id, 'oversized:' + stamp(item));
+          }
           seenDirty = true;
         }
         if (seenDirty) writeSeenMap(seenKey, seen.current);
+        setOversized([...seen.current.values()].filter(value => value.startsWith('oversized:')).length);
         await update(localVault, key, signal, false);
         await receiveMobileRecordings(localVault, key, signal);
         const next = await nextMobileRecording(localVault, key);
@@ -367,7 +373,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
                 lastSequence: source.lastSequence ?? manifests.find(manifest => manifest.sourceId === source.id && manifest.epoch === source.epoch)?.lastSequence ?? source.watermark })),
             }, signal);
           }
-          await acknowledgeMobileRecording(localVault, next.id);
+          await acknowledgeMobileRecording(localVault, next.id, next.confirmedOps, signal);
           if (!signal.aborted) importedCallback.current?.();
         }
         if (!signal.aborted) setBackgroundIssue('');
@@ -796,7 +802,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       </section>
     </div>}
     {feedback}
-    {backgroundIssue && <p className="account-feedback" role="status">{backgroundIssue}。将自动重试。</p>}
+    {oversized > 0 && <p className="account-feedback" role="status">{oversized} 场会议超过同步大小上限，仅保存在本机。</p>}
+      {backgroundIssue && <p className="account-feedback" role="status">{backgroundIssue}。将自动重试。</p>}
     <div hidden={tab !== 'account'}>
       <AccountSection title="账号资料">
         <div className="sync-account">

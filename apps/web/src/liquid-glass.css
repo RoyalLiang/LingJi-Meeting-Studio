@@ -328,7 +328,6 @@ html:not(.recording-capsule-mode) body,
   .workspace .meeting-highlights,
   .modal,
   .modal > header,
-  .modal::backdrop,
   .select-menu,
   .select-popover,
   .select-options.select-portal,
@@ -343,6 +342,10 @@ html:not(.recording-capsule-mode) body,
   backdrop-filter: none;
 }
 
+:root[data-glass-tier="opaque"] .modal::backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 @media (prefers-reduced-transparency: reduce) {
   :root {
     --lg-surface: linear-gradient(180deg, var(--bg, var(--phone-field, #fbfcfa)), var(--panel-2, var(--phone-panel, #f0f4f0)));
@@ -354,8 +357,7 @@ html:not(.recording-capsule-mode) body,
     .glass,
     .modal,
     .modal > header,
-    .modal::backdrop,
-    .select-menu,
+      .select-menu,
     .select-popover,
     .select-options.select-portal,
     .minutes-follow,

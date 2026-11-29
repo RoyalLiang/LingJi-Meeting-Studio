@@ -1,8 +1,7 @@
 use serde::Deserialize;
 use std::{
-    collections::VecDeque,
     fs::{self, OpenOptions},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{mpsc, Mutex},
@@ -56,7 +55,7 @@ impl LocalBackend {
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let log = root.join("runtime.log");
         let mut log_options = OpenOptions::new();
-        log_options.create(true).write(true).truncate(true);
+        log_options.create(true).append(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -64,7 +63,7 @@ impl LocalBackend {
                 .map_err(|e| e.to_string())?;
             log_options.mode(0o600);
         }
-        log_options.open(&log).map_err(|e| e.to_string())?;
+        let log_file = log_options.open(&log).map_err(|e| e.to_string())?;
         let asr = entry.ancestors().nth(4).ok_or("本地语音资源目录不可用")?.join("local-asr");
         let mut command = Command::new(runtime);
         command
@@ -94,13 +93,20 @@ impl LocalBackend {
         let stdout = child.stdout.take().ok_or("客户端后台握手不可用")?;
         if let Some(stderr) = child.stderr.take() {
             thread::spawn(move || {
-                let mut lines = VecDeque::new();
+                let mut bytes = log_file.metadata().map(|m| m.len()).unwrap_or(0);
+                let mut writer = Some(log_file);
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    lines.push_back(line.chars().take(512).collect::<String>());
-                    if lines.len() > 32 {
-                        lines.pop_front();
+                    let message: String = line.chars().take(512).collect();
+                    if bytes + message.len() as u64 + 1 > 2 * 1024 * 1024 {
+                        writer.take();
+                        let archived = fs::rename(&log, log.with_file_name("runtime.prev.log")).is_ok();
+                        writer = log_options.open(&log).ok();
+                        if archived { bytes = 0; }
                     }
-                    let _ = fs::write(&log, lines.iter().cloned().collect::<Vec<_>>().join("\n"));
+                    if let Some(file) = writer.as_mut() {
+                        if writeln!(file, "{message}").is_err() { continue; }
+                    }
+                    bytes += message.len() as u64 + 1;
                 }
             });
         }
@@ -116,7 +122,7 @@ impl LocalBackend {
                 });
             let _ = send.send(result);
         });
-        let ready = receive.recv_timeout(Duration::from_secs(15));
+        let ready = receive.recv_timeout(Duration::from_secs(120));
         let handshake = match ready {
             Ok(Ok(value)) => value,
             _ => {

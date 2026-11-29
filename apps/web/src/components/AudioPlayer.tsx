@@ -43,8 +43,11 @@ function PlaybackControls({ sources, durationMs = 0, onError }: Props) {
     const length=transport.duration;
     const percent=length ? Math.max(0,Math.min(100,position/length*100)) : 0;
     const progress = percent.toFixed(1) + '%';
-    if(reveal.current && reveal.current.style.getPropertyValue('--wave-progress') !== progress) {
-      reveal.current.style.setProperty('--wave-progress', progress);
+    const mask = reveal.current, inner = mask?.firstElementChild as HTMLElement | null;
+    if (mask && inner && mask.dataset.progress !== progress) {
+      mask.dataset.progress = progress;
+      mask.style.transform = `translateX(calc(${progress} - 100%))`;
+      inner.style.transform = `translateX(calc(100% - ${progress}))`;
     }
     if(cursor.current)cursor.current.style.transform=`translateX(min(${percent}%,calc(100% - 1px)))`;
     const label = positionLabel.current?.firstElementChild, timeText = clock(position);
@@ -69,7 +72,7 @@ function PlaybackControls({ sources, durationMs = 0, onError }: Props) {
     transport.syncLevels();
     setPlaying(transport.playing);
     setDuration(transport.duration);
-    if (!scrub.active) { setTime(transport.time); paint(); }
+    if (!scrub.active) { setTime(transport.playing ? Math.floor(transport.time) : transport.time); paint(); }
   };
   useEffect(() => {
     if (!playing || !progressing) return;

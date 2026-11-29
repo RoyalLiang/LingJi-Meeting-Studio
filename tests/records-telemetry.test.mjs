@@ -17,3 +17,16 @@ test('disabled traces do not invoke sink or change operations',async()=>{
   const t=createTelemetry({sink:()=>assert.fail('disabled')});
   assert.equal(await t.measure('disabled',{},()=>7),7); assert.deepEqual(t.snapshot().events,[]);
 });
+
+test('frequent HTTP events preserve recent ASR timings within the stage limit', () => {
+  const tracer = createTelemetry({ enabled: true, limit: 3 });
+  try {
+    for (const durationMs of [2000, 15, 20, 25]) tracer.event('asr.confirmed', { durationMs });
+    for (let i = 0; i < 6; i++) tracer.event('http.complete', { durationMs: 1 });
+    const { events, timings } = tracer.snapshot();
+    assert.ok(events.every(event => event.stage === 'http.complete'));
+    assert.deepEqual(timings['asr.confirmed'], { count: 4, retained: 3, p50Ms: 20, p95Ms: 25, p99Ms: 25 });
+  } finally {
+    tracer.close();
+  }
+});

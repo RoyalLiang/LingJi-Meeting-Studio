@@ -148,7 +148,7 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
     return Promise.all(records.map(async record=>{
       const key=`${input.ownerId}:${record.id}:${!!input.includeNotes}:${!!input.minutesOnly}:${input.knowledge?hash(input.knowledge):''}`,cached=sourceHashes.get(key);
       if(cached?.version===record.version)return cached.hash;
-      const entry={version:record.version,hash:(async()=>{const current=(await authorized({ownerId:input.ownerId,sourceIds:[record.id]}))[0];return hash(input.knowledge?knowledgeSnapshot(current,input.knowledge):snapshot(current,input.includeNotes===true,input.minutesOnly===true));})()};
+      const entry={owner:input.ownerId,recordId:record.id,version:record.version,hash:(async()=>{const current=(await authorized({ownerId:input.ownerId,sourceIds:[record.id]}))[0];return hash(input.knowledge?knowledgeSnapshot(current,input.knowledge):snapshot(current,input.includeNotes===true,input.minutesOnly===true));})()};
       sourceHashes.set(key,entry);if(sourceHashes.size>256)sourceHashes.delete(sourceHashes.keys().next().value);
       try{return await entry.hash;}catch(error){if(sourceHashes.get(key)===entry)sourceHashes.delete(key);throw error;}
     }));
@@ -199,7 +199,7 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
       }});
       const gitTool=defineTool({name:'manage_git_sync',description:'Read every selected meeting page before archive or reconcile; list_files and read_file may run first. agent_sources_unread means finish reading and retry, not request more permissions. Follow the selected Skill within the immutable target repository. list_files lists one page of the target repository; read_file reads a relative path from the default branch. archive submits all intended files in one batch with a source manifest; files paths are relative to the chosen directory, or supply path/content for one file. A dot directory selects the repository root only when no directory is fixed. Existing files are protected. Optional commitMessage and title follow the Skill. Choose mode mr or direct and directory when unspecified; archive is idempotent. After an uncertain prior write, reconcile verifies and completes the frozen staged archive without regenerating it. No other repository or source is accessible.',parameters:obj({action:union([lit('read_file'),lit('list_files'),lit('archive'),lit('reconcile')]),path:opt(str({maxLength:160})),page:opt(int({minimum:0,maximum:9})),files:opt(arr(obj({path:str({maxLength:160}),content:str({maxLength:100000})}),{minItems:1,maxItems:20})),commitMessage:opt(str({maxLength:500})),title:opt(str({maxLength:200})),mode:opt(union([lit('mr'),lit('direct')])),directory:opt(str({maxLength:160})),content:opt(str({maxLength:100000}))}),replay:'safe',execute:async(args,_api,toolContext)=>{
         const payload=await jobHarness.snapshot(Payload,toolContext);await authorized(payload.data);requireThat(payload.data.gitSync?.managed&&gitSyncHandler,'agent_scope_denied',403);
-        if(!['read_file','list_files'].includes(args.action))requireThat(payload.data.sources.every(source=>payload.readIds.includes(source.recordId)),'agent_sources_unread', 'agent_runtime_interrupted',409);
+        if(!['read_file','list_files'].includes(args.action))requireThat(payload.data.sources.every(source=>payload.readIds.includes(source.recordId)),'agent_sources_unread',409);
         requireThat(!payload.repairAttempted||['list_files','read_file'].includes(args.action),'agent_scope_denied',403);
         const result=await gitSyncHandler(payload.data.ownerId,payload.data.gitSync.jobId,args,compactionAbort.signal);
         return {output:[{type:'text',text:JSON.stringify(result)}]};
@@ -377,7 +377,7 @@ review: async (task, runtime, taskContext) => {
           const task = await harness.getTask(item.taskId, context);
           if (task.state.status !== 'terminal') { await harness.abortTask(item.taskId, context); await harness.waitForTask(item.taskId, context); }
           await harness.commit(async tx => { const state = await tx.doc(Index), current = state.requests.find(row => row.taskId === item.taskId); current.purgedAt = new Date().toISOString(); current.purgeCode = code; }, context);
-          for (const id of item.sourceIds) sourceHashes.delete(id);
+          for (const [key, entry] of sourceHashes) if (entry.owner === item.ownerId && item.sourceIds.includes(entry.recordId)) sourceHashes.delete(key);
         }
         await removeJob(item.jobKey);for(const key of item.jobKeys||[])await removeJob(key);
       }

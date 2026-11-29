@@ -450,34 +450,19 @@ impl Captures {
                     } else { config.sample_format() };
                     #[cfg(not(target_os = "linux"))]
                     let sample_format = config.sample_format();
-                    let stream = match sample_format {
-                    cpal::SampleFormat::F32 => input_stream::<f32>(
-                        &device,
-                        &stream_config,
-                        raw,
-                        worker_error.clone(),
-                        worker_stop.clone(),
-                        rebuild.clone(),
-                        armed.clone(),
-                    ),
-                    cpal::SampleFormat::I16 => input_stream::<i16>(
-                        &device,
-                        &stream_config,
-                        raw,
-                        worker_error.clone(),
-                        worker_stop.clone(),
-                        rebuild.clone(),
-                        armed.clone(),
-                    ),
-                    cpal::SampleFormat::U16 => input_stream::<u16>(
-                        &device,
-                        &stream_config,
-                        raw,
-                        worker_error.clone(),
-                        worker_stop.clone(),
-                        rebuild.clone(),
-                        armed.clone(),
-                    ),
+                macro_rules! open_input {
+                    ($sample:ty) => {
+                        input_stream::<$sample>(&device, &stream_config, raw, worker_error.clone(),
+                            worker_stop.clone(), rebuild.clone(), armed.clone())
+                    };
+                }
+                let stream = match sample_format {
+                    cpal::SampleFormat::I24 => open_input!(cpal::I24),
+                    cpal::SampleFormat::I32 => open_input!(i32),
+                    cpal::SampleFormat::F64 => open_input!(f64),
+                    cpal::SampleFormat::F32 => open_input!(f32),
+                    cpal::SampleFormat::I16 => open_input!(i16),
+                    cpal::SampleFormat::U16 => open_input!(u16),
                     format => Err(format!("尚未支持设备格式 {format}")),
                 }?;
                 if worker_stop.load(Ordering::Acquire) {

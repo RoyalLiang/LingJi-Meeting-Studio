@@ -24,6 +24,13 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 })()));
 `);
 
+function endToEndHeaders(input) {
+  const headers = { ...input };
+  const connection = String(headers.connection || '').toLowerCase().split(',').map(name => name.trim());
+  for (const name of [...connection, 'connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']) delete headers[name];
+  return headers;
+}
+
 export function createProductionServer({ root = defaultRoot, apiUrl = process.env.RECORD_API_URL || 'http://127.0.0.1:3030', syncOrigin = process.env.RECORD_SYNC_ORIGIN } = {}) {
 const target = new URL(apiUrl);
   const syncHost = syncOrigin ? new URL(syncOrigin).host : null;
@@ -37,28 +44,30 @@ async function content(file){
   if(body.length<=16*1024*1024){while(files.size>=64||fileBytes+body.length>16*1024*1024){const first=files.keys().next().value;fileBytes-=files.get(first).body.length;files.delete(first);}files.set(file,{key,body});fileBytes+=body.length;}
   return body;
 }
-const server = http.createServer(async (req, res) => {
+const server = http.createServer({ keepAliveTimeout: 65_000 }, async (req, res) => {
   if (req.url.startsWith('/api/')) {
       const address = req.socket.remoteAddress;
-      const { 'x-lingji-ingress-ip': ingress, ...headers } = req.headers;
+      const { 'x-lingji-ingress-ip': ingress, ...headers } = endToEndHeaders(req.headers);
       const loopback = address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
       const trustedIngress = loopback && syncHost && req.headers.host === syncHost && typeof ingress === 'string' && isIP(ingress);
       headers['x-record-client-ip'] = trustedIngress ? ingress : address;
       const readOnly = (req.method === 'GET' || req.method === 'HEAD') &&
-        !headers['transfer-encoding'] && (!headers['content-length'] || headers['content-length'] === '0');
+        !req.headers['transfer-encoding'] && (!headers['content-length'] || headers['content-length'] === '0');
       const upstreamUrl = new URL(req.url, target);
       let upstream;
       function forward(retry = false) {
         const request = http.request(upstreamUrl, { method: req.method, headers, ...(retry ? { agent: false } : {}) }, response => {
-          res.writeHead(response.statusCode, response.headers);
+          request.setTimeout(0); // SSE and audio responses have their own lifetime.
+          res.writeHead(response.statusCode, endToEndHeaders(response.headers));
           pipeline(response, res, () => {});
         });
+        request.setTimeout(120_000, () => request.destroy(Object.assign(new Error('Upstream timed out'), { code: 'ETIMEDOUT' })));
         upstream = request;
         request.on('error', error => {
           if (res.destroyed) return;
           if (res.headersSent) { res.destroy(error); return; }
           if (!retry && readOnly && request.reusedSocket && error.code === 'ECONNRESET') { forward(true); return; }
-          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.writeHead(error.code === 'ETIMEDOUT' ? 504 : 502, { 'Content-Type': 'application/json' });
           res.end('{"error":"service_unavailable"}');
         });
         if (readOnly) request.end();

@@ -49,7 +49,7 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 6px 8px;
   border: 0;
   border-radius: 999px;
@@ -75,23 +75,24 @@
 }
 .account-navigation[data-dragging] .account-navigation-lens { transition: none; }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root[data-glass-tier="full"] .account-navigation { --account-nav-filter: var(--account-optics, var(--lg-blur)); }
   :root:not([data-glass-tier="opaque"]) .account-navigation {
     background: linear-gradient(to bottom, color-mix(in srgb, var(--account-nav-base) 60%, transparent),
       color-mix(in srgb, var(--account-nav-base) 87%, transparent) 31% 70%, color-mix(in srgb, var(--account-nav-base) 60%, transparent));
     -webkit-backdrop-filter: var(--account-nav-filter, var(--lg-blur, blur(12px) saturate(1.35)));
     backdrop-filter: var(--account-nav-filter, var(--lg-blur, blur(12px) saturate(1.35)));
-    box-shadow: inset 0 1px 1px var(--account-nav-rim), 0 6px 18px -9px #183d3150, 0 0 0 1px var(--border);
+    box-shadow: inset 0 1px 1px var(--account-nav-rim), 0 3px 10px -6px #183d3150, 0 0 0 1px var(--border);
   }
-  .account-navigation::before {
+  :root:not([data-glass-tier="opaque"]) .account-navigation::before {
     content: "";
     position: absolute;
     z-index: -2;
     inset: 0;
     border-radius: inherit;
-    background: radial-gradient(88px 15px at var(--account-nav-highlight, 35%) 0, var(--account-nav-rim), transparent);
+    background: radial-gradient(88px 15px at 28% 0, var(--account-nav-rim), transparent);
     pointer-events: none;
   }
-  .account-navigation-lens {
+  :root:not([data-glass-tier="opaque"]) .account-navigation-lens {
     background: linear-gradient(var(--account-nav-rim), color-mix(in srgb, var(--account-nav-base) 70%, var(--accent-soft)));
     box-shadow: inset 0 1px 1px var(--account-nav-rim), 0 3px 9px -4px #183d315e;
   }

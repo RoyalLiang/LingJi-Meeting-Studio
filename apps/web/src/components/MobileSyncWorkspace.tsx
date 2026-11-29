@@ -5,7 +5,7 @@ import { authenticateAccount, openAccountVault, wrapAccountVault } from '../sync
 import { readDeviceVault, rememberDeviceVault, type DeviceVault } from '../sync/device';
 import { annotateMeeting, clearJournalCache, loadMeetingCopy, meetingCopies, syncMeetings, type CopySummary, type MeetingAnnotations } from '../sync/journal';
 import { LIVE_AUDIO_FLUSH_THRESHOLD, liveV2FlushThreshold, pullLiveAudio, pushLiveAudio, pushMobileRecordings, queueLiveAudio, releaseHeldAudio } from '../sync/mobile';
-import { appendMobileRecording, clearMobileLibraryCache, deleteMobileRecording, finishMobileRecording, hiddenMobileRecordings, mobilePlayback, mobileRecordings, type MobileRecording } from '../sync/mobile-library';
+import { appendMobileRecording, clearMobileLibraryCache, deleteMobileRecording, finishMobileRecording, hiddenMobileRecordings, mobilePlaybackWindow, mobileRecordings, type MobileRecording } from '../sync/mobile-library';
 import { packLocalMobilePcm, packMobilePcm, type PackedLocalMobilePcm, type PackedMobilePcm } from '../sync/mobile-pcm';
 import { ShieldCheck } from '@phosphor-icons/react';
 import { Button } from './ui';
@@ -36,13 +36,13 @@ function syncError(error: unknown) {
   return messageOf(error);
 }
 
-export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut, online = true, recording = false }: {
+export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut, sessionExpired, online = true, recording = false }: {
   email: string;
   accountLogin?: { email: string; material: Uint8Array<ArrayBuffer> };
   mobileActive?: (active: boolean) => void;
   online?: boolean;
   recording?: boolean;
-  signOut: () => Promise<void>;
+  signOut: () => Promise<void>; sessionExpired: () => void;
 }) {
   const [legacyAccount, setLegacyAccount] = useState(false);
   const [newLoginNeeded, setNewLoginNeeded] = useState(false);
@@ -133,10 +133,10 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
     } finally { root.fill(0); }
   }, [vault]);
 
-  const playMobileRecording = useCallback(async (id: string, signal: AbortSignal) => {
+  const playMobileRecording = useCallback(async (id: string, signal: AbortSignal, seconds: number, offsets: number[]) => {
     if (!vault || !secret.current) return null;
     const root = secret.current.slice();
-    try { return await mobilePlayback(vault, root, id, signal); }
+    try { return await mobilePlaybackWindow(vault, root, id, signal, seconds, offsets); }
     finally { root.fill(0); }
   }, [vault]);
 
@@ -282,8 +282,8 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
       .then(() => { if (!controller.signal.aborted) { setError(''); setReady(true); } })
       .catch(failure => {
         if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && failure.status === 401 && !secret.current) {
-          void signOut().catch(error => setError(syncError(error)));
+        if (failure instanceof ApiError && failure.status === 401) {
+          sessionExpired();
           return;
         }
         setError(syncError(failure));
@@ -339,6 +339,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
         networkFailure = false;
       } catch (failure) {
         if (signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 401) sessionExpired();
         networkFailure = failure instanceof ApiError && failure.status === 0;
         retryAt = Date.now() + Math.min(120_000, 8_000 * 2 ** Math.min(++failures, 4));
         setBackgroundIssue(syncError(failure));
@@ -396,6 +397,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
         networkFailure = false;
       } catch (failure) {
         if (signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 401) sessionExpired();
         networkFailure = failure instanceof ApiError && failure.status === 0;
         retryAt = Date.now() + Math.min(120_000, 8_000 * 2 ** Math.min(++failures, 4));
         setMobileStatus('同步暂缓，将自动重试');
@@ -504,6 +506,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
         networkFailure = false;
       } catch (failure) {
         if (signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 401) sessionExpired();
         networkFailure = failure instanceof ApiError && failure.status === 0;
         retryAt = Date.now() + (failure instanceof ApiError && failure.status === 429
           ? 15_000 : Math.min(8000, 1000 * 2 ** Math.min(failures++, 3)));
@@ -637,7 +640,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
   const directSupported = /\bLingJi-Android\b/.test(navigator.userAgent) && typeof RTCPeerConnection === 'function';
   const holdForDirect = directSupported && preferDirect;
   const iosShell = /\bLingJi-iOS\//.test(navigator.userAgent);
-  const recorder = vault && unlocked && !legacyAccount ? <QuickMobileRecording
+  const recorder = vault && unlocked && !legacyAccount ? <QuickMobileRecording key={vault.id} vaultId={vault.id}
     visible={mobilePage === 'record'}
     showRecorder={() => { setMobilePage('record'); window.scrollTo(0, 0); }}
     status={holdForDirect ? '结束后可选择发送到电脑' : !online ? '离线保存，回网自动同步' : !liveAudio ? '录音保存在本机' : liveIssue || (activeLive.current.id ? liveStatus : '') || mobileStatus}

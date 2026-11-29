@@ -33,7 +33,7 @@ import { loadCorrectionVocabulary, correctionCandidates } from './vocabulary.mjs
 import { acceptVocabularyCorrection } from '../../../packages/records/src/vocabulary.mjs';
 import { setAutomation } from '../../../packages/records/src/automation.mjs';
 import http from 'node:http';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createRecord, addSource, seal, pause, publicRecord, editSegment, requestMinutes, validateMinutes,
   digest, DomainError, requireThat, emit, autoNameRecord } from '../../../packages/records/src/record.mjs';
@@ -121,18 +121,31 @@ export async function createRecordServer(options = {}) {
   };
   const deltaEnabled=options.deltaEnabled ?? (process.env.RECORD_DELTA_ENABLED!=='false');
   const streams = new Set(); const attempts = new Map(); const feeds = new Map();
+  const overflow = new Map(), rateKey = randomBytes(32);
+  let nextSweep = 0;
   const clientAddress = req => {
     const address = req.socket.remoteAddress, forwarded = req.headers['x-record-client-ip'];
     return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) && typeof forwarded === 'string' && isIP(forwarded) ? forwarded : address;
   };
   const limitRequest = (key, limit, code) => {
     const now = Date.now();
-    if (attempts.size >= 10000) {
+    if ((attempts.size >= 10000 || overflow.size) && now >= nextSweep) {
+      nextSweep = now + 60000;
+      for (const [id, entry] of overflow) if (entry.reset <= now) overflow.delete(id);
       for (const [id, entry] of attempts) if (entry.reset <= now) attempts.delete(id);
-      requireThat(attempts.has(key) || attempts.size < 10000, 'request_rate_limited', 429);
     }
-    const previous = attempts.get(key), entry = previous && previous.reset > now ? previous : { count: 0, reset: now + 60000 };
-    requireThat(entry.count < limit, code, 429); entry.count++; attempts.set(key, entry); return entry;
+    let buckets = attempts;
+    if (!attempts.has(key) && (attempts.size >= 10000 || overflow.size)) {
+      // Keep active limits intact while unrelated request classes can still admit new clients.
+      const slot = createHmac('sha256', rateKey).update(key).digest()[0];
+      const overflowKey = key.split(':', 1)[0] + ':' + limit + ':' + slot;
+      if (attempts.size >= 10000 || (overflow.get(overflowKey)?.reset || 0) > now) {
+        key = overflowKey;
+        buckets = overflow;
+      }
+    }
+    const previous = buckets.get(key), entry = previous && previous.reset > now ? previous : { count: 0, reset: now + 60000 };
+    requireThat(entry.count < limit, code, 429); entry.count++; buckets.set(key, entry); return entry;
   };
   const feedAfter = (id, cursor) => {
     const key = `${id}:${cursor}`;
@@ -170,7 +183,7 @@ export async function createRecordServer(options = {}) {
     requireThat(r.owner === user.id && !r.deleted && Date.parse(r.deleteAt) > Date.now(), 'record_deleted', 410);
     return mutate(r);
   });
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer({ keepAliveTimeout: 65_000 }, async (req, res) => {
     const started = performance.now();
     const traceId = /^[A-Za-z0-9-]{16,80}$/.test(req.headers['x-record-trace'] || '') ? req.headers['x-record-trace'] : randomUUID();
     res.setHeader('X-Record-Trace', traceId);
@@ -184,7 +197,7 @@ export async function createRecordServer(options = {}) {
       if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin) {
         const allowed = syncOrigin?.origin || options.origin || process.env.RECORD_PUBLIC_ORIGIN;
         const host = req.headers.host;
-        requireThat(allowed ? req.headers.origin === allowed : new URL(req.headers.origin).host === host, 'origin_rejected', 403);
+        requireThat(allowed ? req.headers.origin === allowed : (URL.canParse(req.headers.origin) && new URL(req.headers.origin).host === host), 'origin_rejected', 403);
       }
       if (path === '/api/auth/account') {
         if (req.method === 'GET') { send(res, 200, { opaque: Boolean(accountAuth) }); return; }

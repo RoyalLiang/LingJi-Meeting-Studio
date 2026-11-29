@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { createDirectRoom, isDirectUnavailable, receiveDirectAudio, sendDirectAudio } from '../sync/mobile-direct';
+import { closeDirectRoom, createDirectRoom, isDirectUnavailable, receiveDirectAudio, sendDirectAudio } from '../sync/mobile-direct';
 import { heldAudio, releaseHeldAudio } from '../sync/mobile';
 import type { Vault } from '../sync/vault';
 import type { MobileRecording } from '../sync/mobile-library';
@@ -96,9 +96,10 @@ export function MobileDirectReceive({ vault, secret, imported, online }: Account
     job.current = controller;
     setBusy(true);
     setNotice('正在生成接收码…');
+    let invite: Awaited<ReturnType<typeof createDirectRoom>> | undefined;
     try {
       if (typeof RTCPeerConnection !== 'function') throw new Error('当前环境不支持录音直传');
-      const invite = await createDirectRoom(vault, root, signal);
+      invite = await createDirectRoom(vault, root, signal);
       signal.throwIfAborted();
       setCode(invite.code);
       setNotice('在 Android 的录音详情输入接收码，保持两端应用运行。');
@@ -110,6 +111,7 @@ export function MobileDirectReceive({ vault, secret, imported, online }: Account
       if (!signal.aborted) setNotice(messageOf(failure));
     } finally {
       root.fill(0);
+      if (invite) void closeDirectRoom(invite.room).catch(() => {}); // Offline invitations expire at the relay.
       if (job.current === controller) job.current = null;
       if (!signal.aborted) { setCode(''); setBusy(false); }
     }

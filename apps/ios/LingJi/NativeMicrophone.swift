@@ -5,21 +5,24 @@ final class NativeMicrophone {
     private var capture: Capture?
     private var startingID: String?
     private var engine: AVAudioEngine?
-    private var interruption: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var wantsRecording = false
     private let reply: (String) -> Void
 
     init(reply: @escaping (String) -> Void) {
         self.reply = reply
-        interruption = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification, object: session, queue: .main
-        ) { [weak self] notification in
-            self?.handleInterruption(notification)
-        }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in self?.handleInterruption(note) })
+        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
+            guard let self, let changed = note.object as? AVAudioEngine, changed === self.engine else { return }
+            self.reconfigure()
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in self?.reconfigure() })
+
     }
 
     deinit {
-        if let interruption { NotificationCenter.default.removeObserver(interruption) }
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
         stopEngine()
     }
 
@@ -30,6 +33,19 @@ final class NativeMicrophone {
         let id = String(parts[1])
         if parts[0] == "native-start" && parts.count == 2 {
             start(id)
+            return
+        }
+        if parts[0] == "native-attach" && parts.count == 2 {
+            if capture == nil {
+                do { capture = try Capture(id: id, restoring: true) }
+                catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { send(id, "missing"); return }
+                catch { send(id, "error"); return }
+            }
+            guard capture?.id == id else { send(id, "error"); return }
+            capture?.status { [weak self] result in
+                self?.send(id, result)
+                if self?.engine == nil { self?.send(id, "native-paused") }
+            }
             return
         }
         guard let capture, capture.id == id else {
@@ -53,6 +69,7 @@ final class NativeMicrophone {
         case "native-finish":
             finish()
         case "native-release":
+            guard !wantsRecording else { return }
             capture.remove()
             self.capture = nil
         default:
@@ -72,7 +89,7 @@ final class NativeMicrophone {
     }
 
     private func start(_ id: String) {
-        guard engine == nil, startingID == nil else { send(id, "error"); return }
+        guard capture == nil, engine == nil, startingID == nil else { send(id, "error"); return }
         startingID = id
         AVAudioApplication.requestRecordPermission { [weak self] granted in
             DispatchQueue.main.async {
@@ -97,7 +114,7 @@ final class NativeMicrophone {
 
     private func startEngine(_ capture: Capture) throws {
         guard engine == nil else { return }
-        try session.setCategory(.record, mode: .measurement)
+        try session.setCategory(.record, mode: .measurement, options: [.allowBluetooth])
         try session.setActive(true)
         let recorder = AVAudioEngine()
         let input = recorder.inputNode
@@ -153,6 +170,12 @@ final class NativeMicrophone {
         }
     }
 
+    private func reconfigure() {
+        guard let capture, wantsRecording else { return }
+        stopEngine(deactivate: false)
+        resume(capture)
+    }
+
     private func handleInterruption(_ notification: Notification) {
         guard let capture, wantsRecording,
               let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -179,14 +202,25 @@ private final class Capture {
     private var ended = false
     private var failed = false
 
-    init(id: String) throws {
+    init(id: String, restoring: Bool = false) throws {
         self.id = id
-        let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        var directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("LingJiRecording", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var attributes = URLResourceValues()
+        attributes.isExcludedFromBackup = true
+        try directory.setResourceValues(attributes)
         url = directory.appendingPathComponent(id + ".pcm")
-        try Data().write(to: url, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+        if !restoring {
+            try Data().write(to: url, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+        }
         file = try FileHandle(forUpdating: url)
+        if restoring {
+            let length = try file.seekToEnd()
+            guard length <= UInt64(limit), length.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }
+            bytesWritten = Int(length)
+            ended = true
+        }
     }
 
     func append(_ bytes: Data, rms: Double, limitReached: @escaping () -> Void) {
@@ -214,7 +248,7 @@ private final class Capture {
             } else if available < self.chunkSize && !self.ended {
                 result = "wait"
             } else if available == 0 {
-                result = self.failed ? "error" : "end"
+                result = self.failed ? "interrupted" : "end"
             } else {
                 do {
                     let count = min(available, self.chunkSize)
@@ -239,7 +273,12 @@ private final class Capture {
         }
     }
 
-    func finish() { queue.async { self.ended = true } }
+    func finish() {
+        queue.async {
+            self.ended = true
+            do { try self.file.synchronize() } catch { self.failed = true }
+        }
+    }
 
     func remove() {
         queue.async {

@@ -9,12 +9,14 @@ export function MobileSheet({ title, close, children, showClose = true, closeDis
   const heading = useId();
   useLayoutEffect(() => {
     const sheet = dialog.current!;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     sheet.showModal();
-    const initial = sheet.querySelector<HTMLElement>('[autofocus]') ?? titleRef.current;
+    const initial = sheet.querySelector<HTMLElement>('[data-autofocus]:not(:disabled), [autofocus]:not(:disabled)') ?? titleRef.current;
     initial?.focus({ preventScroll: true });
     document.dispatchEvent(new Event('meeting:chrome'));
     return () => {
       sheet.close();
+      if (opener?.isConnected && !opener.closest('[inert]')) opener.focus({ preventScroll: true });
       document.dispatchEvent(new Event('meeting:chrome'));
     };
   }, []);

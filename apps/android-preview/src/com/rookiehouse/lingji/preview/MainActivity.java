@@ -487,6 +487,14 @@ public final class MainActivity extends Activity {
                 if (port != recordingPort) return;
                 String data = message.getData();
                 if (data == null) return;
+                if (data.matches("native-(?:attach|release):[a-f0-9-]{36}")) {
+                    String id = data.substring(data.indexOf(':') + 1);
+                    if (data.startsWith("native-release:")) {
+                        RecordingService.release(id);
+                    }
+                    else postToRecorder("native:" + id + ":" + RecordingService.attach(MainActivity.this, id));
+                    return;
+                }
                 if (data.matches("native-(?:start|finish):[a-f0-9-]{36}")) {
                     String id = data.substring(data.indexOf(':') + 1);
                     if (data.startsWith("native-finish:")) RecordingService.finish(id);
@@ -498,7 +506,7 @@ public final class MainActivity extends Activity {
                     recordingReads.execute(() -> {
                         String result = RecordingService.read(fields[1], Long.parseLong(fields[2]));
                         runOnUiThread(() -> {
-                            if (port == recordingPort) postToRecorder("native:" + fields[1] + ":" + result);
+                            if (port == recordingPort) postToRecorder("native:" + fields[1] + ":read:" + fields[2] + ":" + result);
                         });
                     });
                     return;
@@ -583,7 +591,7 @@ public final class MainActivity extends Activity {
             recordingPort.close();
             recordingPort = null;
         }
-        stopService(new Intent(this, RecordingService.class));
+        // The foreground recorder owns its file across activity recreation.
         pendingMeetingStart = false;
         MeetingCaptureService.messages = null;
         stopService(new Intent(this, MeetingCaptureService.class));

@@ -13,7 +13,7 @@ export async function loadVocabulary(repo, owner) {
 }
 
 export async function loadRecordVocabulary(repo, record, { contexts, includeRelated = true } = {}) {
-  const vocabulary = await loadVocabulary(repo, record.owner, record.workspaceId || 'inbox');
+  const vocabulary = await loadVocabulary(repo, record.owner);
   contexts ||= [[record.title, record.notes, ...record.segments.slice(-3).map(s => s.text)].join(' ')];
   const context = contexts.join('\n');
   const known = new Set(vocabulary.entries.map(entry => entry.text));

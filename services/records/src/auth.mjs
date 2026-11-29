@@ -177,7 +177,9 @@ export async function createAuth(repo, options = {}) {
       const device = active(user).find(entry => entry.id === token.sid);
       if (!device || !Object.keys(deviceUpdate(device, identity, request)).length) return user;
       await repo.change(user.id, current => {
-        const currentDevice = active(current).find(entry => entry.id === token.sid);
+        const devices = active(current);
+        const currentDevice = devices.find(entry => entry.id === token.sid);
+        if (devices.some(entry => entry !== currentDevice && matchPrevious(entry, identity))) return;
         if (currentDevice) Object.assign(currentDevice, deviceUpdate(currentDevice, identity, request));
       });
       return auth.user(request);

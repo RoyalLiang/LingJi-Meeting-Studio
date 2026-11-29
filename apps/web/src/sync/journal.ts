@@ -18,6 +18,7 @@ const LIMIT = 1024 * 1024;
 const UPLOAD_BATCH_BYTES = 384 * 1024;
 const identifier = /^[a-f0-9-]{36}$/;
 const decodedCache = new Map<string, Map<string, CachedRow>>();
+const searchChars = new WeakMap<Map<string, CachedRow>, number>();
 
 function validRecordedAt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : undefined;
@@ -33,6 +34,7 @@ function vaultCache(vaultId: string) {
   if (!map) {
     map = new Map();
     decodedCache.set(vaultId, map);
+    if (decodedCache.size > 4) decodedCache.delete(decodedCache.keys().next().value!);
   }
   return map;
 }
@@ -47,7 +49,17 @@ function cacheRevision(vaultId: string, key: string, revision: Revision, pending
     },
     searchText: [revision.content.title, revision.notes, JSON.stringify(revision.content.minutes), JSON.stringify(revision.content.segments || [])].join('\n').toLowerCase(),
   };
-  vaultCache(vaultId).set(key, entry);
+  const cache = vaultCache(vaultId);
+  let chars = (searchChars.get(cache) ?? 0) - (cache.get(key)?.searchText.length ?? 0);
+  cache.delete(key);
+  cache.set(key, entry);
+  chars += entry.searchText.length;
+  while (chars > 2 * 1024 * 1024 || cache.size > 512) {
+    const oldest = cache.keys().next().value!;
+    chars -= cache.get(oldest)!.searchText.length;
+    cache.delete(oldest);
+  }
+  searchChars.set(cache, chars);
   return entry;
 }
 

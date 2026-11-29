@@ -49,9 +49,13 @@ export function verifyBuiltinEvaluation(id,evaluation){
 }
 export function builtinSkill(id){
   try{
-  const pack=load(id),receipt=read(id,'evaluation.json'),key=id+digestNames.map(name=>pack[name]).join('')+hash(receipt);
-  if(cache.get(id)!==key){requireThat(verifyBuiltinEvaluation(id,JSON.parse(receipt)),'builtin_skill_validation_failed',503);cache.set(id,key);}
-  return {id,name:id==='meeting-review'?'会议复盘':'会中纪要',version:'1.0.0',contractVersion:1,contractDigest:hash(digestNames.map(name=>pack[name]).join('')),content:pack.instructionsText+'\n输出契约：'+json(pack.outputSchema),instructions:pack.instructionsText,outputSchema:pack.outputSchema};
+  const previous=cache.get(id),now=performance.now();
+    if(previous && now-previous.checkedAt<1000)return structuredClone(previous.skill);
+    const pack=load(id),receipt=read(id,'evaluation.json'),contractDigest=hash(digestNames.map(name=>pack[name]).join('')),key=contractDigest+hash(receipt);
+    if(previous?.key===key){previous.checkedAt=now;return structuredClone(previous.skill);}
+    requireThat(verifyBuiltinEvaluation(id,JSON.parse(receipt)),'builtin_skill_validation_failed',503);
+    const skill={id,name:id==='meeting-review'?'会议复盘':'会中纪要',version:'1.0.0',contractVersion:1,contractDigest,content:pack.instructionsText+'\n输出契约：'+json(pack.outputSchema),instructions:pack.instructionsText,outputSchema:pack.outputSchema};
+    cache.set(id,{checkedAt:now,key,skill});return structuredClone(skill);
   }catch{requireThat(false,'builtin_skill_validation_failed',503);}
 }
 export function builtinSkillStatuses(){return ids.map(id=>{try{const skill=builtinSkill(id);return {id,name:skill.name,version:skill.version,contractVersion:skill.contractVersion,ready:true,instructions:skill.instructions.replace(/^---[\s\S]*?---\s*/,'')};}catch{return {id,name:id==='meeting-review'?'会议复盘':'会中纪要',version:'1.0.0',contractVersion:1,ready:false};}});}

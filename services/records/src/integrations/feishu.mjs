@@ -341,29 +341,37 @@ export async function createFeishu(repo, {sdkFactory=createFeishuSdk,now=Date.no
     if(current)await repo.change(id,value=>Object.assign(value,rule));else await repo.insert(rule);
     return automation(owner);
   }
+  async function refreshExports(conn) {
+    if((await settings(conn.owner)).connected)for(const entry of await repo.listMetadata('feishu-export',conn.owner,['stage'],{status:'publishing',limit:1000}))if(entry.stage==='queued')scheduleExport(conn.owner,entry.id);
+    const drafts=await repo.listMetadata('feishu-export',conn.owner,['recordId','createdAt','status'],{status:'draft',limit:1000}),access=new Map((await repo.getRecordAccess(drafts.map(item=>item.recordId))).map(item=>[item.id,item]));
+    for(const entry of drafts){
+      const record=access.get(entry.recordId);
+      if(entry.createdAt<now()-3600000||!record||record.deleted||Date.parse(record.deleteAt)<=now())await repo.change(entry.id,value=>{if(value.status==='draft'){Object.assign(value,clearFrozen());value.status='failed';value.error='feishu_preview_stale';value.updatedAt=now();}});
+    }
+  }
+  async function applyRule(rule) {
+    const conn=await load(rule.owner);if(!rule.enabled||!(await settings(rule.owner)).connected||conn.generation!==rule.connectionGeneration||runningOwners.has(rule.owner))return;
+    for(const summary of await repo.listSummaries(rule.owner,'all','')){
+      if(summary.capture!=='completed'||!summary.hasMinutes||rule.excluded.includes(summary.id))continue;
+      const hash=digest(`${rule.generation}:${summary.id}`),id=`${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+      if(await repo.get(id))continue;
+      const record=await ownedRecord(rule.owner,summary.id);
+      const finalJob=record.jobs.filter(job=>job.scope!=='live').at(-1);
+      if(!record.minutes||record.transcription!=='ready'||record.jobs.some(job=>['queued','running'].includes(job.status))||record.minutes.transcriptRevision!==record.transcriptRevision||finalJob?.status==='failed')continue;
+      try{await preview(rule.owner,record.id,{title:record.title,folderToken:rule.folderToken,destinationEmail:rule.destinationEmail||'',includeBoard:Boolean(rule.includeBoard),includeNotes:rule.includeNotes,includeEvidence:rule.includeEvidence},true,id,rule);await publish(rule.owner,id,{confirmed:true});break;}catch(error){if(!['already_exists','feishu_export_started'].includes(error.code))throw error;}
+    }
+  }
   async function automaticTick(){
     if(autoBusy||stopping.signal.aborted)return;autoBusy=true;
-    try{
-      for(const conn of await repo.list('feishu-connection')){
-        if((await settings(conn.owner)).connected)for(const entry of await repo.listMetadata('feishu-export',conn.owner,['stage'],{status:'publishing',limit:1000}))if(entry.stage==='queued')scheduleExport(conn.owner,entry.id);
-        const drafts=await repo.listMetadata('feishu-export',conn.owner,['recordId','createdAt','status'],{status:'draft',limit:1000}),access=new Map((await repo.getRecordAccess(drafts.map(item=>item.recordId))).map(item=>[item.id,item]));
-        for(const entry of drafts){
-          const record=access.get(entry.recordId);
-          if(entry.createdAt<now()-3600000||!record||record.deleted||Date.parse(record.deleteAt)<=now())await repo.change(entry.id,value=>{if(value.status==='draft'){Object.assign(value,clearFrozen());value.status='failed';value.error='feishu_preview_stale';value.updatedAt=now();}});
-        }
+    try {
+      let failure;
+      for (const conn of await repo.list('feishu-connection')) {
+        try { await refreshExports(conn); } catch (error) { failure ??= error; }
       }
-      for(const rule of await repo.list('feishu-auto-rule')){
-        const conn=await load(rule.owner);if(!rule.enabled||!(await settings(rule.owner)).connected||conn.generation!==rule.connectionGeneration||runningOwners.has(rule.owner))continue;
-        for(const summary of await repo.listSummaries(rule.owner,'all','')){
-          if(summary.capture!=='completed'||!summary.hasMinutes||rule.excluded.includes(summary.id))continue;
-          const hash=digest(`${rule.generation}:${summary.id}`),id=`${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
-          if(await repo.get(id))continue;
-          const record=await ownedRecord(rule.owner,summary.id);
-          const finalJob=record.jobs.filter(job=>job.scope!=='live').at(-1);
-          if(!record.minutes||record.transcription!=='ready'||record.jobs.some(job=>['queued','running'].includes(job.status))||record.minutes.transcriptRevision!==record.transcriptRevision||finalJob?.status==='failed')continue;
-          try{await preview(rule.owner,record.id,{title:record.title,folderToken:rule.folderToken,destinationEmail:rule.destinationEmail||'',includeBoard:Boolean(rule.includeBoard),includeNotes:rule.includeNotes,includeEvidence:rule.includeEvidence},true,id,rule);await publish(rule.owner,id,{confirmed:true});break;}catch(error){if(!['already_exists','feishu_export_started'].includes(error.code))throw error;}
-        }
+      for (const rule of await repo.list('feishu-auto-rule')) {
+        try { await applyRule(rule); } catch (error) { failure ??= error; }
       }
+      if (failure) throw failure;
     }finally{autoBusy=false;}
   }
   for(const conn of await repo.list('feishu-connection')){

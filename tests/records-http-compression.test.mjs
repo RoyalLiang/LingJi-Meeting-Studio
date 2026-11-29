@@ -41,6 +41,10 @@ test('legacy APK sees an upgrade page without restoring the web recorder or its 
 
 test('production proxy trusts ingress on the sync host and aborts a broken event stream',async t=>{
   const api=http.createServer((req,res)=>{
+    if(req.url==='/api/hop'){
+      res.writeHead(200,{Connection:'X-Upstream-Only','X-Upstream-Only':'private','X-End-To-End':'ok'});
+      res.end(req.headers['x-client-only'] || 'absent'); return;
+    }
     if(req.url==='/api/address'){res.end(req.headers['x-record-client-ip']);return;}
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     res.write('data: first\n\n');
@@ -60,6 +64,18 @@ test('production proxy trusts ingress on the sync host and aborts a broken event
     }).on('error',reject);
   });
   assert.equal(edge,'192.0.2.11');
+  await new Promise((resolve,reject)=>{
+    http.get(origin+'/api/hop',{headers:{Connection:'X-Client-Only','X-Client-Only':'private'}},async response=>{
+      try {
+        const chunks=[];
+        for await(const chunk of response) chunks.push(chunk);
+        assert.equal(Buffer.concat(chunks).toString(),'absent');
+        assert.equal(response.headers['x-upstream-only'],undefined);
+        assert.equal(response.headers['x-end-to-end'],'ok');
+        resolve();
+      } catch(error) { reject(error); }
+    }).on('error',reject);
+  });
   const direct=await fetch(origin+'/api/address',{headers:{'x-lingji-ingress-ip':'192.0.2.11'}});
   assert.equal(await direct.text(),'127.0.0.1');
   const stream=await fetch(origin+'/api/events');

@@ -1,9 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import { MobileApp } from './MobileApp';
 import { initializeTheme } from './native-theme';
+import { guardCompositionSubmit } from './composition-submit';
 import { initializeGlassTier } from './glass-tier';
 import './liquid-glass.css';
 
+guardCompositionSubmit(document);
 initializeTheme(matchMedia('(prefers-color-scheme: dark)'));
 initializeGlassTier(false);
 createRoot(document.getElementById('root')!).render(<MobileApp/>);

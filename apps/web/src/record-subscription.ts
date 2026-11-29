@@ -60,7 +60,14 @@ export function subscribeToRecord<T extends { cursor: string }>(options: Subscri
       options.onRecord(record);
       const stream = new EventSource(`/api/records/${encodeURIComponent(options.recordId)}/events?after=${encodeURIComponent(record.cursor)}`);
       source = stream;
-      stream.onopen = () => { if (current(version)) { retries = 0; options.onState('connected'); } };
+      heartbeatTimer = setTimeout(() => { if (current(version)) retry(); }, HEARTBEAT_TIMEOUT_MS);
+      stream.onopen = () => {
+        if (!current(version)) return;
+        clearTimeout(heartbeatTimer);
+        heartbeatTimer = undefined;
+        retries = 0;
+        options.onState('connected');
+      };
       stream.onerror = () => { if (current(version)) retry(); };
       function bumpHeartbeat() {
         if (!current(version)) return;

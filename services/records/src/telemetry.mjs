@@ -2,7 +2,7 @@ import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
 
 const fields = new Set(['traceId', 'recordId', 'sourceId', 'sequence', 'jobId', 'revision', 'bytes', 'tokens', 'queueMs', 'firstTextMs', 'backend','errorClass','attempts']);
 export function createTelemetry({ enabled = false, limit = 512, sink = () => {} } = {}) {
-  const events = [], counts = new Map();
+  const events = [], stages = new Map();
   const lag = enabled ? monitorEventLoopDelay({ resolution: 20 }) : null;
   lag?.enable();
   function event(stage, input = {}) {
@@ -12,7 +12,15 @@ export function createTelemetry({ enabled = false, limit = 512, sink = () => {} 
     if (Number.isFinite(input.durationMs)) row.durationMs = input.durationMs;
     if (['ok', 'error'].includes(input.outcome)) row.outcome = input.outcome;
     events.push(row); if (events.length > limit) events.shift();
-    counts.set(stage, (counts.get(stage) || 0) + 1);
+    let stats = stages.get(stage);
+  if (!stats) {
+   stats = { count: 0, durations: [], durationCount: 0 };
+   stages.set(stage, stats);
+  }
+  stats.count++;
+  if (row.durationMs !== undefined && limit > 0) {
+   stats.durations[stats.durationCount++ % limit] = row.durationMs;
+  }
     try { sink(row); } catch { /* Observability must not fail a durable command. */ }
   }
   async function measure(stage, input, operation) {
@@ -23,9 +31,9 @@ export function createTelemetry({ enabled = false, limit = 512, sink = () => {} 
   }
   return { enabled, event, measure, snapshot() {
     const timings = {};
-    for (const stage of counts.keys()) {
-      const values = events.filter(e => e.stage === stage && e.durationMs !== undefined).map(e => e.durationMs).sort((a,b) => a-b);
-      timings[stage] = { count: counts.get(stage), retained: values.length, ...Object.fromEntries([50,95,99].map(p => [`p${p}Ms`, values.length ? values[Math.ceil(values.length*p/100)-1] : null])) };
+    for (const [stage, stats] of stages) {
+      const values = stats.durations.slice().sort((a,b) => a-b);
+      timings[stage] = { count: stats.count, retained: values.length, ...Object.fromEntries([50,95,99].map(p => [`p${p}Ms`, values.length ? values[Math.ceil(values.length*p/100)-1] : null])) };
     }
     return { versions:{traceSchema:1,protocol:'record/v1',minutesPolicy:1,node:process.version,buildId:process.env.RECORD_BUILD_ID||null},enabled, sampleLimit: limit, events: structuredClone(events), timings, memory: process.memoryUsage(), eventLoopP95Ms: lag ? lag.percentile(95)/1e6 : null };
   }, close() { lag?.disable(); } };

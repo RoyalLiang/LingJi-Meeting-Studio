@@ -159,6 +159,7 @@ test('compressed SQLite payloads and PCM preserve atomic rollback, projections a
   const root=await mkdtemp(join(tmpdir(),'client-compressed-'));let repo=await createRepository({root,compressAggregates:true,compressAudio:true});
   try{
     const record=createRecord('owner',{title:'Local storage',retainAudio:true});record.notes='Synthetic local notes '.repeat(4000);record.gcAt=Date.now();
+    record.syncRecording=true;record.syncSourceId='phone';record.autoMinutes={enabled:true};
     await repo.insert(record);const initial=await repo.get(record.id),audio=Buffer.alloc(32000,0);
     const object=await repo.putAudio(record.id,audio);assert.deepEqual(await repo.readAudio(object.object),audio);
     assert.deepEqual(await repo.putAudio(record.id,audio),object);
@@ -168,9 +169,19 @@ test('compressed SQLite payloads and PCM preserve atomic rollback, projections a
     await repo.change(record.id,r=>{r.notes+=' confirmed';emit(r,'notes.changed');});const latest=await repo.get(record.id);
     assert.equal((await repo.eventsAfter(record.id,initial.cursor)).events.length,1);
     assert.equal((await repo.listSummaries('owner')).length,1);
-    await repo.close();const db=new DatabaseSync(join(root,'records.sqlite'));
+    const db=new DatabaseSync(join(root,'records.sqlite'));
     const metadata=JSON.parse(db.prepare('SELECT data FROM aggregates WHERE id=?').get(record.id).data);
-    assert.equal(metadata.$payload,'deflate-v1');assert.ok(db.prepare('SELECT length(payload) size FROM aggregate_payloads WHERE id=?').get(record.id).size<Buffer.byteLength(JSON.stringify(latest))/5);db.close();
+    assert.equal(metadata.$payload,'deflate-v1');assert.ok(db.prepare('SELECT length(payload) size FROM aggregate_payloads WHERE id=?').get(record.id).size<Buffer.byteLength(JSON.stringify(latest))/5);
+    const fields=['createdAt','syncSourceId','autoMinutes'];
+    const expected={id:record.id,kind:'record',owner:'owner',createdAt:record.createdAt,syncSourceId:'phone',autoMinutes:{enabled:true}};
+    const query=()=>repo.listMetadata('record','owner',fields,{syncRecording:true,limit:1});
+    assert.deepEqual(await query(),[expected]);
+    // A pre-upgrade compressed envelope has no listing fields.
+    db.prepare("UPDATE aggregates SET data=json_remove(data,'$.createdAt','$.syncRecording','$.syncSourceId','$.autoMinutes') WHERE id=?").run(record.id);
+    assert.deepEqual(await query(),[expected]);
+    assert.deepEqual(await repo.listMetadata('record','owner',fields,{before:[record.createdAt,record.id]}),[]);
+    assert.equal((await repo.listMetadata('record','owner',['title']))[0].title,latest.title);
+    db.close();await repo.close();
     repo=await createRepository({root});assert.deepEqual(await repo.get(record.id),latest);assert.deepEqual(await repo.readAudio(object.object),audio);
     await repo.change(record.id,r=>{r.title='Plain-compatible write';emit(r,'record.changed');});assert.equal((await repo.get(record.id)).title,'Plain-compatible write');
     await repo.close();repo=await createRepository({root,compressAggregates:true});assert.equal((await repo.get(record.id)).title,'Plain-compatible write');

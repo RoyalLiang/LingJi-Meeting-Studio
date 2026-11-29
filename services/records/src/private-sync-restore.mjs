@@ -30,9 +30,16 @@ export async function restorePrivateMeeting(repo, owner, input) {
   requireThat(content.scope === 'full' && !content.draft, 'sync_record_not_final', 400);
   const recordedAt = meetingTimestamp(input.recordedAt);
   const firstSyncedAt = meetingTimestamp(input.firstSyncedAt);
-  const id = localId('private-sync/restore/v1', owner, input.id);
+  requireThat(input.completed === undefined || Array.isArray(input.completed) && input.completed.length <= 1000
+    && input.completed.every(index => Number.isSafeInteger(index) && index >= 0 && index < (content.minutes?.actions?.length || 0)),
+  'sync_invalid_record', 400);
+  let id = localId('private-sync/restore/v1', owner, input.id);
   const existing = async () => {
-    const stored = await repo.get(id);
+    let stored = await repo.get(id);
+    while (input.recreate === true && stored?.owner === owner && stored.syncParent === input.id && stored.deleted) {
+      id = localId('private-sync/recreate/v1', owner, input.id, id);
+      stored = await repo.get(id);
+    }
     if (!stored) return null;
     requireThat(stored.owner === owner && stored.syncParent === input.id && !stored.deleted && Date.parse(stored.deleteAt) > Date.now(), 'sync_restore_conflict', 409);
     // Older clients stored the right recording time but sorted the restored copy by its import time.
@@ -50,6 +57,10 @@ export async function restorePrivateMeeting(repo, owner, input) {
   if (previous) return previous;
   const record = createRecord(owner, { title: content.title, retainAudio: false });
   record.id = id;
+  if (typeof input.workspaceId === 'string' && recordingId.test(input.workspaceId)) {
+    const workspace = await repo.get(input.workspaceId);
+    if (workspace?.kind === 'workspace' && workspace.owner === owner) record.workspaceId = workspace.id;
+  }
   applyMeetingDate(record, recordedAt, firstSyncedAt);
   record.syncSourceId = content.sourceRecordId;
   record.syncParent = input.id;
@@ -62,6 +73,7 @@ export async function restorePrivateMeeting(repo, owner, input) {
   record.minutesRevision = content.minutes?.revision ?? (content.minutes ? 1 : 0);
   record.transcriptRevision = content.minutes?.transcriptRevision ?? (record.segments.length ? 1 : 0);
   if (record.minutes) {
+    for (const index of input.completed || []) record.minutes.actions[index].status = 'completed';
     record.minutes.revision = record.minutesRevision;
     record.minutes.transcriptRevision = record.transcriptRevision;
   }

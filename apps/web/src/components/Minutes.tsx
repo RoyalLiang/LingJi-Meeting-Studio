@@ -46,18 +46,19 @@ export function MinutesPanel({ contextVisible = false, viewTarget, record, busy,
   useEffect(() => { const media=matchMedia('(max-width: 1100px)'); const change=()=>setMobile(media.matches); media.addEventListener('change',change); return()=>media.removeEventListener('change',change); }, []);
   useEffect(() => {
     if (!mobile || inline) return;
-    const children = Array.from(document.querySelectorAll<HTMLElement>('.workspace > :not(.minutes-panel), .sidebar'));
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const children = Array.from(document.querySelectorAll<HTMLElement>('.workspace > :not(.minutes-panel), .sidebar')).filter(element => !element.inert && !element.contains(panel.current));
     children.forEach(element => { element.inert = true; });
     panel.current?.querySelector<HTMLButtonElement>('button')?.focus();
     const trap = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
-      const focusable = Array.from(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a, select, textarea') || []);
+      const focusable = Array.from(panel.current?.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, [tabindex]') || []).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
       const first = focusable[0], last = focusable.at(-1);
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     };
     document.addEventListener('keydown', trap);
-    return () => { children.forEach(element => { element.inert = false; }); document.removeEventListener('keydown', trap); document.querySelector<HTMLButtonElement>('[aria-expanded]')?.focus(); };
+    return () => { children.forEach(element => { element.inert = false; }); document.removeEventListener('keydown', trap); if (opener?.isConnected) opener.focus({preventScroll:true}); };
   }, [mobile,inline]);
   const [mode,setMode] = useState(record.autoMinutes?.enabled || modelReady ? 'model' : 'extractive');
   const [template, setTemplate] = useState('meeting'), [draft, setDraft] = useState<MinutesModel | null>(null);

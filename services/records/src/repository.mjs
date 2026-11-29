@@ -5,7 +5,7 @@ import {createIndexedAudioStore} from './indexed-audio-store.mjs';
 import {createPostgresRecordStore} from './postgres-record-store.mjs';
 import { createKnowledgeStore } from './knowledge-store.mjs';
 import { createRepositoryNotifications } from './repository-notifications.mjs';
-import {createSqliteRecordStore,sameRecordSnapshot,backupLegacyRecordStore} from './sqlite-record-store.mjs';
+import {createSqliteRecordStore,sqliteMetadataSource,sameRecordSnapshot,backupLegacyRecordStore} from './sqlite-record-store.mjs';
 import {audioBackupNeedsWork,audioBackupReady} from './audio-backup.mjs';
 import { canStartSpeechSource } from './asr-recovery.mjs';
 import { analysisInput, workspaceOverviewInput } from '../../../packages/records/src/workspaces.mjs';
@@ -85,7 +85,7 @@ export async function createRepository(options = {}) {
   if (!objects) await mkdir(audioStaging, { recursive: true, mode: 0o700 });
   const databaseUrl = options.databaseUrl ?? process.env.RECORD_DATABASE_URL;
   if (databaseUrl) {
-    const { Pool } = await import('pg'); pool = new Pool({ connectionString: databaseUrl });
+    const { Pool } = await import('pg'); pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 10000 });
     await pool.query('CREATE TABLE IF NOT EXISTS record_aggregates (id text PRIMARY KEY, data jsonb NOT NULL)');
     await pool.query("CREATE INDEX IF NOT EXISTS record_kind_owner ON record_aggregates ((data->>'kind'),(data->>'owner'))");
     await pool.query("CREATE INDEX IF NOT EXISTS record_work_due ON record_aggregates (((data->>'nextWorkAt')::bigint)) WHERE data->>'kind'='record'");
@@ -271,7 +271,9 @@ export async function createRepository(options = {}) {
       if(before){values.push(before[0],before[1]);where.push("(json_extract(data,'$.createdAt'),id)<(?,?)");}
       values.push(limit);
       const json=keys.flatMap(key=>[`'${key}'`,`json_extract(data,'$.${key}')`]).join(',');
-      return db.prepare(`SELECT json_object(${json}) AS data FROM aggregates WHERE ${where.join(' AND ')} ORDER BY json_extract(data,'$.createdAt') DESC,id DESC LIMIT ?`).all(...values).map(row=>JSON.parse(row.data));
+      const source=sqliteMetadataSource(kind,keys);
+      if(kind==='record')values.unshift(owner);
+      return db.prepare(`SELECT json_object(${json}) AS data FROM ${source} WHERE ${where.join(' AND ')} ORDER BY json_extract(data,'$.createdAt') DESC,id DESC LIMIT ?`).all(...values).map(row=>JSON.parse(row.data));
     },
     async get(id) { return postgresStore?postgresStore.read(id):decode(db.prepare('SELECT data FROM aggregates WHERE id=?').get(id)); },
     // Access checks never decode/inflate transcript or minutes bodies. The projection
@@ -312,9 +314,14 @@ export async function createRepository(options = {}) {
     },
     async list(kind = 'record') {
       if(postgresStore)return postgresStore.list(kind);
-      const rows = pool ? (await pool.query("SELECT data FROM record_aggregates WHERE data->>'kind'=$1", [kind])).rows
-        : db.prepare("SELECT data FROM aggregates WHERE json_extract(data, '$.kind')=?").all(kind);
-      return rows.map(decode);
+      const ownsRead=!db.isTransaction;
+      if(ownsRead)db.exec('BEGIN');
+      try {
+        const rows=db.prepare("SELECT data FROM aggregates WHERE json_extract(data,'$.kind')=?").all(kind);
+        const values=rows.map(decode);
+        if(ownsRead)db.exec('COMMIT');
+        return values;
+      } catch(error) { if(ownsRead)db.exec('ROLLBACK');throw error; }
     },
     async listAnalysisInputs() {
       const rows = pool ? (await pool.query('SELECT data FROM record_feed_meta')).rows : db.prepare('SELECT data FROM record_feed_meta').all();
@@ -398,7 +405,7 @@ export async function createRepository(options = {}) {
       notifications.committed([value],value);
       return value;
     },
-    async changeMany(ids, mutate) {
+    async changeMany(ids, mutate, { insert } = {}) {
       const client = pool ? await pool.connect() : null;
       try {
         if (client) await client.query('BEGIN'); else db.exec('BEGIN IMMEDIATE');
@@ -407,13 +414,14 @@ export async function createRepository(options = {}) {
           const value = client ? await postgresStore.decode((await client.query('SELECT data FROM record_aggregates WHERE id=$1 FOR UPDATE',[id])).rows[0]?.data,client) : decode(db.prepare('SELECT data FROM aggregates WHERE id=?').get(id));
           requireThat(value, 'not_found', 404); values.push(value); snapshots.set(value.id,visibleSnapshot(value)); shareStates.set(value.id,shareState(value));
         }
+        if (insert) values.push(insert);
         const result = mutate(values);
         requireThat(!(result instanceof Promise), 'transaction_must_be_synchronous', 500);
         for (const value of values) {
           schedule(value);
           traceWrite(value);
-          if (client) await postgresStore.write(client,value);
-          else writeSqliteValue(value);
+          if (client) await postgresStore.write(client,value,value === insert);
+          else writeSqliteValue(value,value === insert);
           if(client)await writePgProjection(client,value,snapshots.get(value.id),shareStates.get(value.id));else writeSqliteProjection(value,snapshots.get(value.id),shareStates.get(value.id));
         }
         if (client) await client.query('COMMIT'); else db.exec('COMMIT');

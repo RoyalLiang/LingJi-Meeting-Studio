@@ -98,3 +98,18 @@ test('reclaiming the same legacy job across cutover preserves totals regardless 
     assert.equal(early.periods.year.minutesTokens,expected);assert.equal(late.periods.year.minutesTokens,expected);
   }finally{await repo.close();await rm(root,{recursive:true,force:true});}
 });
+
+test('the first usage receipt and day counter roll back together',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'usage-first-write-'));
+  const repo=await createRepository({root,databaseUrl:''});
+  t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});
+  const original=repo.changeMany.bind(repo);
+  repo.changeMany=(ids,mutate,options)=>original(ids,rows=>{
+    const result=mutate(rows);
+    if(options?.insert?.kind==='model-usage')throw new Error('interrupted first write');
+    return result;
+  },options);
+  await assert.rejects(withModelUsage({repo,owner:'one'},()=>meterModelCall({}, {}, async hooks=>{await hooks.onRequest();})),/interrupted first write/);
+  assert.equal((await repo.list('model-usage')).length,0);
+  assert.equal((await repo.list('model-usage-day'))[0].requests,0);
+});

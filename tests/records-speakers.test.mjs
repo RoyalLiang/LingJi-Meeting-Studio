@@ -53,6 +53,23 @@ test('lost connection is fenced, replay swaps IDs safely and stale worker cannot
   await repo.change(r.id,r=>{r.deleted=true;r.generation++;});await processSpeakerSources(repo,await repo.get(r.id),{},factory);assert.equal(clients[1].closed,true);
  }finally{closeSpeakerStreams(repo);await repo.close();await rm(root,{recursive:true,force:true});}
 });
+test('an idle live stream only renews its lease near expiry', async () => {
+  const root=await mkdtemp(join(tmpdir(),'speaker-renewal-')), repo=await createRepository({root});
+  try {
+    const {r,s}=fixture();delete s.asr;
+    for(const chunk of r.chunks) Object.assign(chunk,await repo.putAudio(r.id,Buffer.alloc(6400)));
+    await repo.insert(r);
+    const client={state:{},ready:Promise.resolve(),async write(){},close(){}};
+    const tick=async()=>processSpeakerSources(repo,await repo.get(r.id),{},()=>client);
+    let renewals=0;const change=repo.changeSpeech.bind(repo);
+    repo.changeSpeech=(id,patch)=>{if(patch.lease)renewals++;return change(id,patch);};
+    for(let i=0;i<6;i++)await tick();
+    assert.equal(renewals,0);
+    await repo.change(r.id,value=>{value.sources[0].asr.lease=Date.now()+15000;});
+    await tick();await tick();assert.equal(renewals,1);
+  } finally {closeSpeakerStreams(repo);await repo.close();await rm(root,{recursive:true,force:true});}
+});
+
 test('audio gap does not create a vendor session, and another worker respects the source lease',async()=>{
  const root=await mkdtemp(join(tmpdir(),'meeting-speaker-lease-')),repo=await createRepository({root});let opened=0;
  const client={state:{latest:null,error:null,complete:false},ready:Promise.resolve(),async write(){},end(){},close(){}};

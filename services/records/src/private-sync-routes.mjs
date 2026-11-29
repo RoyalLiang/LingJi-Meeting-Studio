@@ -148,12 +148,15 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       const result = audioStream
         ? await store.pullSubstream(owner, owner + ':' + route, id, Number(after))
         : await store.pull(owner, id, Number(after));
-      send(res, 200, result);
+      send(res, 200, audioStream && route !== 'live-receipts' && url.searchParams.get('sparse') === '1'
+        ? { ...result, sparse: true } : result);
     } else if (audioStream && route !== 'live-receipts' && method === 'DELETE') {
-      const before = url.searchParams.get('before') ?? '';
+      const ops = url.searchParams.get('ops')?.split(',') ?? [];
+      const before = url.searchParams.get('before') ?? (ops.length ? '0' : '');
+      requireThat(ops.length <= 64 && ops.every(validId), 'sync_invalid_cursor', 400);
       const id = url.searchParams.get('vault');
-      requireThat(validId(id) && /^\d{1,15}$/.test(before) && Number(before) > 0, 'sync_invalid_cursor', 400);
-      send(res, 200, await store.acknowledgeAudio(owner + ':' + route, id, Number(before), owner));
+      requireThat(validId(id) && /^\d{1,15}$/.test(before) && (Number(before) > 0 || ops.length > 0), 'sync_invalid_cursor', 400);
+      send(res, 200, await store.acknowledgeAudio(owner + ':' + route, id, Number(before), owner, ops));
     } else if ((route === 'delta' || audioStream) && method === 'POST') {
       const { vault, operations } = await readBody(req, SYNC_PAGE_BYTES);
       requireThat(validId(vault) && Array.isArray(operations) && operations.length >= 1 && operations.length <= 64, 'sync_invalid_operations', 400);
@@ -177,6 +180,11 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       requireThat(validId(id) && base64url(proof, 43) && typeof direct === 'boolean', 'sync_invalid_pair', 400);
       await store.startPair(owner, id, proofDigest(proof), time(), direct);
       send(res, 201, { ok: true });
+    } else if (route === 'pair/close' && method === 'POST') {
+      const { id, proof } = await readBody(req, 1024);
+      requireThat(validId(id) && base64url(proof, 43), 'sync_invalid_pair', 400);
+      await store.closeDirectRoom(owner, id, proofDigest(proof));
+      send(res, 200, { ok: true });
     } else if (route === 'direct/ice' && method === 'POST') {
       limit('private-sync-ice:' + user.id, 24);
       const { id, proof } = await readBody(req, 1024);
