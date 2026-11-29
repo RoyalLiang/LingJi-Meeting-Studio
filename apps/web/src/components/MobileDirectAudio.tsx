@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { createDirectRoom, DirectUnavailableError, receiveDirectAudio, sendDirectAudio } from '../sync/mobile-direct';
+import { createDirectRoom, isDirectUnavailable, receiveDirectAudio, sendDirectAudio } from '../sync/mobile-direct';
 import { heldAudio, releaseHeldAudio } from '../sync/mobile';
 import type { Vault } from '../sync/vault';
 import type { MobileRecording } from '../sync/mobile-library';
-import { ApiError, messageOf } from '../api';
+import { messageOf } from '../api';
 import { MobileSheet } from './MobileSheet';
 import { Button } from './ui';
 
@@ -38,16 +38,15 @@ export function MobileDirectSend({ vault, secret, entry, online }: Account & { e
           return;
         } catch (failure) {
           signal.throwIfAborted();
-          const unavailable = failure instanceof ApiError && failure.code === 'sync_pair_unavailable';
-          const timedOut = failure instanceof DOMException && failure.name === 'TimeoutError';
-          if (!unavailable && !timedOut && !(failure instanceof DirectUnavailableError)) throw failure;
+          if (!isDirectUnavailable(failure)) throw failure;
         }
       }
+      signal.throwIfAborted();
       await releaseHeldAudio(vault, entry.id, true);
       dispatchEvent(new Event('lingji:live-audio-ready'));
       if (!signal.aborted) {
         setAvailable(false);
-        setNotice(direct ? '直传未连通，已排入加密同步队列' : '已排入加密同步队列');
+        setNotice(direct ? '直传未完成，已排入加密同步队列' : '已排入加密同步队列');
       }
     } catch (failure) {
       if (!signal.aborted) setNotice(messageOf(failure));

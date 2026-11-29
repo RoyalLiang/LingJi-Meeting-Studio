@@ -40,6 +40,12 @@ const timeout = (signal: AbortSignal, ms: number) => linkedSignal([signal], ms);
 
 export class DirectUnavailableError extends Error {}
 
+export function isDirectUnavailable(failure: unknown) {
+  return failure instanceof DirectUnavailableError
+    || failure instanceof DOMException && failure.name === 'TimeoutError'
+    || failure instanceof ApiError && (failure.status === 0 || failure.code === 'sync_pair_unavailable');
+}
+
 function pending<T>(source: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -162,23 +168,24 @@ function pipe(channel: RTCDataChannel, signal: AbortSignal) {
       channel.onmessage = ({data}) => {
         if (typeof data !== 'string' || data.length > 12_001 || !/^[01]/.test(data)
           || partial.length + data.length - 1 > messageLimit || controller.desiredSize! <= 0) {
+          controller.error(new Error('直传数据无效'));
           channel.close();
           return;
         }
         partial += data.slice(1);
         if (data[0] === '1') { controller.enqueue(partial); partial = ''; }
       };
-      channel.onclose = () => controller.error(new Error('直传通道已断开'));
+      channel.onclose = () => controller.error(new DirectUnavailableError('直传通道已断开'));
       channel.onerror = () => channel.close();
     },
   }, { highWaterMark: transferWindow }).getReader();
   return {
     async ready() {
       if (channel.readyState === 'open') return;
-      if (channel.readyState !== 'connecting') throw new Error('直传通道已断开');
+      if (channel.readyState !== 'connecting') throw new DirectUnavailableError('直传通道已断开');
       const opened = new Promise<void>((resolve, reject) => {
         channel.addEventListener('open', () => resolve(), { once: true });
-        channel.addEventListener('close', () => reject(new Error('直传通道已断开')), { once: true });
+        channel.addEventListener('close', () => reject(new DirectUnavailableError('直传通道已断开')), { once: true });
       });
       await pending(opened, timeout(signal, 10_000));
     },
@@ -186,14 +193,21 @@ function pipe(channel: RTCDataChannel, signal: AbortSignal) {
       signal.throwIfAborted();
       const data = JSON.stringify(value);
       if (data.length > messageLimit) throw new Error('直传片段超过容量');
-      // At most one audio packet can be outstanding. Each SCTP message stays under 16 KiB.
-      for (let start = 0; start < data.length; start += 12_000) {
-        channel.send((start + 12_000 >= data.length ? '1' : '0') + data.slice(start, start + 12_000));
+      // Each SCTP message stays under 16 KiB.
+      try {
+        for (let start = 0; start < data.length; start += 12_000) {
+          channel.send((start + 12_000 >= data.length ? '1' : '0') + data.slice(start, start + 12_000));
+        }
+      } catch (failure) {
+        if (channel.readyState !== 'open' || failure instanceof DOMException && ['InvalidStateError', 'OperationError'].includes(failure.name)) {
+          throw new DirectUnavailableError('直传通道已断开', { cause: failure });
+        }
+        throw failure;
       }
     },
     async read<T>(ms = 15_000) {
       const { value, done } = await pending(input.read(), timeout(signal, ms));
-      if (done || value === undefined) throw new Error('直传通道已断开');
+      if (done || value === undefined) throw new DirectUnavailableError('直传通道已断开');
       return JSON.parse(value) as T;
     },
   };
@@ -209,15 +223,21 @@ async function connect(room: Room, signal: AbortSignal) {
   signal.throwIfAborted();
   const peer = new RTCPeerConnection({ iceServers });
   const stopped = new AbortController();
-  const networkChanged = () => stopped.abort(new Error('网络已切换'));
+  let disconnected: ReturnType<typeof setTimeout> | undefined;
+  const networkChanged = () => stopped.abort(new DirectUnavailableError('网络已切换'));
   peer.onconnectionstatechange = () => {
+    clearTimeout(disconnected);
+    if (peer.connectionState === 'disconnected') {
+      disconnected = setTimeout(() => stopped.abort(new DirectUnavailableError('直传通道已断开')), 1800);
+    }
     if (peer.connectionState === 'failed') stopped.abort(new DirectUnavailableError('无法建立直传连接'));
-    if (peer.connectionState === 'closed') stopped.abort(new Error('直传通道已断开'));
+    if (peer.connectionState === 'closed') stopped.abort(new DirectUnavailableError('直传通道已断开'));
   };
   return {
     peer, signal: linkedSignal([signal, stopped.signal]),
     watchNetwork() { addEventListener('lingji:network-changed', networkChanged); },
     close() {
+      clearTimeout(disconnected);
       removeEventListener('lingji:network-changed', networkChanged);
       stopped.abort();
       peer.close();
@@ -287,7 +307,7 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
           id = frame.id;
           const receipt = await receive(frame);
           if (receipt === 'deleted') throw new Error('桌面已删除该录音');
-        if (!receipt) throw new Error('桌面缺少录音开头，等待加密同步补齐');
+          if (!receipt) throw new Error('桌面缺少录音开头，等待加密同步补齐');
           wire.send({ ...receipt, window: transferWindow });
           if (receipt.done) {
             progress('传输完成，录音已保存' + route);
@@ -301,7 +321,7 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
       }
     } catch (failure) {
       signal.throwIfAborted();
-      if (step === 3) throw failure;
+      if (step === 3 || !isDirectUnavailable(failure)) throw failure;
       progress('连接中断，等待手机续传');
     } finally {
       link.close();
@@ -350,17 +370,17 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
             if (final.kind !== 'finish' || receipt.next !== sequence) throw new Error('桌面结束回执不连续');
             await releaseHeldAudio(vault, id, false);
             try { wire.send('received'); await wire.read<string>(2500); } catch { /* The durable receipt is already validated. */ }
-            progress('传输完成，Mac 已保存录音' + route);
+            progress('传输完成，电脑已保存录音' + route);
             return;
           }
           next = receipt.next;
           if (receipt.window === transferWindow) window = transferWindow;
         }
-        progress(`Mac 已保存 ${next} 个录音片段` + route);
+        progress(`电脑已保存 ${next} 个录音片段` + route);
       }
     } catch (failure) {
       signal.throwIfAborted();
-      if (!answered || step === 3) throw failure;
+      if (!answered || step === 3 || !isDirectUnavailable(failure)) throw failure;
       progress(`正在重新连接，将从第 ${next + 1} 个片段续传`);
     } finally {
       link.close();

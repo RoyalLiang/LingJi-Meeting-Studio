@@ -230,10 +230,14 @@ test('mobile direct transfer preference reports storage failure and clears it af
 test('mobile direct transfer queues encrypted fallback only when the peer cannot be reached', async () => {
   const source = await readFile(new URL('../apps/web/src/components/MobileDirectAudio.tsx', import.meta.url), 'utf8');
   const send = source.slice(source.indexOf('  async function send('), source.indexOf('  function close()'));
-  class ApiError extends Error { constructor(code) { super(code); this.code = code; } }
+  const direct = await readFile(new URL('../apps/web/src/sync/mobile-direct.ts', import.meta.url), 'utf8');
+  const classifier = direct.slice(direct.indexOf('export function isDirectUnavailable'), direct.indexOf('function pending<')).replace('export ', '');
+  class ApiError extends Error { constructor(code, status) { super(code); this.code = code; this.status = status; } }
   class DirectUnavailableError extends Error {}
   for (const [failure, expected] of [
     [new ApiError('sync_pair_unavailable'), true],
+    [new ApiError('network_unavailable', 0), true],
+    [new ApiError('sync_pair_replay', 409), false],
     [new DirectUnavailableError('no ICE candidate'), true],
     [new DOMException('peer unreachable', 'TimeoutError'), true],
     [new Error('invalid receipt'), false],
@@ -252,7 +256,7 @@ test('mobile direct transfer queues encrypted fallback only when the peer cannot
       async releaseHeldAudio(_vault, id, fallback) { released.push([id, fallback]); },
       dispatchEvent: event => events.push(event.type),
     };
-    vm.runInNewContext(transpileTypeScript(send) + '\nexports.send = send;', box);
+    vm.runInNewContext(transpileTypeScript(classifier + send) + '\nexports.send = send;', box);
     await box.exports.send(true);
     assert.deepEqual(released, expected ? [['fixture', true]] : []);
     assert.deepEqual(events, expected ? ['lingji:live-audio-ready'] : []);

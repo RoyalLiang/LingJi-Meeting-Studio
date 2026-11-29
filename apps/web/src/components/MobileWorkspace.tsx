@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowClockwise, CircleNotch, FileText, Headphones, Keyhole, 
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import type { Minutes, MinutesItem } from '../model';
 import type { CopySummary, MeetingAnnotations, MeetingCopy } from '../sync/journal';
+import { copyMeetingTime } from '../sync/meeting-time';
 import { api } from '../api';
 import type { MobileRecording } from '../sync/mobile-library';
 import { MobileAccountDevices, MobileAccountFactor, loadMobileDevices, loadMobileFactor } from './MobileAccountPanels';
@@ -27,7 +28,7 @@ const date = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric'
 const day = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
 const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const clock = (seconds: number) => [Math.floor(seconds / 60), seconds % 60].map(value => String(value).padStart(2, '0')).join(':');
-const recordedAt = (entry: Entry) => entry.saved?.at ?? entry.cloud?.recordedAt ?? entry.at;
+const recordedAt = (entry: Entry) => entry.saved?.at ?? (entry.cloud ? copyMeetingTime(entry.cloud) : entry.at);
 const recordTitle = (entry: Entry) => (entry.saved || entry.cloud?.fromPhone)
   && /^手机录音 · (?:\d{1,2}\/\d{1,2}|\d{1,2}月\d{1,2}日)\s+\d{1,2}:\d{2}$/u.test(entry.title) ? '手机录音' : entry.title;
 

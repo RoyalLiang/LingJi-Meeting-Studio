@@ -2,12 +2,13 @@ import { api } from '../api';
 import { createPublishedContent, normalizePublishedContent, type PublishedContent } from '../../../../packages/records/src/published-content.mjs';
 import type { Minutes, RecordDetail } from '../model';
 import { derivePurposeKey, seal, unsealWithKey, type EncryptedOperation, type Vault } from './vault';
+import { copyMeetingTime } from './meeting-time';
 
 type MeetingMetadata = { workspace?: { id: string; name: string }; durationMs?: number; fromPhone?: boolean; recordedAt?: number };
 export type MeetingAnnotations = { notes: string; completed?: number[] };
 export type MeetingCopy = MeetingMetadata & MeetingAnnotations & { content: PublishedContent };
 type Revision = MeetingCopy & { id: string; parents: string[]; at: number };
-export type CopySummary = MeetingMetadata & { id: string; sourceId: string; title: string; at: number; pending?: boolean; hasMinutes?: boolean };
+export type CopySummary = MeetingMetadata & { id: string; sourceId: string; title: string; at: number; firstSyncedAt?: number; pending?: boolean; hasMinutes?: boolean };
 type Row = { key: string; vault: string; pending: 0 | 1; operation: EncryptedOperation; seq: number };
 type Delta = { cursor: number; more: boolean; operations: (EncryptedOperation & { seq: number })[] };
 type CachedRow = { parents: string[]; summary: CopySummary; searchText: string };
@@ -145,6 +146,7 @@ export async function meetingCopies(vault: Vault, root: Uint8Array<ArrayBuffer>,
   const revisions: CopySummary[] = [];
   const superseded = new Set<string>();
   const recordedTimes = new Map<string, number>();
+  const firstSyncTimes = new Map<string, number>();
   const prefix = vault.id + ':';
   let cryptoKey: CryptoKey | undefined;
   let lower = prefix;
@@ -161,18 +163,17 @@ export async function meetingCopies(vault: Vault, root: Uint8Array<ArrayBuffer>,
         cache.set(row.key, cached);
       }
       for (const parent of cached.parents) superseded.add(parent);
-      const { recordedAt, sourceId } = cached.summary;
+      const { at, recordedAt, sourceId } = cached.summary;
+      firstSyncTimes.set(sourceId, Math.min(firstSyncTimes.get(sourceId) ?? at, at));
       if (recordedAt !== undefined) recordedTimes.set(sourceId, Math.min(recordedTimes.get(sourceId) ?? recordedAt, recordedAt));
       if (!term || cached.searchText.includes(term)) revisions.push(cached.summary);
     }
     if (rows.length < 64) break;
     lower = rows.at(-1)!.key;
   }
-  return revisions.filter(value => !superseded.has(value.id)).map(value => (
-    value.recordedAt === undefined && recordedTimes.has(value.sourceId)
-      ? { ...value, recordedAt: recordedTimes.get(value.sourceId) }
-      : value
-  )).sort((left, right) => right.at - left.at);
+  return revisions.filter(value => !superseded.has(value.id)).map(value => ({
+    ...value, recordedAt: recordedTimes.get(value.sourceId), firstSyncedAt: firstSyncTimes.get(value.sourceId),
+  })).sort((left, right) => copyMeetingTime(right) - copyMeetingTime(left));
 }
 
 export async function loadMeetingCopy(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string) {
