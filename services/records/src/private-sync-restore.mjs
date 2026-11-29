@@ -8,6 +8,16 @@ function localId(...identity) {
   return [hash.slice(0, 8), hash.slice(8, 12), '4' + hash.slice(13, 16), '8' + hash.slice(17, 20), hash.slice(20, 32)].join('-');
 }
 
+function meetingTimestamp(value) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : undefined;
+}
+
+function applyMeetingDate(record, recordedAt, firstSyncedAt) {
+  if (recordedAt !== undefined) record.recordedAt = recordedAt;
+  const time = recordedAt ?? firstSyncedAt;
+  if (time !== undefined) record.createdAt = new Date(time).toISOString();
+}
+
 export async function restorePrivateMeeting(repo, owner, input) {
   requireThat(typeof input?.id === 'string' && /^[a-f0-9-]{36}$/.test(input.id), 'sync_invalid_operation', 400);
   requireThat(typeof input.notes === 'string' && input.notes.length <= 100_000, 'sync_invalid_notes', 400);
@@ -18,18 +28,29 @@ export async function restorePrivateMeeting(repo, owner, input) {
     throw error;
   }
   requireThat(content.scope === 'full' && !content.draft, 'sync_record_not_final', 400);
+  const recordedAt = meetingTimestamp(input.recordedAt);
+  const firstSyncedAt = meetingTimestamp(input.firstSyncedAt);
   const id = localId('private-sync/restore/v1', owner, input.id);
   const existing = async () => {
     const stored = await repo.get(id);
     if (!stored) return null;
     requireThat(stored.owner === owner && stored.syncParent === input.id && !stored.deleted && Date.parse(stored.deleteAt) > Date.now(), 'sync_restore_conflict', 409);
+    // Older clients stored the right recording time but sorted the restored copy by its import time.
+    const localTime = meetingTimestamp(stored.recordedAt);
+    const time = localTime ?? recordedAt ?? firstSyncedAt;
+    if (time !== undefined && (Date.parse(stored.createdAt) !== time || (localTime === undefined && recordedAt !== undefined))) {
+      await repo.change(id, current => {
+        requireThat(current.owner === owner && current.syncParent === input.id && !current.deleted && Date.parse(current.deleteAt) > Date.now(), 'sync_restore_conflict', 409);
+        applyMeetingDate(current, meetingTimestamp(current.recordedAt) ?? recordedAt, firstSyncedAt);
+      }, { returnRecord: false });
+    }
     return { id, duplicate: true };
   };
   const previous = await existing();
   if (previous) return previous;
   const record = createRecord(owner, { title: content.title, retainAudio: false });
   record.id = id;
-  if (Number.isSafeInteger(input.recordedAt) && input.recordedAt >= 0 && input.recordedAt <= 8.64e15) record.recordedAt = input.recordedAt;
+  applyMeetingDate(record, recordedAt, firstSyncedAt);
   record.syncSourceId = content.sourceRecordId;
   record.syncParent = input.id;
   record.capture = 'completed';
@@ -71,7 +92,7 @@ export async function preparePrivateRecording(repo, owner, input) {
   requireThat(!existingOnly, 'sync_recording_prefix_unavailable', 404);
   const record = createRecord(owner, { title, autoMinutes: true });
   record.id = id;
-  if (Number.isSafeInteger(recordedAt) && recordedAt >= 0 && recordedAt <= 8.64e15) record.recordedAt = recordedAt;
+  applyMeetingDate(record, meetingTimestamp(recordedAt));
   record.syncRecording = true;
   record.syncSourceId = recording;
   if (live) addSource(record, { kind: 'import', label: '手机麦克风' });
@@ -100,7 +121,7 @@ export async function privateRecordingResults(repo, owner, input) {
   if (!phones.size && !includeDesktop) return [];
   const records = (await repo.listSummaries(owner, 'all', '')).filter(record => {
     const phone = phones.get(record.id);
-    return phone ? recordingId.test(phone.syncSourceId) && record.id === localId('private-sync/recording/v1', owner, vault, phone.syncSourceId) : includeDesktop;
+    return phone ? recordingId.test(phone.syncSourceId) && record.id === localId('private-sync/recording/v1', owner, vault, phone.syncSourceId) : includeDesktop && !record.syncParent;
   });
   for (const record of records) {
     const phone = phones.get(record.id);

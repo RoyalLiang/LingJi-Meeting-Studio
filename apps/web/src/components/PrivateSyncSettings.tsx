@@ -6,6 +6,7 @@ import { createVault, recoverVault, type Envelope, type Vault } from '../sync/va
 import { authenticateAccount, openAccountVault, wrapAccountVault } from '../sync/account';
 import { readDeviceVault, rememberDeviceVault, type DeviceVault } from '../sync/device';
 import { clearJournalCache, loadMeetingCopy, meetingCopies, queueMeeting, syncMeetings, type CopySummary } from '../sync/journal';
+import { copyMeetingTime } from '../sync/meeting-time';
 import type { WorkspaceDirectory } from '../workspace-model';
 import { LIVE_AUDIO_FLUSH_THRESHOLD, acknowledgeMobileRecording, nextMobileRecording, pushLiveAudio, receiveMobileRecordings } from '../sync/mobile';
 import { receiveLiveAudio } from '../sync/mobile-desktop';
@@ -299,7 +300,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       const revision = await loadMeetingCopy(vault, secret.current!, copy.id);
       signal.throwIfAborted();
       const result = await api<{ id: string }>('/private-sync/restore', 'POST', {
-        id: revision.id, content: revision.content, notes: revision.notes, recordedAt: copy.recordedAt,
+        id: revision.id, content: revision.content, notes: revision.notes, recordedAt: copy.recordedAt, firstSyncedAt: copy.firstSyncedAt ?? copy.at,
       }, signal);
       signal.throwIfAborted();
       setNotice('本机副本已就绪');
@@ -780,7 +781,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
           {copies.slice(0, 3).map(copy => <li key={copy.id}>
             <div className="account-copy">
               <span className="account-row-icon"><FileText size={16}/></span>
-              <div><strong>{copy.title}</strong><time>{new Date(copy.recordedAt ?? copy.at).toLocaleString('zh-CN')}</time></div>
+              <div><strong>{copy.title}</strong><time>{new Date(copyMeetingTime(copy)).toLocaleString('zh-CN')}</time></div>
             </div>
             <span className="account-sync-label">{copy.pending ? '待同步' : copy.hasMinutes ? '纪要已同步' : '已同步'}</span>
           </li>)}
@@ -844,7 +845,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         </div>
         {copies.length ? <ul className="sync-copies">
           {copies.map(copy => <li key={copy.id}>
-        <div className="account-copy"><span className="account-row-icon"><FileText size={16}/></span><div><strong>{copy.title}</strong><time dateTime={new Date(copy.recordedAt ?? copy.at).toISOString()}>{new Date(copy.recordedAt ?? copy.at).toLocaleString()}</time></div></div>
+        <div className="account-copy"><span className="account-row-icon"><FileText size={16}/></span><div><strong>{copy.title}</strong><time dateTime={new Date(copyMeetingTime(copy)).toISOString()}>{new Date(copyMeetingTime(copy)).toLocaleString()}</time></div></div>
             {desktop && <Button disabled={busy} onClick={() => restoreCopy(copy)}>恢复到本机</Button>}
           </li>)}
         </ul> : <p className="account-muted">暂无已同步会议</p>}

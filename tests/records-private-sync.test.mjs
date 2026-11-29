@@ -371,9 +371,17 @@ test('restoring a revision keeps its source citations and never overwrites local
       actions: [], evidenceSnapshot: [segment] },
     segments: [segment],
   };
-  const input = { id: randomUUID(), content, notes: '原始手记' };
+  const recordedAt = Date.parse('2026-09-03T08:15:00+08:00');
+  const input = { id: randomUUID(), content, notes: '原始手记', recordedAt };
+  const { createRecord } = await import('../packages/records/src/record.mjs');
+  const newer = await repo.insert(createRecord('local', { title: '较新的会议' }));
   const first = await restorePrivateMeeting(repo, 'local', input);
   const record = await repo.get(first.id);
+  assert.equal(Date.parse(record.createdAt), recordedAt);
+  assert.deepEqual((await repo.listSummaries('local')).map(item => item.id), [newer.id, first.id]);
+  const { privateRecordingResults } = await import('../services/records/src/private-sync-restore.mjs');
+  const eligible = await privateRecordingResults(repo, 'local', { vault: randomUUID(), includeDesktop: true });
+  assert.equal(eligible.some(item => item.id === first.id), false);
   assert.equal(record.retainAudio, false);
   assert.equal(record.syncSourceId, content.sourceRecordId);
   assert.equal(record.syncParent, input.id);
@@ -381,11 +389,22 @@ test('restoring a revision keeps its source citations and never overwrites local
   assert.deepEqual(record.minutes.sections[0].items[0].evidence, [citation]);
   assert.equal(record.minutes.evidenceSnapshot[0].text, stamp);
   assert.equal(record.segments[0].revision, 2);
-  await repo.change(first.id, value => { value.notes = '本机已校订'; });
+  await repo.change(first.id, value => {
+    value.notes = '本机已校订';
+    value.createdAt = new Date().toISOString();
+  });
   const second = await restorePrivateMeeting(repo, 'local', input);
   assert.equal(second.duplicate, true);
   assert.equal(second.id, first.id);
   assert.equal((await repo.get(second.id)).notes, '本机已校订');
+  assert.deepEqual((await repo.listSummaries('local')).map(item => item.id), [newer.id, first.id]);
+  const legacy = { ...input, id: randomUUID(), recordedAt: undefined, firstSyncedAt: recordedAt + 1000 };
+  const imported = await restorePrivateMeeting(repo, 'local', legacy);
+  assert.equal(Date.parse((await repo.get(imported.id)).createdAt), legacy.firstSyncedAt);
+  assert.equal((await repo.get(imported.id)).recordedAt, undefined);
+  await restorePrivateMeeting(repo, 'local', { ...legacy, recordedAt });
+  assert.equal(Date.parse((await repo.get(imported.id)).createdAt), recordedAt);
+  assert.equal((await repo.get(imported.id)).recordedAt, recordedAt);
 });
 
 test('encrypted mobile audio has its own idempotent cursor and imports only once per vault', async t => {
@@ -1212,6 +1231,8 @@ test('phone audio becomes a source-linked transcript and final minutes in its or
   const oldCopy = (await phoneJournal.meetingCopies(vault, root)).find(item => item.sourceId === oldDesktop.id);
   assert.equal(oldCopy.recordedAt, undefined);
   await phoneJournal.annotateMeeting(vault, root, oldCopy.id, { notes: '手机手记' });
+  const annotated = (await phoneJournal.meetingCopies(vault, root)).find(item => item.sourceId === oldDesktop.id);
+  assert.equal(annotated.firstSyncedAt, oldCopy.firstSyncedAt);
   await phoneJournal.syncMeetings(vault, root, signal);
 
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: desktopDb });
