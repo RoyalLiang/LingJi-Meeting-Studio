@@ -123,24 +123,18 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
   async function authorized(input) {
   if(input.knowledge)await repo.validateKnowledge(input.ownerId,input.knowledge);
     await extensions?.validate(input.ownerId,input.extensions);
-    const current = [];
-    for (const id of input.sourceIds) {
-      const record = await repo.get(id);
-      requireThat(record && record.kind === 'record' && !record.deleted && Date.parse(record.deleteAt) > Date.now(), 'agent_source_unavailable', 410);
-      requireThat(record.owner === input.ownerId, 'agent_scope_denied', 403); current.push(record);
-    }
-    return current;
+    return authorizedAccess(input, await accessMap(input.sourceIds));
+  }
+  function requireSource(record, ownerId) {
+    requireThat(record && record.kind === 'record' && !record.deleted && Date.parse(record.deleteAt) > Date.now(), 'agent_source_unavailable', 410);
+    requireThat(record.owner === ownerId, 'agent_scope_denied', 403);
+    return record;
   }
   async function accessMap(ids) {
     return new Map((await repo.getRecordAccess([...new Set(ids)])).map(record => [record.id, record]));
   }
   function authorizedAccess(input, access) {
-    return input.sourceIds.map(id => {
-      const record = access.get(id);
-      requireThat(record && record.kind === 'record' && !record.deleted && Date.parse(record.deleteAt) > Date.now(), 'agent_source_unavailable', 410);
-      requireThat(record.owner === input.ownerId, 'agent_scope_denied', 403);
-      return record;
-    });
+    return input.sourceIds.map(id => requireSource(access.get(id), input.ownerId));
   }
   async function currentSourceHashes(input, access) {
   if(input.knowledge)await repo.validateKnowledge(input.ownerId,input.knowledge);
@@ -148,7 +142,7 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
     return Promise.all(records.map(async record=>{
       const key=`${input.ownerId}:${record.id}:${!!input.includeNotes}:${!!input.minutesOnly}:${input.knowledge?hash(input.knowledge):''}`,cached=sourceHashes.get(key);
       if(cached?.version===record.version)return cached.hash;
-      const entry={owner:input.ownerId,recordId:record.id,version:record.version,hash:(async()=>{const current=(await authorized({ownerId:input.ownerId,sourceIds:[record.id]}))[0];return hash(input.knowledge?knowledgeSnapshot(current,input.knowledge):snapshot(current,input.includeNotes===true,input.minutesOnly===true));})()};
+      const entry={owner:input.ownerId,recordId:record.id,version:record.version,hash:(async()=>{const current=requireSource(await repo.get(record.id),input.ownerId);return hash(input.knowledge?knowledgeSnapshot(current,input.knowledge):snapshot(current,input.includeNotes===true,input.minutesOnly===true));})()};
       sourceHashes.set(key,entry);if(sourceHashes.size>256)sourceHashes.delete(sourceHashes.keys().next().value);
       try{return await entry.hash;}catch(error){if(sourceHashes.get(key)===entry)sourceHashes.delete(key);throw error;}
     }));

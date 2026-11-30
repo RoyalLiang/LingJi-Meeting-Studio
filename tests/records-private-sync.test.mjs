@@ -1299,6 +1299,7 @@ test('phone audio becomes a source-linked transcript and final minutes in its or
   await phoneJournal.annotateMeeting(vault, root, oldCopy.id, { notes: '手机手记' });
   const annotated = (await phoneJournal.meetingCopies(vault, root)).find(item => item.sourceId === oldDesktop.id);
   assert.equal(annotated.firstSyncedAt, oldCopy.firstSyncedAt);
+  assert.equal(await phoneJournal.annotateMeeting(vault, root, annotated.id, {notes: '手机手记'}), annotated.id);
   await phoneJournal.syncMeetings(vault, root, signal);
 
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: desktopDb });

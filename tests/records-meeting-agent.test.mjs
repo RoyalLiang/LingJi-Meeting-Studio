@@ -219,7 +219,14 @@ for (const compressAggregates of [false, true]) {
 test('terminal Pi retention and task lists use metadata without rereading bodies, while ownership loss still purges automatically', async t => {
   const f = await fixture(t), p = provider([reads(f.records), message(JSON.stringify(result(f.records)))]);
   const runtime = await f.open({ ...p, retentionPollMs: 20 });
+  const sources = new Set(f.records.map(record => record.id));
+  const readRecord = f.repo.get.bind(f.repo);
+  let hydrated = 0;
+  const watch = t.mock.method(f.repo, 'get', id => { if (sources.has(id)) hydrated++; return readRecord(id); });
   const task = await runtime.request('owner', request(f.records)); assert.equal((await settled(runtime, task.id)).status, 'completed');
+  watch.mock.restore();
+  t.diagnostic(JSON.stringify({selectedMeetings:sources.size, fullSourceReads:hydrated}));
+  assert.ok(hydrated <= sources.size * 3, `tool execution hydrated ${hydrated} selected meetings`);
   p.fake.setResponses([reads(f.records), message(JSON.stringify(result(f.records)))]);
   const second = await runtime.request('owner', request(f.records, 'shared-sources')); assert.equal((await settled(runtime, second.id)).status, 'completed');
   let bodies = 0, metadata = 0;

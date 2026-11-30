@@ -228,7 +228,9 @@ export async function queueMeeting(vault: Vault, root: Uint8Array<ArrayBuffer>, 
 export async function annotateMeeting(vault: Vault, root: Uint8Array<ArrayBuffer>, parent: string, annotations: MeetingAnnotations) {
   const copy = await loadMeetingCopy(vault, root, parent);
   if (!copy) throw new Error('无法读取此会议');
-  return appendRevision(vault, root, { ...copy, ...annotations }, parent);
+  const completed = annotations.completed ?? copy.completed;
+  if (copy.notes === annotations.notes && JSON.stringify(completed ?? []) === JSON.stringify(copy.completed ?? [])) return parent;
+  return appendRevision(vault, root, { ...copy, ...annotations, completed }, parent);
 }
 
 async function appendRevision(vault: Vault, root: Uint8Array<ArrayBuffer>, copy: MeetingCopy, parent?: string, headKey?: string) {
