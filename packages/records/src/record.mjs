@@ -299,12 +299,23 @@ export function requestMinutes(record, input = {}) {
   if (existing) return existing;
   for(const job of record.jobs)if(['queued','running'].includes(job.status) && job.scope==='live' && scope==='live' && job.status==='queued'){job.status='cancelled';job.fence=null;job.snapshot=[];delete job.preview; delete job.partialMinutes;}
   requireThat(record.jobs.filter(j => ['queued', 'running'].includes(j.status)).length < 3, 'job_limit', 429);
-  // Keep unfinished checkpoints available for retry; completed map results are reusable cache.
-  let cacheBytes = 0;
-  const cachedKeys = new Set();
-  for (let index = record.jobs.length - 1; index >= 0; index--) {
-    const previous = record.jobs[index];
-    if (previous.status !== 'completed' || !previous.windowCache?.length) continue;
+  const receiptJobs = new Set(record.events.filter(event => event.type === 'minutes.usage').map(event => event.payload?.jobId));
+  const lateReceiptCutoff = Date.now() - 24 * 60 * 60 * 1000;
+  let terminalCount = 0, cacheBytes = 0;
+  const retained = [], cachedKeys = new Set();
+  for (const previous of [...record.jobs].reverse()) {
+    if (!['completed','failed','stale','cancelled'].includes(previous.status)) {
+      retained.push(previous);
+      continue;
+    }
+    // Preserve dated billing evidence and allow late provider usage on interrupted calls.
+    const keepReceipts = previous.usageCalls && (receiptJobs.has(previous.id) ||
+      Math.max(Date.parse(previous.createdAt) || 0, previous.lease || 0) >= lateReceiptCutoff);
+    if (++terminalCount > 64 && !keepReceipts) continue;
+    retained.push(previous);
+    previous.snapshot = [];
+    for (const field of ['manifest','preview','partialMinutes','liveContext','notes']) delete previous[field];
+    if (!previous.windowCache?.length) continue;
     previous.windowCache = previous.windowCache.filter(entry => {
       const cacheKey = entry.policy + ':' + entry.key;
       if (cachedKeys.has(cacheKey) || cacheBytes >= 4 * 1024 * 1024) return false;
@@ -316,6 +327,7 @@ export function requestMinutes(record, input = {}) {
     });
     if (!previous.windowCache.length) delete previous.windowCache;
   }
+  record.jobs = retained.reverse();
   const job = { id: randomUUID(), key, status: 'queued', transcriptRevision: record.transcriptRevision, notesRevision: record.notesRevision,
     baseMinutesRevision: record.minutesRevision, generation: record.generation, template, scope, automatic: input.automatic === true, ...(visualRevision ? {visualRevision} : {}), mode: input.mode || 'model', modelVersion: input.modelVersion || 'default', modelRouting: input.modelRouting ?? '', snapshot, snapshotOffset, liveBaseHash, liveContext, liveIncremental, notes: record.notes, manifestHash,
     createdAt: new Date().toISOString(), attempts: 0 };
