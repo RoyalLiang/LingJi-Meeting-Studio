@@ -80,6 +80,31 @@ test('secret store binds ciphertext to owner and keeps key private',async()=>{
   const root=await mkdtemp(join(tmpdir(),'lingji-vault-'));
   try{const store=await createSecretStore(root),sealed=store.seal('owner-a',{token:accessToken});assert.equal(store.open('owner-a',sealed).token,accessToken);assert.throws(()=>store.open('owner-b',sealed));assert.ok(!(await readFile(join(root,'integrations.key'))).includes(Buffer.from(accessToken)));if(process.platform!=='win32')assert.equal((await stat(join(root,'integrations.key'))).mode&0o777,0o600);}finally{await rm(root,{recursive:true,force:true});}
 });
+test('mounted integration keys never create a local copy or silently replace a legacy key',async t=>{
+  const {writeFile}=await import('node:fs/promises');
+  const root=await mkdtemp(join(tmpdir(),'lingji-managed-key-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const keyFile=join(root,'mounted-key'),local=join(root,'integrations.key');
+  const managedKey=Buffer.alloc(32,17);
+  await writeFile(keyFile,managedKey);
+  const managed=await createSecretStore(root,{keyFile});
+  const sealed=managed.seal('scope',{token:'fixture'});
+  assert.deepEqual((await createSecretStore(root,{keyFile,create:false})).open('scope',sealed),{token:'fixture'});
+  await assert.rejects(readFile(local),{code:'ENOENT'});
+  await assert.rejects(createSecretStore(root,{keyFile:''}),{code:'ENOENT'});
+  await writeFile(keyFile,Buffer.alloc(32,18));
+  await assert.rejects(createSecretStore(root,{keyFile}),/integrations_key_mismatch/);
+  await writeFile(keyFile,managedKey);
+  await writeFile(local,managedKey);
+  assert.deepEqual((await createSecretStore(root,{keyFile})).open('scope',sealed),{token:'fixture'});
+  await writeFile(keyFile,Buffer.alloc(32,18));
+  await assert.rejects(createSecretStore(root,{keyFile}),/integrations_key_mismatch/);
+  await writeFile(keyFile,Buffer.alloc(0));
+  await assert.rejects(createSecretStore(root,{keyFile}),/integrations_key_invalid/);
+  await assert.rejects(createSecretStore(root,{keyFile:keyFile+'.missing'}),{code:'ENOENT'});
+  assert.deepEqual(await readFile(local),managedKey);
+});
+
 test('Feishu content scopes and converted block trees reject missing, duplicate or unsafe content',()=>{
   assert.equal(feishuFolder('https://team.feishu.cn/drive/folder/folderFixture123?from=copy'),'folderFixture123');
   for(const value of ['https://feishu.cn.evil.test/drive/folder/folderFixture123','http://localhost/drive/folder/folderFixture123','https://a.feishu.cn/wiki/wikiFixture123'])assert.throws(()=>feishuFolder(value));

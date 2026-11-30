@@ -1,24 +1,50 @@
-import { randomBytes, randomUUID, createCipheriv, createDecipheriv } from 'node:crypto';
-import { link, readFile, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { randomBytes, randomUUID, createHash, createCipheriv, createDecipheriv, timingSafeEqual } from 'node:crypto';
+import { link, open, readFile, unlink, writeFile } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 
-// Credentials stay encrypted in aggregates; the local key never enters exports or the client bundle.
-export async function createSecretStore(root, { create = true } = {}) {
-  const file = join(root, 'integrations.key');
-  let key;
-  try { key = await readFile(file); }
-  catch (error) {
+async function installOnce(file, contents) {
+  const candidate = file + '.' + randomUUID();
+  try {
+    await writeFile(candidate, contents, { flag: 'wx', mode: 0o600, flush: true });
+    try { await link(candidate, file); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+  } finally { await unlink(candidate).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
+}
+
+async function readLocalKey(file, create) {
+  try { return await readFile(file); } catch (error) {
     if (error.code !== 'ENOENT' || !create) throw error;
-    const candidate = file + '.' + randomUUID();
-    try {
-      await writeFile(candidate, randomBytes(32), { flag: 'wx', mode: 0o600, flush: true });
-      try { await link(candidate, file); } catch (failure) { if (failure.code !== 'EEXIST') throw failure; }
-    } finally {
-      await unlink(candidate).catch(failure => { if (failure.code !== 'ENOENT') throw failure; });
-    }
-    key = await readFile(file);
+    await installOnce(file, randomBytes(32));
+    return readFile(file);
   }
+}
+
+async function readManagedKey(file, previous) {
+  if (!isAbsolute(file)) throw new Error('integrations_key_path_invalid');
+  const handle = await open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== 32) throw new Error('integrations_key_invalid');
+    const key = await handle.readFile();
+    const old = await readFile(previous).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (old && (key.length !== old.length || !timingSafeEqual(key, old))) throw new Error('integrations_key_mismatch');
+    return key;
+  } finally { await handle.close(); }
+}
+
+// Managed keys are supplied by the host and never copied into the data directory.
+export async function createSecretStore(root, { create = true, keyFile = process.env.RECORD_INTEGRATIONS_KEY_FILE } = {}) {
+  const file = join(root, 'integrations.key');
+  const marker = join(root, 'integrations.key-id');
+  const previous = await readFile(marker, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  const key = keyFile ? await readManagedKey(keyFile, file) : await readLocalKey(file, create && previous === undefined);
   if (key.length !== 32) throw new Error('integrations_key_invalid');
+  const fingerprint = createHash('sha256').update(key).digest('hex');
+  if (previous === undefined) await installOnce(marker, fingerprint);
+  if ((previous ?? await readFile(marker, 'utf8')) !== fingerprint) throw new Error('integrations_key_mismatch');
   return {
     seal(scope, value) {
       const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv);
