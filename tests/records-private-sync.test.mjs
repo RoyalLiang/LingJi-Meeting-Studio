@@ -14,7 +14,7 @@ import { createRecordServer } from '../services/records/src/server.mjs';
 import { createPrivateSyncStore } from '../services/records/src/private-sync-store.mjs';
 import { createDesktopPrivateSync } from '../services/records/src/private-sync-desktop.mjs';
 import { createVault, newPairSecret, recoverVault, seal, unseal, decodeBytes } from '../apps/web/src/sync/vault.ts';
-import { readDeviceVault, rememberDeviceVault } from '../apps/web/src/sync/device.ts';
+import { readDeviceVault, rememberDeviceVault, setDeviceVaultLocked } from '../apps/web/src/sync/device.ts';
 
 const stamp = '合成会议正文，仅在端上解密';
 const encoder = new TextEncoder();
@@ -311,6 +311,14 @@ test('a trusted device keeps the first key and unlocks only its account and matc
   assert.equal(await readDeviceVault('another@example.test', original.vault), null);
   assert.equal(await readDeviceVault(account, other.vault), null);
   assert.deepEqual(await readDeviceVault(account, original.vault), original);
+  await setDeviceVaultLocked(account,true);
+  const reopened=await import('../apps/web/src/sync/device.ts?after-revocation');
+  assert.equal(await reopened.readDeviceVault(account),null);
+  await assert.rejects(reopened.rememberDeviceVault(account,other));
+  await reopened.setDeviceVaultLocked('another@example.test',false);
+  assert.equal(await reopened.readDeviceVault(account),null);
+  await setDeviceVaultLocked(account,false);
+  assert.deepEqual(await reopened.readDeviceVault(account),original);
 });
 
 test('journal commit serialization and a new reader survive reopen', async t => {

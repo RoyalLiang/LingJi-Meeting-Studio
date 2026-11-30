@@ -3,6 +3,7 @@ import { api, ApiError, messageOf, setCsrf } from './api';
 import { Auth, type AccountLogin, type AuthSession } from './components/AccountLogin';
 import { MobileEntryBoundary } from './components/MobileEntry';
 import { FeedbackNotice } from './components/FeedbackNotice';
+import { setDeviceVaultLocked } from './sync/device';
 import { MobileSyncWorkspace } from './components/MobileSyncWorkspace';
 
 const savedEmailKey = 'lingji:mobile-email';
@@ -38,7 +39,10 @@ export function MobileApp() {
   }, []);
 
   const sessionExpired = useCallback(() => {
-    if (!loginExpired.current) authEpoch.current++;
+    if (!loginExpired.current) {
+      authEpoch.current++;
+      if (currentEmail.current) void setDeviceVaultLocked(currentEmail.current, true).catch(()=>{});
+    }
     loginExpired.current = true;
     setCsrf('');
     if (captureActive.current) setLockedSave(current=>current ?? 0);
@@ -48,11 +52,13 @@ export function MobileApp() {
       storeLogin();
     }
   }, [rememberEmail, storeLogin]);
-  const open = useCallback((direct?: AuthSession) => {
+  const open = useCallback(async (direct?: AuthSession, authenticated = false) => {
     if (signingOut.current) return Promise.resolve(false);
     // Skip redundant /mobile-session round-trip when login already returned email + csrf.
     if (direct?.email && direct.csrf) {
-      authEpoch.current++;
+      const epoch = ++authEpoch.current;
+      await setDeviceVaultLocked(direct.email, false).catch(()=>{});
+      if (epoch !== authEpoch.current) return false;
       loginExpired.current = false;
       setLockedSave(undefined);
       setCsrf(direct.csrf);
@@ -72,6 +78,10 @@ export function MobileApp() {
           throw failure;
         });
         if (epoch !== authEpoch.current) return false;
+        if (authenticated) {
+          await setDeviceVaultLocked(session.email, false).catch(()=>{});
+          if (epoch !== authEpoch.current) return false;
+        }
         setCsrf(session.csrf);
         rememberEmail(session.email);
         loginExpired.current = false;
@@ -147,6 +157,7 @@ export function MobileApp() {
       await boot.current;
       try { await api('/auth/logout', 'POST'); }
       catch (failure) { if (!(failure instanceof ApiError && failure.status === 401)) throw failure; }
+      if (currentEmail.current) await setDeviceVaultLocked(currentEmail.current, true).catch(()=>{});
       loginExpired.current = false;
       rememberEmail(null);
       storeLogin();
@@ -155,7 +166,7 @@ export function MobileApp() {
 
   if (!email) return <Auth mobile ready={session => {
     loginExpired.current = false;
-    return open(session);
+    return open(session, true);
   }} accountLogin={storeLogin}/>;
   return <main className="sync-companion quick-mobile-app">
     {error && <FeedbackNotice message={error} error/>}

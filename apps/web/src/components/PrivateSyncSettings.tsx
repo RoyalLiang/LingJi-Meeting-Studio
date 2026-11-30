@@ -4,7 +4,7 @@ import { api, ApiError, messageOf } from '../api';
 import type { RecordDetail, RecordListItem } from '../model';
 import { createVault, recoverVault, type Envelope, type Vault } from '../sync/vault';
 import { authenticateAccount, openAccountVault, wrapAccountVault } from '../sync/account';
-import { readDeviceVault, rememberDeviceVault, type DeviceVault } from '../sync/device';
+import { readDeviceVault, rememberDeviceVault, setDeviceVaultLocked, type DeviceVault } from '../sync/device';
 import { clearJournalCache, loadMeetingCopy, meetingCopies, queueMeeting, syncMeetings, type CopySummary } from '../sync/journal';
 import { copyMeetingTime } from '../sync/meeting-time';
 import type { WorkspaceDirectory } from '../workspace-model';
@@ -382,6 +382,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         if (signal.aborted) return;
         if (failure instanceof ApiError && failure.status === 401) {
           lock();
+          void setDeviceVaultLocked(owner, true).catch(()=>{});
           setSession(current => current?.email === owner ? { ...current, email: null } : current);
           accountChanged?.(null);
         } else {
@@ -535,6 +536,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         signal.throwIfAborted();
         setRegister(false); setLegacyPrompt(false);
         form.reset();
+        if (user.email) await setDeviceVaultLocked(user.email, false);
+        signal.throwIfAborted();
         setSession({ email: user.email, companion: user.companion || '' });
         accountChanged?.(user.email);
         setVault(undefined);
@@ -742,7 +745,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   const signOut = () => run(async signal => {
     if (!session) return;
     await api('/private-sync/session', 'DELETE', undefined, signal);
-    lock(); setNotice(''); setSession({ ...session, email: null }); accountChanged?.(null);
+    lock();
+    if (session.email) await setDeviceVaultLocked(session.email, true).catch(()=>{}); setNotice(''); setSession({ ...session, email: null }); accountChanged?.(null);
     setVault(undefined); setLegacyAccount(false); setNewLoginNeeded(false); setProfile(''); setName(''); setShowLogin(false); setTab('overview');
   });
   async function reclaimAudio() {
