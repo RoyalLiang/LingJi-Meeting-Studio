@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
@@ -48,6 +48,26 @@ test('new model base addresses default to Responses and explicit Chat endpoints 
   assert.equal(legacy.LLM_PROTOCOL,'chat-completions');
   assert.equal(normalizeConfig({LLM_API_URL:'https://models.example/v1',LLM_PROTOCOL:'chat-completions'}).LLM_PROTOCOL,'chat-completions');
 });
+test('saving legacy provider settings seals each credential and preserves recoverability', async () => temporary(async root => {
+  const file = join(root, 'providers.json'), key = join(root, 'integrations.key');
+  await writeFile(file, JSON.stringify({ LLM_API_KEY: 'legacy-fixture-secret', ASR_API_KEY: 'second-fixture-secret' }));
+  assert.equal((await readConfig(root, {})).LLM_API_KEY, 'legacy-fixture-secret');
+  await saveConfig(root, {}, {});
+  const raw = await readFile(file, 'utf8'), fields = JSON.parse(raw);
+  assert.ok(!raw.includes('fixture-secret'));
+  assert.equal((await readConfig(root, {})).ASR_API_KEY, 'second-fixture-secret');
+  await rename(key, key + '.backup');
+  await assert.rejects(readConfig(root, {}), { code: 'ENOENT' });
+  await assert.rejects(stat(key), { code: 'ENOENT' });
+  await rename(key + '.backup', key);
+  await writeFile(file, JSON.stringify({ ...fields, ASR_API_KEY: fields.LLM_API_KEY }));
+  await assert.rejects(readConfig(root, {}));
+  await writeFile(file, raw);
+  await saveConfig(root, { clearSecrets: ['LLM_API_KEY'] }, {});
+  assert.equal((await readConfig(root, {})).LLM_API_KEY, '');
+  assert.equal((await readConfig(root, {})).ASR_API_KEY, 'second-fixture-secret');
+}));
+
 test('removed AST credentials cannot enable recognition; persisted settings never return keys', async () => temporary(async root => {
   const legacy = {DOUBAO_AST_SECRET:'valid-app',DOUBAO_AST_ACCESS_TOKEN:'valid-token'};
   assert.equal(providerStatus(legacy).asr,false);

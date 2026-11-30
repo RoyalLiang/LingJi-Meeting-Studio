@@ -2,8 +2,12 @@ import {isCjkPair,searchGrams} from './record-search.mjs';
 import { requireThat } from '../../../packages/records/src/record.mjs';
 const decode=row=>typeof row.data==='string'?JSON.parse(row.data):row.data;
 export const knowledgeFence=entry=>Object.fromEntries(['id','recordId','workspaceId','generation','minutesRevision','transcriptRevision','status','reviewRevision','kind','text','topic','owner','due','evidence'].map(key=>[key,entry[key]??null]));
+const chineseWords=new Intl.Segmenter('zh',{granularity:'word'});
 export function questionKeywords(question) {
- const reduced=question.toLowerCase().replace(/请问|请帮我|请|关于|目前|现在|哪些|什么|如何|怎么|何时|由谁|是谁|多少|是否|有没有|了吗|我们|会议|中的|的|了|吗|呢/gu,' ');
+  const text=question.toLowerCase(),boundaries=new Set([text.length]);
+  for(const part of chineseWords.segment(text))boundaries.add(part.index);
+  const reduced=text.replace(/请问|请帮我|请|关于|目前|现在|哪些|什么|如何|怎么|何时|由谁|是谁|多少|是否|有没有|了吗|我们|会议|中的|的|了|吗|呢/gu,
+    (match,index)=>boundaries.has(index)&&boundaries.has(index+match.length)?' ':match);
  const words=[];
  for(const word of reduced.replace(/(\p{Script=Han}+)/gu,' $1 ').match(/[\p{L}\p{N}]+/gu)||[]) {
   if(/\p{Script=Han}/u.test(word)) {const chars=Array.from(word);if(chars.length<=3)words.push(word);else for(let i=0;i<chars.length-1;i++)words.push(chars.slice(i,i+2).join(''));}
@@ -39,7 +43,16 @@ export function createKnowledgeQuestions({db,pool}) {
    // Include competing decisions for a matched topic so the model cannot silently pick one version.
    let conflictsTruncated=false;
    const topics=[...new Set(selected.filter(entry=>entry.kind==='decision'&&entry.topicKey).map(entry=>entry.topicKey))].slice(0,8);
-   for(const topic of topics){const found=await query(`SELECT data FROM record_knowledge WHERE ${visible(scope)} AND ${value('topicKey')}=$${base.length+1} ORDER BY ${value('createdAt')} DESC,id LIMIT 32`,[...base,topic]);
+      const byTopic=new Map(topics.map(topic=>[topic,[]]));
+      if(topics.length){
+        const parameters=topics.map((_,index)=>'$'+(base.length+1+index)).join(',');
+        const found=await query(`SELECT data,topic_key FROM (
+          SELECT data,${value('topicKey')} AS topic_key,row_number() OVER (PARTITION BY ${value('topicKey')} ORDER BY ${value('createdAt')} DESC,id) AS position
+          FROM record_knowledge WHERE ${visible(scope)} AND ${value('topicKey')} IN (${parameters})
+        ) members WHERE position<=32 ORDER BY position`,[...base,...topics]);
+        for(const row of found)byTopic.get(row.topic_key).push(row);
+      }
+      for(const found of byTopic.values()){
     if(found.length===32)conflictsTruncated=true;
     for(const entry of found.map(decode)){if(selected.some(item=>item.id===entry.id))continue;if(selected.length>=96||(!records.has(entry.recordId)&&records.size>=32)){conflictsTruncated=true;break;}records.add(entry.recordId);selected.push(entry);}
    }

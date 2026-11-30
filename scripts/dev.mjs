@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
@@ -37,6 +38,7 @@ async function main() {
   process.env.RECORD_API_PORT = String(apiPort);
   process.env.WEB_PORT = String(webPort);
   process.env.RECORD_API_URL ||= `http://127.0.0.1:${apiPort}`;
+  if (production) process.env.RECORD_PROXY_SECRET ||= randomBytes(32).toString('hex');
   const commands = [[process.execPath, ['services/records/src/server.mjs']], [process.execPath, ['services/records/src/worker.mjs']],
     production ? [process.execPath, ['apps/web/src/production-server.mjs']]
       : ['npm', ['run', 'dev', '-w', 'apps/web', '--', '--host', '0.0.0.0', '--port', String(webPort)]]];

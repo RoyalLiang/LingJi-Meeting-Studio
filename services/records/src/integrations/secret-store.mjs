@@ -3,12 +3,12 @@ import { link, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Credentials stay encrypted in aggregates; the local key never enters exports or the client bundle.
-export async function createSecretStore(root) {
+export async function createSecretStore(root, { create = true } = {}) {
   const file = join(root, 'integrations.key');
   let key;
   try { key = await readFile(file); }
   catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT' || !create) throw error;
     const candidate = file + '.' + randomUUID();
     try {
       await writeFile(candidate, randomBytes(32), { flag: 'wx', mode: 0o600, flush: true });

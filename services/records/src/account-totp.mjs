@@ -87,8 +87,14 @@ export function createAccountTotp(sessionSecret) {
       const step = match(account.id, account.totp, input);
       if (step !== null) { account.totp.step = step; return; }
       const backup = /^[a-f0-9]{24}$/.test(input) && hashRecovery(account.id, input);
-      requireThat(backup && account.totp.recovery.includes(backup), 'account_factor_invalid', 401);
-      account.totp.recovery = account.totp.recovery.filter(code => code !== backup);
+      requireThat(backup, 'account_factor_invalid', 401);
+      const digest = Buffer.from(backup, 'hex');
+      const remaining = account.totp.recovery.filter(code => {
+        const saved = Buffer.from(code, 'hex');
+        return saved.length !== digest.length || !timingSafeEqual(saved, digest);
+      });
+      requireThat(remaining.length < account.totp.recovery.length, 'account_factor_invalid', 401);
+      account.totp.recovery = remaining;
     },
   };
 }

@@ -43,6 +43,20 @@ export async function createAuth(repo, options = {}) {
   const factorKey = options.trackDevices && (options.accountFactorKey || process.env.RECORD_ACCOUNT_FACTOR_KEY);
   requireThat(!factorKey || /^[0-9a-f]{64}$/i.test(factorKey), 'account_factor_key_invalid', 500);
   const totp = factorKey && createAccountTotp(Buffer.from(factorKey, 'hex'));
+  function consumeFactor(account, value) {
+    const now=Date.now(),state=account.totp;
+    requireThat(!(state.retryAt>now), 'login_rate_limited', 429);
+    if(state.retryAt){delete state.retryAt;delete state.failures;}
+    try { totp.consume(account,value); delete state.failures; return null; }
+    catch(error){
+      if(error.code!=='account_factor_invalid')throw error;
+      state.failures=(state.failures||0)+1;
+      if(state.failures>=5)state.retryAt=now+60000;
+      // Return the rejection so the caller commits the counter before reporting it.
+      return error;
+    }
+  }
+
   const session = request => {
     const [data, signature] = (cookies(request).record_session || '').split('.');
     requireThat(data && same(sign(data), signature), 'login_required', 401);
@@ -147,11 +161,13 @@ export async function createAuth(repo, options = {}) {
         token.sid = randomUUID();
         token.issuedAt = now;
         const identity = describeDevice(request);
+        let rejectedFactor;
         await repo.change(user.id, current => {
           requireThat(current.authVersion === user.authVersion, 'session_expired', 401);
           if (current.totp) {
             requireThat(totp, 'account_factor_unavailable', 503);
-            totp.consume(current, factor);
+            rejectedFactor=consumeFactor(current,factor);
+            if(rejectedFactor)return;
           }
           const devices = active(current, now);
           const known = devices.find(device => matchPrevious(device, identity));
@@ -160,6 +176,7 @@ export async function createAuth(repo, options = {}) {
           current.devices = [{ id: token.sid, ...learnedDetails(known, identity, request),
             issuedAt: now, expires: token.expires, version: token.version }, ...entries].slice(0, 32);
         });
+        if(rejectedFactor)throw rejectedFactor;
       }
       const data = Buffer.from(JSON.stringify(token)).toString('base64url');
       return cookie(`${data}.${sign(data)}`);
@@ -275,13 +292,16 @@ export async function createAuth(repo, options = {}) {
     },
     async disableTotp(user, request, code) {
       const token = session(request);
+      let rejectedFactor;
       await repo.change(user.id, current => {
         requireFresh(current, token);
         requireThat(current.totp, 'account_factor_setup_unavailable', 409);
-        totp.consume(current, code);
+        rejectedFactor=consumeFactor(current,code);
+        if(rejectedFactor)return;
         delete current.totp;
         current.devices = active(current).filter(device => device.id === token.sid);
       });
+      if(rejectedFactor)throw rejectedFactor;
     },
     checkCsrf(request, user) { requireThat(same(request.headers['x-csrf-token'], sign(`csrf:${user.id}:${user.authVersion}`)), 'csrf_required', 403); }
   };

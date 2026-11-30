@@ -27,7 +27,7 @@ npm run test:client
 
 SQLite 使用 WAL 与 FULL 同步，按独立集合和文档保存高频内容；音频确认仍在文件及数据库持久化之后。迁移备份、回退和完整记录操作的边界见[存储与性能](storage-and-performance.md)。
 
-目录权限为 `0700`，后台配置与日志文件为 `0600`。供应商密钥保存在本机 `backend/providers.json` 的明文配置中；文件权限和压缩均不等于加密。本轮没有接入 Keychain、数据库加密或自动备份。保留 SQLite 的理由与替代方案边界见本地存储调研，结构与生命周期见 proposed ADR 0013。
+目录权限为 `0700`，后台配置与日志文件为 `0600`。保存供应商设置时，服务会将密钥逐字段加密，旧明文配置在下次保存时迁移。备份和恢复需要同时保留 `backend/providers.json` 与 `backend/integrations.key`。主密钥目前由操作系统文件权限保护。保留 SQLite 的理由与替代方案边界见本地存储调研，结构与生命周期见 proposed ADR 0013。
 
 ## 音源与生命周期
 

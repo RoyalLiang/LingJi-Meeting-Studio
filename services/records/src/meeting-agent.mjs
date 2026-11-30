@@ -240,6 +240,26 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
     void opening.catch(() => { if (jobs.get(key) === opening) jobs.delete(key); });
     return opening;
   }
+  const maxIdleJobs=16;
+  async function releaseTerminalHandles(item) {
+    for(const key of [...(item.jobKeys||[]),item.jobKey]){
+      if(jobs.size<=maxIdleJobs)break;
+      const opening=jobs.get(key);
+      if(!opening)continue;
+      const job=await opening;
+      await job.harness.close(context);
+      jobs.delete(key);
+    }
+  }
+  async function trimTerminalJobs() {
+    if(jobs.size<=maxIdleJobs)return;
+    const index=await harness.snapshot(Index,context);
+    for(const item of index?.requests||[]){
+      if(jobs.size<=maxIdleJobs)break;
+      if(![item.jobKey,...(item.jobKeys||[])].some(key=>jobs.has(key)))continue;
+      if((await harness.getTask(item.taskId,context))?.state.status==='terminal')await releaseTerminalHandles(item);
+    }
+  }
   async function removeJob(key) {
     const job = await jobs.get(key); job?.abort?.();await job?.harness.close(context); jobs.delete(key);
     for (const suffix of ['', '-wal', '-shm', '-journal']) await rm(join(directory, `${key}.sqlite${suffix}`), { force: true });
@@ -398,6 +418,7 @@ review: async (task, runtime, taskContext) => {
       const base = { kernelId:await kernel.adopt('assistant',input.ownerId,String(task.id),input.sourceIds,input.requestId),id: String(task.id), requestId: input.requestId, createdAt: input.createdAt, updatedAt, skill };
       if (item.purgedAt) return { ...base, status: 'blocked', prompt: '', sources: [], preview: '', error: item.purgeCode, stale: false };
       const job = await openJob(input.jobKey), payload = await job.harness.snapshot(Payload, context), data = payload.data;
+      if(outcome)await releaseTerminalHandles(item);
       let status = task.abortRequested && !outcome ? 'cancelling' : outcome ? ({ completed: 'completed', aborted: 'cancelled' }[outcome.status] || (outcome.error?.detail?.blocked ? 'blocked' : 'failed')) : ['queued', 'prepare'].includes(state.checkpoint?.phase) || state.status === 'waiting'&&state.checkpoint?.phase!=='aggregate' ? 'queued' : 'running';
       let error = outcome?.error ? meetingFailureCode(outcome.error.message,payload.metrics) : undefined, result = outcome?.status === 'completed' ? payload.result : undefined, stale = false;
       try { const current = await currentSourceHashes(input, access || await accessMap(input.sourceIds)); stale = current.some((value, i) => value !== data.sourceHashes[i]); }
@@ -462,10 +483,15 @@ review: async (task, runtime, taskContext) => {
   async list(ownerId, {view = 'detail', detailId} = {}) {
       requireThat(['detail','summary'].includes(view),'invalid_agent_request',400);
       const index = await harness.snapshot(Index, context), items = (index?.requests || []).filter(item => item.ownerId === ownerId).slice().reverse(), access = await accessMap(items.filter(item => !item.purgedAt).flatMap(item => item.sourceIds));
-      return Promise.all(items.map(async item => {
-        const task=await harness.getTask(item.taskId,context);requireThat(task,'agent_task_not_found',404);
-        return publicTask(task,access,item,view==='summary'&&String(task.id)!==detailId);
-      }));
+      const result=[];
+        for(let start=0;start<items.length;start+=8){
+          const page=await Promise.all(items.slice(start,start+8).map(async item=>{
+            const task=await harness.getTask(item.taskId,context);requireThat(task,'agent_task_not_found',404);
+            return publicTask(task,access,item,view==='summary'&&String(task.id)!==detailId);
+          }));
+          result.push(...page);
+        }
+        return result;
     },
       async get(ownerId, id, {summary=false}={}) { return publicTask(await indexed(ownerId, id),undefined,undefined,summary); },
       async configurationMatches(ownerId,id){
@@ -482,7 +508,7 @@ review: async (task, runtime, taskContext) => {
     async cancel(ownerId, id) { const task = await indexed(ownerId, id); if (!task.state.outcome) await harness.abortTask(task.id, context); return publicTask(await indexed(ownerId, id)); },
     };
     await purgeUnavailable(); harness.resume();
-    retentionTimer = setInterval(() => { void enqueue(async () => { if (!closing && !failed) { try { await purgeUnavailable(); } catch { await failClosed(); } } }).catch(() => {}); }, Math.max(10, retentionPollMs)); retentionTimer.unref();
+    retentionTimer = setInterval(() => { void enqueue(async () => { if (!closing && !failed) { try { await purgeUnavailable(); await trimTerminalJobs(); } catch { await failClosed(); } } }).catch(() => {}); }, Math.max(10, retentionPollMs)); retentionTimer.unref();
     const api = Object.fromEntries(Object.entries(runtime).map(([name, operation]) => [name, (...args) => enqueue(async () => {
       requireThat(!closing && !closed && !failed, 'agent_runtime_closed', 503);
       try { await purgeUnavailable(); } catch { await failClosed(); throw new DomainError('agent_failed', 503); }

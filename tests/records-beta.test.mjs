@@ -1,3 +1,4 @@
+import {addressSignature} from '../services/records/src/proxy-identity.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scryptSync } from 'node:crypto';
@@ -65,15 +66,16 @@ test('share hash lookup is indexed, transactionally revoked, and legacy compress
 
 test('the production proxy overwrites supplied client identity before API rate limiting',async()=>{
   const root=await mkdtemp(join(tmpdir(),'lingji-beta-proxy-'));
-  const app=await createRecordServer({root,databaseUrl:'',port:0,secret});
+  const proxySecret='test-local-proxy-key-'.repeat(2);
+  const app=await createRecordServer({root,databaseUrl:'',port:0,secret,proxySecret});
   const address=await app.start();
-  const web=createProductionServer({apiUrl:`http://127.0.0.1:${address.port}`});
+  const web=createProductionServer({proxySecret,apiUrl:`http://127.0.0.1:${address.port}`});
   await new Promise(resolve=>web.listen(0,'127.0.0.1',resolve));
   try {
     const url=`http://127.0.0.1:${web.address().port}/api/auth/login`;
     for(let i=0;i<20;i++)assert.equal((await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-record-client-ip':`192.0.2.${i+1}`},body:JSON.stringify({email:'unknown@example.invalid',password:'wrong-password'})})).status,401);
     assert.equal((await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-record-client-ip':'198.51.100.1'},body:'{}'})).status,429,'client headers must not evade the trusted proxy bucket');
-    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/auth/login`,{method:'POST',headers:{'Content-Type':'application/json','x-record-client-ip':'192.0.2.250'},body:'{}'})).status,401,'separate proxy-provided clients must retain independent budgets');
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/auth/login`,{method:'POST',headers:{'Content-Type':'application/json','x-record-client-ip':'192.0.2.250','x-record-client-signature':addressSignature(proxySecret,'192.0.2.250')},body:'{}'})).status,401,'separate proxy-provided clients must retain independent budgets');
   } finally {web.closeAllConnections();await new Promise(resolve=>web.close(resolve));await app.stop();await rm(root,{recursive:true,force:true});}
 });
 

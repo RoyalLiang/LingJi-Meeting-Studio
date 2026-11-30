@@ -366,3 +366,26 @@ test('per-request budget reservations stop repeated work after a smaller admissi
  const task=await runtime.request('owner',request(records,'runtime-budget')),done=await settled(runtime,task.id);
  assert.equal(done.status,'failed');assert.equal(done.error,'agent_budget_exceeded');assert.ok(calls>0&&calls<12,`provider calls ${calls}`);
 });
+
+test('terminal task databases close under history pressure and reopen with their exact results',async t=>{
+  const f=await fixture(t),records=f.records.slice(0,1),answer=result(records);
+  const responses=Array.from({length:20},()=>[reads(records),()=>message(JSON.stringify(answer))]).flat();
+  let open=0,peak=0,closed=0;
+  const runtime=await f.open({...provider(responses),openJobStorage:async path=>{
+    const store=await openNodeSqliteStorage(path),close=store.close.bind(store);
+    open++;peak=Math.max(peak,open);
+    store.close=async(...args)=>{await close(...args);open--;closed++;};
+    return store;
+  }});
+  const ids=[];
+  for(let i=0;i<20;i++){
+    const task=await runtime.request('owner',request(records,'history-limit-'+i));
+    assert.equal((await settled(runtime,task.id)).status,'completed');
+    ids.push(task.id);
+  }
+  assert.ok(closed>=4);
+  assert.equal((await runtime.list('owner',{view:'summary'})).length,20);
+  for(const id of [ids[0],ids.at(-1)])assert.deepEqual((await runtime.get('owner',id)).result,answer);
+  assert.ok(open<=16);
+  assert.ok(peak<=24);
+});

@@ -25,6 +25,7 @@ test('natural question retrieves relevant frozen evidence across 100 meetings wi
  await repo.insert(sealed(99,'other-owner'));
  const result=await repo.retrieveKnowledge('owner','all','Zipformer 上线由谁负责？');
  assert.equal(result.coverage.indexedMeetings,100);assert.equal(result.coverage.usedMeetings,1);assert.equal(result.entries[0].recordId,target.id);
+  assert.ok(questionKeywords('请问目的地如何选择').some(term=>term.includes('目的')));
  assert.ok(questionKeywords('请问目前 Zipformer 如何上线？').includes('zipformer'));
  assert.equal(await repo.validateKnowledge('owner',result),true);
  const snapshot=knowledgeSnapshot(target,result);assert.equal(snapshot.segments[0].text,target.segments[0].text);

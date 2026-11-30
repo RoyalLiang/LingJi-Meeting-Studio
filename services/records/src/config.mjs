@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { requireThat } from '../../../packages/records/src/record.mjs';
 import { parseAsrHotwords, parseAsrContext } from './asr-terms.mjs';
 import { localAsrConfigured, LOCAL_ASR_MODEL } from './local-asr.mjs';
+import { createSecretStore } from './integrations/secret-store.mjs';
 import { learningServiceTarget, validLearningServiceTarget } from '../../../packages/records/src/learning.mjs';
 
 export const defaults = {
@@ -40,16 +41,28 @@ export function normalizeConfig(env = process.env) {
 // Share only the parsed disk settings between worker lanes. Environment and permissions stay live.
 const savedConfigs = new Map();
 const CONFIG_CACHE_MS = 250;
-async function savedConfig(root, cache) {
-  if (!cache) {
-    try { return JSON.parse(await readFile(join(root, 'providers.json'), 'utf8')); }
-    catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+async function providerFile(root) {
+  try { return JSON.parse(await readFile(join(root, 'providers.json'), 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+}
+async function openProviderFile(root, values) {
+  let store;
+  const opened = { ...values };
+  for (const field of secretFields) {
+    if (typeof values[field] !== 'object' || values[field] === null) continue;
+    requireThat(typeof values[field].sealed === 'string', 'invalid_provider_secret', 500);
+    store ??= await createSecretStore(root, { create: false });
+    opened[field] = store.open('provider:' + field, values[field].sealed);
   }
+  return opened;
+}
+async function savedConfig(root, cache) {
+  const read = async () => openProviderFile(root, await providerFile(root));
+  if (!cache) return read();
   const cached = savedConfigs.get(root);
   if (cached && Date.now() < cached.until) return cached.value;
   const entry = { until: Date.now() + CONFIG_CACHE_MS, value: undefined };
-  entry.value = readFile(join(root, 'providers.json'), 'utf8').then(JSON.parse).catch(error => {
-    if (error.code === 'ENOENT') return {};
+  entry.value = read().catch(error => {
     if (savedConfigs.get(root) === entry) savedConfigs.delete(root);
     throw error;
   });
@@ -117,11 +130,22 @@ async function persistConfig(root, input, env) {
     requireThat(protocols.includes(url.protocol) && !url.username && !url.password && !url.hash, 'invalid_provider_url', 400);
   }
   requireThat(!context || next.ASR_PROVIDER!=='doubao' || new URL(next.DOUBAO_ASR_URL).pathname.endsWith('/bigmodel_async'),'asr_context_requires_second_pass',400);
-  let previous = {};
-  try { previous = JSON.parse(await readFile(join(root, 'providers.json'), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  if (Object.entries(values).every(([key, value]) => previous[key] === value)) return publicConfig(next);
+  const disk = await providerFile(root);
+  const previous = await openProviderFile(root, disk);
+  const needsMigration = [...secretFields].some(key => typeof disk[key] === 'string' && disk[key].length > 0);
+  if (!needsMigration && Object.entries(values).every(([key, value]) => previous[key] === value)) return publicConfig(next);
+  const stored = { ...previous, ...values };
+  let store;
+  for (const key of secretFields) {
+    if (!stored[key]) continue;
+    if (disk[key]?.sealed && stored[key] === previous[key]) stored[key] = disk[key];
+    else {
+      store ??= await createSecretStore(root);
+      stored[key] = { sealed: store.seal('provider:' + key, stored[key]) };
+    }
+  }
   const temporary = join(root, `providers-${randomUUID()}.tmp`);
-  await writeFile(temporary, JSON.stringify({ ...previous, ...values }, null, 2), { mode: 0o600, flag: 'wx' });
+  await writeFile(temporary, JSON.stringify(stored, null, 2), { mode: 0o600, flag: 'wx', flush: true });
   await rename(temporary, join(root, 'providers.json'));
   savedConfigs.delete(root);
   if(['LLM_API_URL','LLM_API_KEY','LLM_MODEL','LLM_PROTOCOL'].some(key=>Object.hasOwn(input,key)&&next[key]!==current[key]))await discoverModelFacts(root,next);

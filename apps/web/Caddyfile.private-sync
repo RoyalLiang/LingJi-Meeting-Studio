@@ -7,6 +7,7 @@
 {$RECORD_SYNC_HOST:localhost} {
 	reverse_proxy {$RECORD_SYNC_UPSTREAM:127.0.0.1:3000} {
 		header_up X-LingJi-Ingress-IP {remote_host}
+		header_up X-LingJi-Ingress-Key {$RECORD_PROXY_SECRET:disabled}
 		transport http {
 			keepalive 4s
 		}

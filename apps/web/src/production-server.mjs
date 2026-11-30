@@ -1,3 +1,4 @@
+import {addressSignature,sameProxyValue} from '../../../services/records/src/proxy-identity.mjs';
 import {sendHttpPayload} from '../../../services/records/src/http-response.mjs';
 import http from 'node:http';
 import { isIP } from 'node:net';
@@ -31,7 +32,7 @@ function endToEndHeaders(input) {
   return headers;
 }
 
-export function createProductionServer({ root = defaultRoot, apiUrl = process.env.RECORD_API_URL || 'http://127.0.0.1:3030', syncOrigin = process.env.RECORD_SYNC_ORIGIN } = {}) {
+export function createProductionServer({ root = defaultRoot, apiUrl = process.env.RECORD_API_URL || 'http://127.0.0.1:3030', syncOrigin = process.env.RECORD_SYNC_ORIGIN, proxySecret = process.env.RECORD_PROXY_SECRET } = {}) {
 const target = new URL(apiUrl);
   const syncHost = syncOrigin ? new URL(syncOrigin).host : null;
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
@@ -47,10 +48,14 @@ async function content(file){
 const server = http.createServer({ keepAliveTimeout: 65_000 }, async (req, res) => {
   if (req.url.startsWith('/api/')) {
       const address = req.socket.remoteAddress;
-      const { 'x-lingji-ingress-ip': ingress, ...headers } = endToEndHeaders(req.headers);
+      const headers=endToEndHeaders(req.headers);
+      const ingress=headers['x-lingji-ingress-ip'], ingressKey=headers['x-lingji-ingress-key'];
+      for(const name of ['x-lingji-ingress-ip','x-lingji-ingress-key','x-record-client-signature'])delete headers[name];
       const loopback = address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
-      const trustedIngress = loopback && syncHost && req.headers.host === syncHost && typeof ingress === 'string' && isIP(ingress);
+      const trustedIngress = loopback && sameProxyValue(proxySecret,ingressKey) && syncHost && req.headers.host === syncHost && typeof ingress === 'string' && isIP(ingress);
       headers['x-record-client-ip'] = trustedIngress ? ingress : address;
+      const signature=addressSignature(proxySecret,headers['x-record-client-ip']);
+      if(signature)headers['x-record-client-signature']=signature;
       const readOnly = (req.method === 'GET' || req.method === 'HEAD') &&
         !req.headers['transfer-encoding'] && (!headers['content-length'] || headers['content-length'] === '0');
       const upstreamUrl = new URL(req.url, target);

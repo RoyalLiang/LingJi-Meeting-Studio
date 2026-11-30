@@ -78,7 +78,7 @@ test('rejected proxy credentials fail promptly and never send the origin request
   const proxy=http.createServer();let connected=0;
   proxy.on('connect',(_request,socket)=>{connected++;socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n');});
   const port=await listen(t,proxy),dispatcher=createProxyDispatcher(async()=>`http://user:wrong@127.0.0.1:${port}`);t.after(()=>dispatcher.destroy());
-  await assert.rejects(fetch('https://provider.invalid/private',{dispatcher,signal:AbortSignal.timeout(2000)}),error=>error.name==='TypeError'&&!String(error.cause).includes('wrong'));
+  await assert.rejects(fetch('https://provider.invalid/private',{dispatcher,signal:AbortSignal.timeout(2000)}),error=>error.name==='TypeError'&&error.cause?.code==='proxy_authentication_required'&&!String(error.cause).includes('wrong'));
   assert.equal(connected,1);
 });
 
@@ -132,4 +132,12 @@ test('environment PAC keeps explicit direct requests direct and closes pending d
   const directory = await root(t);
   const output = execFileSync(process.execPath, [fileURLToPath(new URL('./fixtures/network-pac-env.mjs', import.meta.url)), directory], { encoding: 'utf8', timeout: 10000 });
   assert.deepEqual(JSON.parse(output), { core: true, fetch: true, pacHits: 2, explicitDirect: true, pendingPacClosed: true });
+});
+
+
+test('proxy resolution reports a safe DNS category without leaking addresses',async t=>{
+  const dispatcher=createProxyDispatcher(async()=>{throw Object.assign(new Error('sensitive test address'),{code:'ENOTFOUND'});});
+  t.after(()=>dispatcher.destroy());
+  await assert.rejects(fetch('https://provider.invalid/',{dispatcher}),error=>
+    error.cause?.code==='proxy_dns_failed' && !String(error.cause).includes('sensitive'));
 });

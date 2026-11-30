@@ -1,3 +1,4 @@
+import {addressSignature,sameProxyValue} from './proxy-identity.mjs';
 import { networkInterfaces } from 'node:os';
 import { restorePrivateMeeting, preparePrivateRecording, privateRecordingResults } from './private-sync-restore.mjs';
 import { createDesktopPrivateSync } from './private-sync-desktop.mjs';
@@ -111,7 +112,10 @@ export async function createRecordServer(options = {}) {
     return null;
   });
   const taskProducers=createMeetingTaskProducers(repo),stopTaskEvents=repo.subscribeChanges(ids=>taskProducers.sourceChanged(ids));
-  const gitSync=agent?await createGitSync({repo,agent,extensions,localAccount:Boolean(options.localAccount),...options.gitSyncOptions}).catch(()=>null):null;
+  const gitSync=agent?await createGitSync({repo,agent,extensions,localAccount:Boolean(options.localAccount),...options.gitSyncOptions}).catch(error=>{
+    console.error('[git-sync]', ['SQLITE_BUSY','SQLITE_CANTOPEN','EACCES','ENOSPC','EROFS'].includes(error?.code)?error.code:'git_sync_unavailable');
+    return null;
+  }):null;
   const connectors=createConnectors(repo,{feishu,gitSync});
  const learningEnabled=async()=>{const config=await readConfig(repo.root);return config.RECORD_LEARNING_ENABLED==='true'||(config.RECORD_LEARNING_ENABLED!=='false'&&Boolean(options.localAccount));};
   const learningService = learningServiceFor(repo, options.learningProbe);
@@ -124,9 +128,11 @@ export async function createRecordServer(options = {}) {
   const streams = new Set(); const attempts = new Map(); const feeds = new Map();
   const overflow = new Map(), rateKey = randomBytes(32);
   let nextSweep = 0;
+  const proxySecret = options.proxySecret ?? process.env.RECORD_PROXY_SECRET;
   const clientAddress = req => {
     const address = req.socket.remoteAddress, forwarded = req.headers['x-record-client-ip'];
-    return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) && typeof forwarded === 'string' && isIP(forwarded) ? forwarded : address;
+    return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) && typeof forwarded === 'string' && isIP(forwarded)
+      && sameProxyValue(addressSignature(proxySecret,forwarded),req.headers['x-record-client-signature']) ? forwarded : address;
   };
   const limitRequest = (key, limit, code) => {
     const now = Date.now();

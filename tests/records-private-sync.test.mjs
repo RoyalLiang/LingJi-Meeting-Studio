@@ -644,7 +644,18 @@ test('per-device revocation and TOTP recovery protect OPAQUE login after restart
   assert.equal(blocked.data.error, 'account_factor_required');
   assert.equal(blocked.cookies.length, 0);
   assert.equal((await accountExchange(login, email, password, { factor: code })).status, 401);
+  for(let attempt=0;attempt<4;attempt++){
+    await restart();
+    assert.equal((await accountExchange(login,email,password,{factor:'invalid-fixture'})).status,401);
+  }
+  await restart();
+  const limited=await accountExchange(login,email,password,{factor:backup});
+  assert.equal(limited.status,429);
+  assert.equal(limited.cookies.length,0);
+  const clock=Date.now.bind(Date);
+  const advance=t.mock.method(Date,'now',()=>clock()+61000);
   const recovered = await accountExchange(login, email, password, { factor: backup });
+  advance.mock.restore();
   assert.equal(recovered.status, 200);
   assert.equal((await accountExchange(login, email, password, { factor: backup })).status, 401);
   assert.equal((await signed(recovered)('/private-sync/factor')).data.enabled, true);

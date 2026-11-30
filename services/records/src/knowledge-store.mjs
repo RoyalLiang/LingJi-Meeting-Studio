@@ -111,14 +111,22 @@ export async function createKnowledgeStore({ db, pool }) {
       const topic = pool ? "data->>'topic'" : "json_extract(data,'$.topic')", topicKey = pool ? "data->>'topicKey'" : "json_extract(data,'$.topicKey')", textKey = pool ? "data->>'textKey'" : "json_extract(data,'$.textKey')";
       const active = pool ? "data->>'kind'='decision' AND data->>'status' IN ('candidate','confirmed')" : "json_extract(data,'$.kind')='decision' AND json_extract(data,'$.status') IN ('candidate','confirmed')";
       const visible = `owner=${pool ? '$1' : '?'} AND expires>${pool ? '$2' : '?'}` + scopeWhere(scope,pool) + ` AND ${active} AND ${topic}<>''`;
-      const groupsSql = `SELECT min(${topic}) AS topic,${topicKey} AS key,count(*) AS count FROM record_knowledge WHERE ${visible} GROUP BY ${topicKey} HAVING count(DISTINCT record_id)>1 AND count(DISTINCT ${textKey})>1 ORDER BY key LIMIT 20`;
-      const groups = pool ? (await pool.query(groupsSql,base)).rows : db.prepare(groupsSql).all(...base);
-      const conflicts = [];
-      for (const group of groups) {
-        const idsSql = `SELECT id FROM record_knowledge WHERE ${visible} AND ${topicKey}=${pool ? '$' + (base.length+1) : '?'} ORDER BY id LIMIT 40`;
-        const ids = pool ? (await pool.query(idsSql,[...base,group.key])).rows : db.prepare(idsSql).all(...base,group.key);
-        conflicts.push({topic:group.topic,entries:ids.map(row=>row.id),total:Number(group.count),status:'needs-review'});
+      const conflictSql = `WITH eligible AS (
+        SELECT id,record_id,${topic} AS topic,${topicKey} AS topic_key,${textKey} AS text_key FROM record_knowledge WHERE ${visible}
+      ), groups AS (
+        SELECT topic_key,min(topic) AS label,count(*) AS total FROM eligible GROUP BY topic_key
+        HAVING count(DISTINCT record_id)>1 AND count(DISTINCT text_key)>1 ORDER BY topic_key LIMIT 20
+      ), members AS (
+        SELECT e.id,g.topic_key,g.label,g.total,row_number() OVER (PARTITION BY g.topic_key ORDER BY e.id) AS position
+        FROM groups g JOIN eligible e ON e.topic_key=g.topic_key
+      ) SELECT id,topic_key,label,total FROM members WHERE position<=40 ORDER BY topic_key,position`;
+      const members=pool?(await pool.query(conflictSql,base)).rows:db.prepare(conflictSql).all(...base);
+      const grouped=new Map();
+      for(const member of members){
+        if(!grouped.has(member.topic_key))grouped.set(member.topic_key,{topic:member.label,entries:[],total:Number(member.total),status:'needs-review'});
+        grouped.get(member.topic_key).entries.push(member.id);
       }
+      const conflicts=[...grouped.values()];
       return { entries: rows.map(decode).map(entry => ({ ...publicEntry(entry), highlights: knowledgeHighlight(entry.text, query) })), total, offset, hasMore: total > offset + 40, conflicts };
 
     },

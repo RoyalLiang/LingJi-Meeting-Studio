@@ -143,6 +143,19 @@ export function createProxyResolver(root, { env = process.env, readSystem = () =
   };
 }
 
+function proxyFailure(error) {
+  const code=error?.code;
+  const reasons={
+    ENOTFOUND:'proxy_dns_failed',EAI_AGAIN:'proxy_dns_failed',
+    ETIMEDOUT:'proxy_timeout',UND_ERR_CONNECT_TIMEOUT:'proxy_timeout',ABORT_ERR:'proxy_timeout',
+    CERT_HAS_EXPIRED:'proxy_tls_failed',DEPTH_ZERO_SELF_SIGNED_CERT:'proxy_tls_failed',
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE:'proxy_tls_failed',ERR_TLS_CERT_ALTNAME_INVALID:'proxy_tls_failed',
+    ECONNREFUSED:'proxy_connection_refused',ECONNRESET:'proxy_connection_reset',
+    proxy_authentication_required:'proxy_authentication_required',system_proxy_unavailable:'system_proxy_unavailable',
+    system_proxy_autodiscovery_unsupported:'system_proxy_autodiscovery_unsupported',
+  };
+  return new DomainError(Object.hasOwn(reasons,code)?reasons[code]:'proxy_connection_failed',502);
+}
 // Always select the CONNECT agent; native updater tunnels carry their own TLS.
 async function tunnel(agent, target, secureEndpoint) {
   const url = new URL(target), req = new EventEmitter();
@@ -165,11 +178,11 @@ async function tunnel(agent, target, secureEndpoint) {
   if (selected.connect) {
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 15000);
     const connection = new selected.constructor(await agent.getProxyForUrl(url.href), { signal: controller.signal, timeout: 15000 });
-    let rejected = false;
-    req.on('proxyConnect', response => { if (response.statusCode !== 200) rejected = true; });
+    let rejected = 0;
+    req.on('proxyConnect', response => { if (response.statusCode !== 200) rejected = response.statusCode; });
     try {
       const socket = await connection.connect(req, options);
-      if (rejected) { socket.destroy(); throw new Error('proxy_connection_failed'); }
+      if (rejected) { socket.destroy(); throw new DomainError(rejected===407?'proxy_authentication_required':'proxy_connection_failed',502); }
       socket.setTimeout(0); socket.once('close', () => connection.destroy());
       return socket;
     } catch (error) { connection.destroy(); throw error; }
@@ -194,14 +207,18 @@ export function createProxyDispatcher(resolveProxy) {
           const routing = new ApplicationProxyAgent({ agent: directAgent, getProxyForUrl: () => proxy });
           const agent = new Agent({ connect: (options, callback) => {
             const origin = `${options.protocol}//${options.hostname.includes(':') ? `[${options.hostname}]` : options.hostname}:${options.port}`;
-            tunnel(routing, proxy.startsWith('pac+') ? target : origin, options.protocol === 'https:').then(socket => callback(null, socket), () => callback(new Error('proxy_connection_failed'), null));
+            tunnel(routing, proxy.startsWith('pac+') ? target : origin, options.protocol === 'https:').then(socket => callback(null, socket), error => callback(proxyFailure(error), null));
           } });
           if (agents.size >= 8) { const [oldKey, old] = agents.entries().next().value; agents.delete(oldKey); void old.agent.close().finally(() => old.routing.destroy()).catch(() => {}); }
           entry = { agent, routing };
           agents.set(key, entry);
         }
         entry.agent.dispatch(options, handler);
-      }).catch(() => handler.onError(new Error('proxy_connection_failed')));
+      }).catch(error => {
+        const failure = proxyFailure(error);
+        if (handler.onResponseError) handler.onResponseError(null, failure);
+        else handler.onError(failure);
+      });
       return true;
     }
     async close() { closed = true; try { await Promise.all([...agents.values()].map(async ({agent,routing}) => { try { await agent.close(); } finally { routing.destroy(); } })); } finally { directAgent.destroy(); } }

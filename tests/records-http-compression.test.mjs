@@ -45,19 +45,19 @@ test('production proxy trusts ingress on the sync host and aborts a broken event
       res.writeHead(200,{Connection:'X-Upstream-Only','X-Upstream-Only':'private','X-End-To-End':'ok'});
       res.end(req.headers['x-client-only'] || 'absent'); return;
     }
-    if(req.url==='/api/address'){res.end(req.headers['x-record-client-ip']);return;}
+    if(req.url==='/api/address'){assert.equal(req.headers['x-lingji-ingress-key'],undefined);res.end(req.headers['x-record-client-ip']);return;}
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     res.write('data: first\n\n');
     setTimeout(()=>res.destroy(),50);
   });
   await listen(api);
   t.after(()=>api.close());
-  const web=createProductionServer({apiUrl:'http://127.0.0.1:'+api.address().port,syncOrigin:'https://meet.example.test'});
+  const web=createProductionServer({apiUrl:'http://127.0.0.1:'+api.address().port,syncOrigin:'https://meet.example.test',proxySecret:'fixture-edge-secret-'.repeat(2)});
   await listen(web);
   t.after(()=>web.close());
   const origin='http://127.0.0.1:'+web.address().port;
   const edge=await new Promise((resolve,reject)=>{
-    http.get(origin+'/api/address',{headers:{host:'meet.example.test','x-lingji-ingress-ip':'192.0.2.11'}},async response=>{
+    http.get(origin+'/api/address',{headers:{host:'meet.example.test','x-lingji-ingress-key':'fixture-edge-secret-'.repeat(2),'x-lingji-ingress-ip':'192.0.2.11'}},async response=>{
       const chunks=[];
       for await(const chunk of response)chunks.push(chunk);
       resolve(Buffer.concat(chunks).toString());
