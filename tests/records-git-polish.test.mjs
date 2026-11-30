@@ -139,3 +139,28 @@ test('an old failed catalog request cannot replace a newer success after token i
  requests[1].resolve({projects:[],group:{full_path:'synthetic'}});await current;requests[0].reject(new Error('old request failure'));await old;
  assert.equal(state.error,'');assert.ok(state.at>0);assert.ok(box.catalogCache.current.at>0);
 });
+
+test('IME confirmation leaves native editing active and holds app shortcuts until the text is committed', async () => {
+  const {guardCompositionSubmit} = await import('../apps/web/src/composition-submit.ts');
+  const handlers = new Map();
+  guardCompositionSubmit({addEventListener(type, handle, capture) { assert.equal(capture, true); handlers.set(type, handle); }});
+  const input = {};
+  const keyboard = (key, extra = {}) => {
+    let stopped = false;
+    handlers.get('keydown')({target:input, key, stopPropagation() {stopped = true;}, ...extra});
+    return stopped;
+  };
+  assert.ok(keyboard('Enter', {isComposing:true, metaKey:true}));
+  assert.ok(keyboard('Escape', {keyCode:229}));
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Element');
+  try {
+    if (!previous) Object.defineProperty(globalThis, 'Element', {value:class {}, configurable:true});
+    handlers.get('compositionstart')({target:input});
+    handlers.get('compositionend')({target:input});
+    assert.ok(keyboard('s', {ctrlKey:true}));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(keyboard('Enter', {ctrlKey:true}), false);
+  } finally {
+    if (!previous) delete globalThis.Element;
+  }
+});
