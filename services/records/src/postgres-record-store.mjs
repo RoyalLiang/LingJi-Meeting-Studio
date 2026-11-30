@@ -83,11 +83,11 @@ export async function createPostgresRecordStore(pool) {
     patchHeader,
     decode,
     read(id){return snapshotRead(async client=>decode((await client.query('SELECT data FROM record_aggregates WHERE id=$1',[id])).rows[0]?.data || null,client));},
-    list(kind){return snapshotRead(async client=>{
+    list(kind,owner){return snapshotRead(async client=>{
       const values=[];
       let after='';
       for(;;){
-        const {rows}=await client.query("SELECT id,data FROM record_aggregates WHERE data->>'kind'=$1 AND id>$2 ORDER BY id LIMIT 32",[kind,after]);
+        const {rows}=await client.query(`SELECT id,data FROM record_aggregates WHERE data->>'kind'=$1 AND id>$2 ${owner===undefined?'':"AND data->>'owner'=$3"} ORDER BY id LIMIT 32`,owner===undefined?[kind,after]:[kind,after,owner]);
         const pages=new Map();
         const missing=[];
         for(const {data} of rows){

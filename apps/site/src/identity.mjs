@@ -7,13 +7,13 @@ const cookie=(name,value,seconds)=>`${name}=${value}; Path=/; Secure; HttpOnly; 
 const readCookie=(request,name)=>(request.headers.get('cookie') || '').split(';').map(v=>v.trim()).find(v=>v.startsWith(name+'='))?.slice(name.length+1);
 const random=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 export function publishingConfigured(env){
-  try{return /^[A-Za-z0-9_.-]{12,128}$/.test(env.GITHUB_CLIENT_ID || '') && typeof env.GITHUB_CLIENT_SECRET==='string' && env.GITHUB_CLIENT_SECRET.length>=32 && /^\d+$/.test(env.PUBLISHER_GITHUB_ID || '') && new URL(env.PUBLIC_SITE_ORIGIN).origin===env.PUBLIC_SITE_ORIGIN && env.PUBLIC_SITE_ORIGIN.startsWith('https://');}catch{return false;}
+  try{return /^[A-Za-z0-9_.-]{12,128}$/.test(env.GITHUB_CLIENT_ID || '') && typeof env.GITHUB_CLIENT_SECRET==='string' && env.GITHUB_CLIENT_SECRET.length>=32 && (env.SITE_SESSION_SECRET === undefined || typeof env.SITE_SESSION_SECRET === 'string' && env.SITE_SESSION_SECRET.length >= 32) && /^\d+$/.test(env.PUBLISHER_GITHUB_ID || '') && new URL(env.PUBLIC_SITE_ORIGIN).origin===env.PUBLIC_SITE_ORIGIN && env.PUBLIC_SITE_ORIGIN.startsWith('https://');}catch{return false;}
 }
 function configured(env){if(!publishingConfigured(env))throw new ShareContentError('publishing_not_configured',503);}
-async function sign(payload,env,audience,seconds){return new SignJWT(payload).setProtectedHeader({alg:'HS256'}).setIssuer(env.PUBLIC_SITE_ORIGIN).setAudience(audience).setIssuedAt().setExpirationTime(Math.floor(Date.now()/1000)+seconds).sign(encoder.encode(env.GITHUB_CLIENT_SECRET));}
+async function sign(payload,env,audience,seconds){return new SignJWT(payload).setProtectedHeader({alg:'HS256'}).setIssuer(env.PUBLIC_SITE_ORIGIN).setAudience(audience).setIssuedAt().setExpirationTime(Math.floor(Date.now()/1000)+seconds).sign(encoder.encode(env.SITE_SESSION_SECRET ?? env.GITHUB_CLIENT_SECRET));}
 async function verify(token,env,audience){
   if(!token || token.length>4096)throw new Error('missing_cookie');
-  const {payload}=await jwtVerify(token,encoder.encode(env.GITHUB_CLIENT_SECRET),{issuer:env.PUBLIC_SITE_ORIGIN,audience,algorithms:['HS256'],requiredClaims:['exp','iat','iss','aud']});return payload;
+  const {payload}=await jwtVerify(token,encoder.encode(env.SITE_SESSION_SECRET ?? env.GITHUB_CLIENT_SECRET),{issuer:env.PUBLIC_SITE_ORIGIN,audience,algorithms:['HS256'],requiredClaims:['exp','iat','iss','aud']});return payload;
 }
 export async function publisher(request,env){
   configured(env);

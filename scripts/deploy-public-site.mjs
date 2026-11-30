@@ -39,7 +39,7 @@ export async function deployPublicSite({env=process.env,fetcher=fetch,run=comman
     const value=await response.json().catch(()=>({success:false,errors:[{message:'Cloudflare returned a non-JSON response.'}]}));
     if(!response.ok || !value.success){
       let detail=(value.errors || []).map(e=>e.message || '').join('; ');
-      for(const secret of [env.CLOUDFLARE_API_TOKEN,env.SITE_GITHUB_CLIENT_SECRET].filter(Boolean))detail=detail.replaceAll(secret,'[redacted]');
+      for(const secret of [env.CLOUDFLARE_API_TOKEN,env.SITE_GITHUB_CLIENT_SECRET,env.SHARE_TURNSTILE_SECRET_KEY,env.SITE_SESSION_SECRET].filter(Boolean))detail=detail.replaceAll(secret,'[redacted]');
       detail=detail.replace(/[A-Za-z0-9_-]{40,}/g,'[redacted]').slice(0,1000);
       const error=new Error(`Cloudflare ${method} ${path.split('?')[0]} failed (HTTP ${response.status}; codes ${(value.errors || []).map(e=>e.code).join(',')}). ${detail}`);error.status=response.status;throw error;
     }
@@ -67,7 +67,15 @@ export async function deployPublicSite({env=process.env,fetcher=fetch,run=comman
   microsoftStoreListing({...env,MICROSOFT_STORE_ID:microsoftStoreIdentity.storeId});
   vars.MICROSOFT_STORE_ID=microsoftStoreIdentity.storeId;
   if(env.MICROSOFT_STORE_PUBLISHED_VERSION)vars.MICROSOFT_STORE_PUBLISHED_VERSION=env.MICROSOFT_STORE_PUBLISHED_VERSION;
+  const siteKey=env.SHARE_TURNSTILE_SITE_KEY, checkSecret=env.SHARE_TURNSTILE_SECRET_KEY;
+  if(siteKey || checkSecret){
+    if(!/^[a-zA-Z0-9_-]{1,100}$/.test(siteKey || '') || !checkSecret)throw new Error('Configure both Turnstile keys.');
+    vars.SHARE_TURNSTILE_SITE_KEY=siteKey;
+  }
+  if(env.SITE_SESSION_SECRET && env.SITE_SESSION_SECRET.length<32)throw new Error('Site session secret must be at least 32 characters.');
   const envVars=Object.fromEntries(Object.entries(vars).map(([key,value])=>[key,{type:'plain_text',value}]));
+  if(checkSecret)envVars.SHARE_TURNSTILE_SECRET_KEY={type:'secret_text',value:checkSecret};
+  if(env.SITE_SESSION_SECRET)envVars.SITE_SESSION_SECRET={type:'secret_text',value:env.SITE_SESSION_SECRET};
   if(publishing)envVars.GITHUB_CLIENT_SECRET={type:'secret_text',value:secret};
   if(!project){
     for(let attempt=0;attempt<3;attempt++){

@@ -37,6 +37,13 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
   const baseConfig = await readConfig(repo.root, process.env, {cache:cacheConfig}), config=baseConfig;
   const learningEnabled=config.RECORD_LEARNING_ENABLED==='true' || (config.RECORD_LEARNING_ENABLED!=='false' && process.env.NODE_ENV==='desktop');
   if(lane==='learning'){if(learningEnabled && (!providerStatus(config).fixture || providers.learningPreparation))await runLearningCycle(repo,providers);return;}
+  if(lane==='backup'){
+    for(const candidate of await repo.listWork({lane,metadataOnly:true})){
+      const record=await repo.get(candidate.id);
+      if(record && !record.deleted && Date.parse(record.deleteAt)>Date.now())await backupAudioRecord(repo,record);
+    }
+    return;
+  }
   if(lane==='voiceprints'){const voices=voiceLearning(repo);await voices.run();for(const record of await repo.listWork({lane:'voiceprints',metadataOnly:true}))await voices.matchRecord(record);return;}
   if (lane === 'workspace') { await processWorkspaceAnalysis(repo, config, providers); return; }
   if (lane === 'realtime' || lane === 'all') await reconcileRealtime(repo, config);
@@ -225,8 +232,8 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
     if (lane !== 'all' && lane !== 'audio') return;
     let latest = await repo.get(candidate.id);
     if(!latest.retainAudio&&latest.voiceMatch?.status==='queued'&&!(await voiceprints(repo).list(latest.owner,'all')).entries.some(entry=>entry.global)){await repo.change(latest.id,r=>{if(r.voiceMatch?.status==='queued')r.voiceMatch.status='ready';},{returnRecord:false});latest=await repo.get(candidate.id);}
-    if(audioBackupNeedsWork(latest)&&await backupAudioRecord(repo,latest))latest=await repo.get(candidate.id);
-    if(latest.capture==='completed'&&latest.retainAudio&&!latest.deleted)await repo.archiveAudio(latest);
+    if(lane==='all'&&audioBackupNeedsWork(latest)&&await backupAudioRecord(repo,latest))latest=await repo.get(candidate.id);
+    if(latest.capture==='completed'&&latest.retainAudio&&!latest.deleted&&(latest.audioArchive?.retryAt||0)<=Date.now())await repo.archiveAudio(latest);
     if (audioPurgeReady(latest)) {
       let purge = false;
       await repo.change(latest.id, r => { if (audioPurgeReady(r)) { delete r.waveforms; r.audioCleanup = true; purge = true; } }, {returnRecord:false});
@@ -274,7 +281,7 @@ export async function startWorker() {
   process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   console.log(`[record-worker] ${repo.backend}; durable audio and minutes queue`);
   try {
-    await Promise.all(['audio', 'realtime', 'minutes', 'intents', 'translation', 'translation-live', 'translation-preview', 'workspace', 'learning', 'voiceprints'].map(lane => runWorkerLane(repo, lane, wakeup, () => stop,
+    await Promise.all(['audio', 'backup', 'realtime', 'minutes', 'intents', 'translation', 'translation-live', 'translation-preview', 'workspace', 'learning', 'voiceprints'].map(lane => runWorkerLane(repo, lane, wakeup, () => stop,
       lane === 'audio' ? 250 : 500, error => console.error('[record-worker]', lane, error.code || error.name))));
   } finally {
     shutdown(); process.off('SIGTERM', shutdown); process.off('SIGINT', shutdown);

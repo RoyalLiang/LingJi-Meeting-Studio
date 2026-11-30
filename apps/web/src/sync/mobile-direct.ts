@@ -1,4 +1,4 @@
-// Developer preview: two foreground peers, one recording, and one reconnection per code.
+// Developer preview: two foreground peers, one recording, and up to three reconnections per code.
 import { api, ApiError } from '../api';
 import { heldAudio, openLiveAudio, releaseHeldAudio } from './mobile';
 import { createMobileAudioReceiver } from './mobile-desktop';
@@ -294,7 +294,7 @@ function watchRoom(room: Room, signal: AbortSignal) {
 export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, room: Room, signal: AbortSignal, progress: Progress) {
   const invite = timeout(signal, 5 * 60_000);
   let id: string | undefined;
-  for (const step of [1, 3]) {
+  for (let step = 1; step <= 7; step += 2) {
     const offer = await waitSdp(room, vault, root, step, step === 1 ? invite : timeout(signal, 30_000));
     const link = await connect(room, signal);
     const { peer } = link;
@@ -337,7 +337,7 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
       }
     } catch (failure) {
       signal.throwIfAborted();
-      if (step === 3 || !isDirectUnavailable(failure)) throw failure;
+      if (step === 7 || !isDirectUnavailable(failure)) throw failure;
       progress('连接中断，等待手机续传');
     } finally {
       link.close();
@@ -348,7 +348,7 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
 export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, code: string, signal: AbortSignal, progress: Progress) {
   const room = {id: await roomId(vault, root, code), proof: newPairSecret()};
   let next = 0;
-  for (const step of [1, 3]) {
+  for (let step = 1; step <= 7; step += 2) {
     const link = await connect(room, signal);
     const { peer } = link;
     let answered = false;
@@ -396,7 +396,7 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
       }
     } catch (failure) {
       signal.throwIfAborted();
-      if (!answered || step === 3 || !isDirectUnavailable(failure)) throw failure;
+      if (!answered || step === 7 || !isDirectUnavailable(failure)) throw failure;
       progress(`正在重新连接，将从第 ${next + 1} 个片段续传`);
     } finally {
       link.close();

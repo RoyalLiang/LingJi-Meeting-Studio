@@ -1,3 +1,4 @@
+import { databaseOpener, storageError } from '../local-database.ts';
 import { api, ApiError } from '../api';
 import { decodeBytes, encodeBytes, seal, unseal, type EncryptedOperation, type Vault } from './vault';
 import { MOBILE_PCM_BYTES, unpackMobilePcm, WAV_PCM_LIMIT, type PackedMobilePcm } from './mobile-pcm';
@@ -21,33 +22,27 @@ const LIVE_V2_UPLOAD_LIMIT = 32;
 const LIVE_UPLOAD_BYTES = 512 * 1024;
 const liveV2UploadLimits = new WeakMap<Vault, number>();
 
-let opening: Promise<IDBDatabase> | undefined;
 function request<T>(operation: IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
     operation.onsuccess = () => resolve(operation.result);
     operation.onerror = () => reject(operation.error);
   });
 }
-function database() {
-  if (opening) return opening;
+const database = databaseOpener(() => {
   const open = indexedDB.open('lingji-mobile-audio', 2);
   open.onupgradeneeded = () => {
     for (const name of ['outbox', 'inbox', 'parts', 'cursor', 'live-outbox', 'live-cursor']) {
       if (!open.result.objectStoreNames.contains(name)) open.result.createObjectStore(name);
     }
   };
-  opening = request(open).then(db => {
-    db.onversionchange = () => { db.close(); opening = undefined; };
-    return db;
-  }, error => { opening = undefined; throw error; });
-  return opening;
-}
+  return open;
+});
 async function change(stores: string[], run: (tx: IDBTransaction) => void) {
   const db = await database();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(stores, 'readwrite', { durability: 'strict' });
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error('录音无法保存在本机'));
+    tx.onabort = () => reject(storageError(tx.error, '录音无法保存在本机'));
     run(tx);
   });
 }

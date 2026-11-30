@@ -1,3 +1,4 @@
+import { databaseOpener, storageError } from '../local-database.ts';
 import { api } from '../api';
 import { createPublishedContent, normalizePublishedContent, type PublishedContent } from '../../../../packages/records/src/published-content.mjs';
 import type { Minutes, RecordDetail } from '../model';
@@ -70,9 +71,7 @@ function dbRequest<T>(request: IDBRequest<T>) {
   });
 }
 
-let opening: Promise<IDBDatabase> | undefined;
-function database() {
-  if (opening) return opening;
+const database = databaseOpener(() => {
   const request = indexedDB.open('lingji-private-sync', 1);
   request.onupgradeneeded = () => {
     const rows = request.result.createObjectStore('operations', { keyPath: 'key' });
@@ -81,19 +80,15 @@ function database() {
     request.result.createObjectStore('cursor');
     request.result.createObjectStore('heads');
   };
-  opening = dbRequest(request).then(db => {
-    db.onversionchange = () => { db.close(); opening = undefined; };
-    return db;
-  }, error => { opening = undefined; throw error; });
-  return opening;
-}
+  return request;
+});
 
 async function transaction(mode: IDBTransactionMode, body: (tx: IDBTransaction) => void) {
   const db = await database();
   const tx = db.transaction(['operations', 'cursor', 'heads'], mode, { durability: 'strict' });
   return new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error('本机同步写入未完成'));
+    tx.onabort = () => reject(storageError(tx.error, '本机同步写入未完成'));
     try { body(tx); }
     catch (error) { tx.abort(); reject(error); }
   });

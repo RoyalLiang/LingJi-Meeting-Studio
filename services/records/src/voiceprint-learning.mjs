@@ -15,12 +15,12 @@ const automaticJobId=(source,person)=>{
 export function voiceLearning(repo,{library=voiceprints(repo)}={}){
   async function person(owner,id){const value=await repo.get(id);requireThat(value?.kind==='voice-person'&&value.owner===owner&&!value.deleted,'voiceprint_not_found',404);requireThat(!await library.personDeleted(owner,id),'voiceprint_not_found',404);return value;}
   async function people(owner){
-    const [saved,state]=await Promise.all([repo.list('voice-person'),library.list(owner,'all')]),{disabledPeople=[],deletedPeople=[],...bank}=state;
+    const [saved,state]=await Promise.all([repo.list('voice-person',owner),library.list(owner,'all')]),{disabledPeople=[],deletedPeople=[],...bank}=state;
     const disabled=new Set(disabledPeople),deleted=new Set([...deletedPeople,...saved.filter(row=>row.owner===owner&&row.deleted).map(row=>row.id)]);
     bank.entries=bank.entries.filter(entry=>!deleted.has(entry.personId||entry.id));
     const profiles=new Map(saved.filter(row=>row.owner===owner&&!row.deleted&&!deleted.has(row.id)).map(row=>[row.id,{id:row.id,name:row.name,recognitionEnabled:row.recognitionEnabled!==false&&!disabled.has(row.id),automaticLearning:Boolean(row.autoLearnKey)&&!disabled.has(row.id),canAutoLearn:true,samples:0,entries:[]}]));
     for(const entry of bank.entries){const id=entry.personId||entry.id,profile=profiles.get(id)||{id,name:entry.name,recognitionEnabled:!entry.recognitionDisabled&&!disabled.has(id),samples:0,entries:[]};profile.samples++;profile.entries.push(entry);profiles.set(id,profile);}
-    const jobs=(await repo.list('voiceprint-job')).filter(row=>row.owner===owner&&profiles.has(row.personId)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-50);
+    const jobs=(await repo.list('voiceprint-job',owner)).filter(row=>profiles.has(row.personId)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-50);
     return {...bank,people:[...profiles.values()],jobs:jobs.map(({id,personId,status,error})=>({id,personId,status,error}))};
   }
   async function savePerson(owner,input){
@@ -54,7 +54,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     const state=await people(owner),profile=state.people.find(profile=>profile.id===id);requireThat(profile,'voiceprint_not_found',404);
     requireThat(state.revision===input.libraryRevision,'voiceprint_library_changed',409);
     const stored=await repo.get(id);if(stored)await person(owner,id);
-    const banks=(await repo.list('voiceprints')).filter(bank=>bank.owner===owner);
+    const banks=await repo.list('voiceprints',owner);
     await repo.changeMany([...(stored?[id]:[]),...banks.map(bank=>bank.id)],rows=>{
       const current=rows.find(row=>row.id===id),global=rows.find(row=>row.kind==='voiceprints'&&row.scope==='all');
       requireThat(!current||current.owner===owner&&!current.deleted,'voiceprint_not_found',404);
@@ -70,7 +70,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     requireThat(typeof input?.enabled==='boolean'&&Number.isSafeInteger(input.libraryRevision),'invalid_voiceprint',400);
     requireThat(!input.enabled||input.consent===true,'voiceprint_consent_required',400);
     const profile=await person(owner,id),state=await people(owner);
-    const global=(await repo.list('voiceprints')).find(row=>row.owner===owner&&row.scope==='all');
+    const global=(await repo.list('voiceprints',owner)).find(row=>row.scope==='all');
     await repo.changeMany([profile.id,global.id],rows=>{
       const current=rows.find(row=>row.id===id),bank=rows.find(row=>row.id===global.id);
       requireThat(current.owner===owner&&!current.deleted&&!bank.deletedPeople?.includes(id),'voiceprint_not_found',404);
@@ -92,7 +92,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     const existing=id&&await repo.get(id);
     const profile=id?(existing?await person(owner,id):await savePerson(owner,{id,name:input.name})):null;
     const label=input.name.trim();
-    const banks=(await repo.list('voiceprints')).filter(bank=>bank.owner===owner);
+    const banks=await repo.list('voiceprints',owner);
     await repo.changeMany([recordId,...banks.map(bank=>bank.id)],rows=>{
       const record=rows.find(row=>row.id===recordId);
       requireThat(record.owner===owner&&!record.deleted&&Date.parse(record.deleteAt)>Date.now(),'record_not_found',404);
@@ -139,7 +139,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     if(stored)requireThat(stored.kind==='voice-person'&&stored.owner===owner,'voiceprint_not_found',404);
     else requireThat(initial.deletedPeople?.includes(id)||initial.entries.some(entry=>(entry.personId||entry.id)===id),'voiceprint_not_found',404);
     for(let attempt=0;;attempt++){
-      const state=await library.list(owner,'all'),banks=(await repo.list('voiceprints')).filter(bank=>bank.owner===owner);
+      const state=await library.list(owner,'all'),banks=await repo.list('voiceprints',owner);
       try{await repo.changeMany([...(stored?[id]:[]),...banks.map(bank=>bank.id)],rows=>{
         const current=rows.find(row=>row.id===id),global=rows.find(row=>row.kind==='voiceprints'&&row.scope==='all');
         requireThat(!current||current.owner===owner,'voiceprint_not_found',404);requireThat(global?.revision===state.revision,'voiceprint_library_changed',409);
@@ -212,7 +212,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
         // Candidate threshold 0.6 is only for review; automatic attribution requires a separate margin.
         if(best&&best[1].similarity>=0.86&&best[1].similarity-(ranked[1]?.[1].similarity??0)>=0.12)matches.push({key,id:best[0],entryId:best[1].id});
       }
-      const active=await people(record.owner),banks=(await repo.list('voiceprints')).filter(row=>row.owner===record.owner),profiles=(await repo.list('voice-person')).filter(row=>row.owner===record.owner);
+      const active=await people(record.owner),banks=await repo.list('voiceprints',record.owner),profiles=await repo.list('voice-person',record.owner);
       await repo.changeMany([record.id,...banks.map(row=>row.id),...profiles.map(row=>row.id)],rows=>{
         const current=rows.find(row=>row.id===record.id);
         if(current.voiceMatch?.fence!==fence)return;

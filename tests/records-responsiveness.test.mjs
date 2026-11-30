@@ -118,8 +118,8 @@ test('future audio defaults persist per account, survive reconnect and honor a p
  const root=await mkdtemp(join(tmpdir(),'audio-default-'));let app=await createRecordServer({root,port:0});
  try{
  const address=await app.start();let base=`http://127.0.0.1:${address.port}/api`;
- const register=async email=>{const res=await fetch(base+'/auth/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email,password:'FixturePassword2026!'})});assert.equal(res.status,200);const user=await res.json();return{cookie:res.headers.get('set-cookie').split(';')[0],'x-csrf-token':user.csrf,'content-type':'application/json'};};
- const first=await register('audio-first@example.test'),second=await register('audio-second@example.test');
+ const authenticate=async (email, route)=>{const res=await fetch(base+'/auth/'+route,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email,password:route==='login'?'LocalMeeting2026!':'FixturePassword2026!'})});assert.equal(res.status,200);const user=await res.json();return{cookie:res.headers.get('set-cookie').split(';')[0],'x-csrf-token':user.csrf,'content-type':'application/json'};};
+ const first=await authenticate('dev@local.test','login'),second=await authenticate('audio-second@example.test','register');
  const call=async(headers,path,method='GET',body)=>{const res=await fetch(base+path,{method,headers,...(body?{body:JSON.stringify(body)}:{})});assert.ok(res.ok,await res.clone().text());return res.json();};
  const saved=await call(first,'/settings/providers','PUT',{MINUTES_MODE:'doubao-audio-only',LLM_PROTOCOL:'responses',LLM_API_KEY:'fixture-key',LLM_MODEL:'fixture-audio',AUTO_AUDIO_MINUTES:'true'});assert.equal(saved.audioMinutesDefault,true);
  assert.equal((await call(first,'/bootstrap')).audioMinutesDefault,true);assert.equal((await call(second,'/bootstrap')).audioMinutesDefault,false);

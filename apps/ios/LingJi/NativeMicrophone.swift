@@ -197,6 +197,7 @@ private final class Capture {
     private let file: FileHandle
     private let chunkSize = 32_000
     private let limit = 0xffff_ffda
+    private var syncedBytes = 0
     private var bytesWritten = 0
     private var level = 0.0
     private var ended = false
@@ -232,6 +233,10 @@ private final class Capture {
                 try self.file.write(contentsOf: pcm)
                 self.level = rms
                 self.bytesWritten += pcm.count
+                if self.bytesWritten - self.syncedBytes >= 1_048_576 {
+                    try self.file.synchronize()
+                    self.syncedBytes = self.bytesWritten
+                }
             } catch {
                 self.failed = true
             }

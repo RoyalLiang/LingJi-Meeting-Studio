@@ -5,6 +5,9 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioRecordingConfiguration;
+import android.os.Build;
+import android.os.SystemClock;
 import android.media.MediaRecorder;
 import android.media.audiofx.NoiseSuppressor;
 import android.os.PowerManager;
@@ -28,7 +31,7 @@ final class NativeMicrophone {
     private volatile AudioRecord input;
     private volatile long available;
     private volatile double level;
-    private volatile boolean failed;
+    private volatile boolean failed, silenced;
 
     NativeMicrophone(Context context, String id) {
         this.id = id;
@@ -94,13 +97,19 @@ final class NativeMicrophone {
             recorder.startRecording();
             if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IllegalStateException("Microphone capture did not start");
             ready = true;
+            long nextStatus = 0, synced = 0;
             while (!ending && available < WAV_LIMIT) {
                 final int count = recorder.read(samples, 0, samples.length, AudioRecord.READ_BLOCKING);
                 if (count <= 0) {
                     if (ending) break;
                     throw new IOException("Microphone read failed");
                 }
-                if (paused) { previous = filtered = 0; continue; }
+                if (Build.VERSION.SDK_INT >= 29 && SystemClock.elapsedRealtime() >= nextStatus) {
+                    AudioRecordingConfiguration state = recorder.getActiveRecordingConfiguration();
+                    silenced = state != null && state.isClientSilenced();
+                    nextStatus = SystemClock.elapsedRealtime() + 1000;
+                }
+                if (paused || silenced) { previous = filtered = 0; continue; }
                 final int frames = (int)Math.min(count / channels, (WAV_LIMIT - available) / 2);
                 long correlation = 0;
                 if (channels == 2) {
@@ -121,6 +130,10 @@ final class NativeMicrophone {
                 output.write(pcm, 0, frames * 2);
                 level = frames == 0 ? 0 : Math.sqrt((double)energy / frames) / 32768;
                 available += frames * 2;
+                if (available - synced >= 1_048_576) {
+                    output.getFD().sync();
+                    synced = available;
+                }
             }
             output.getFD().sync();
         } catch (IOException | RuntimeException failure) {
@@ -135,7 +148,7 @@ final class NativeMicrophone {
     }
 
     String status() {
-        return ready ? "status:" + available + ":" + level : "status:starting";
+        return ready ? "status:" + available + ":" + level + (silenced ? ":silenced" : ":active") : "status:starting";
     }
 
     String read(long offset) {

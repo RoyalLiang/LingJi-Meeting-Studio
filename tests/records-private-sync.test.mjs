@@ -1376,11 +1376,11 @@ test('direct ICE credentials are room-scoped and stable across reconnects', asyn
   const host = await ice(owner, room);
   assert.notEqual(host.data.iceServers[1].username, credential.username);
   const expires = Number(credential.username.split(':')[0]);
-  assert.ok(expires > Date.now() / 1000 + 7490 && expires <= Date.now() / 1000 + 7501);
+  assert.ok(expires > Date.now() / 1000 + 890 && expires <= Date.now() / 1000 + 901);
   assert.equal((await exchange(guest, 1, 'x'.repeat(12_000))).status, 200);
   assert.equal((await exchange(room, 2, 'y'.repeat(12_000))).status, 200);
   const reissued = Number((await ice(owner, guest)).data.iceServers[1].username.split(':')[0]);
-  assert.ok(reissued > Date.now() / 1000 + 7190 && reissued <= Date.now() / 1000 + 7201);
+  assert.ok(reissued > Date.now() / 1000 + 890 && reissued <= Date.now() / 1000 + 901);
   assert.equal((await exchange(guest, 3, 'z'.repeat(24_001))).status, 400);
 
   assert.equal((await owner('/private-sync/pair/close','POST',room)).status,200);

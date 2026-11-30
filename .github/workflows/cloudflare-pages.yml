@@ -39,6 +39,9 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SHARE_TURNSTILE_SITE_KEY: ${{ vars.SHARE_TURNSTILE_SITE_KEY }}
+          SHARE_TURNSTILE_SECRET_KEY: ${{ secrets.SHARE_TURNSTILE_SECRET_KEY }}
+          SITE_SESSION_SECRET: ${{ secrets.SITE_SESSION_SECRET }}
           SITE_GITHUB_CLIENT_ID: ${{ secrets.SITE_GITHUB_CLIENT_ID }}
           SITE_GITHUB_CLIENT_SECRET: ${{ secrets.SITE_GITHUB_CLIENT_SECRET }}
           PUBLISHER_GITHUB_ID: ${{ vars.PUBLISHER_GITHUB_ID }}
@@ -47,6 +50,8 @@ jobs:
         run: node scripts/deploy-public-site.mjs ${{ github.event_name == 'schedule' && '--cleanup' || '' }}
       - name: Verify anonymous encrypted sharing on official domain
         if: github.event_name != 'schedule'
+        env:
+          SHARE_TURNSTILE_SITE_KEY: ${{ vars.SHARE_TURNSTILE_SITE_KEY }}
         run: node scripts/verify-encrypted-site.mjs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always() && github.event_name != 'schedule'

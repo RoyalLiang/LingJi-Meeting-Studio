@@ -13,7 +13,7 @@ unsafe extern "C" {
  fn speex_preprocess_run(state: *mut c_void, frame: *mut i16) -> c_int;
 }
 #[derive(Default)]
-struct Reference { start: u64, samples: VecDeque<i16> }
+struct Reference { start: u64, near_end: u64, samples: VecDeque<i16> }
 impl Reference {
  fn push(&mut self, offset: u64, samples: &[i16]) {
   if self.start + self.samples.len() as u64 != offset {self.samples.clear();self.start=offset;}
@@ -21,7 +21,8 @@ impl Reference {
   let excess=self.samples.len().saturating_sub(RATE as usize * 2);
   self.samples.drain(..excess);self.start+=excess as u64;
  }
- fn frame(&self, offset: u64) -> [i16; FRAME] {
+ fn frame(&mut self, offset: u64) -> [i16; FRAME] {
+  self.near_end=offset+FRAME as u64;
   let mut out=[0;FRAME];
   for (i,value) in out.iter_mut().enumerate() {if let Some(at)=(offset+i as u64).checked_sub(self.start) {if let Some(sample)=self.samples.get(at as usize) {*value=*sample;}}}
   out
@@ -62,7 +63,14 @@ impl Processor {
  }
  pub fn push(&mut self, samples: &[i16], finish: bool) -> Result<Vec<i16>,String> {
   if !self.microphone {
-   self.reference.lock().unwrap().push(self.offset,samples);self.offset+=samples.len() as u64;return Ok(samples.to_vec());
+   let mut reference=self.reference.lock().unwrap();
+   // A silent loopback can resume without packets for the elapsed time.
+   if !samples.is_empty() && reference.near_end.saturating_sub(self.offset)>RATE as u64*2 {
+    self.offset=reference.near_end;
+   }
+   reference.push(self.offset,samples);
+   self.offset+=samples.len() as u64;
+   return Ok(samples.to_vec());
   }
   self.received+=samples.len() as u64;
   self.pending.extend(samples);
@@ -96,6 +104,16 @@ impl Drop for Processor {
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test]
+ fn resumed_playback_reference_follows_microphone_past_a_silent_gap() {
+  let mut far=Processor::new("dsp-silent-gap",false,0).unwrap();
+  far.push(&[9;FRAME],false).unwrap();
+  let near=3*RATE as u64;
+  assert_eq!(far.reference.lock().unwrap().frame(near),[0;FRAME]);
+  far.push(&[7;FRAME],false).unwrap();
+  assert_eq!(far.reference.lock().unwrap().frame(near+FRAME as u64),[7;FRAME]);
+ }
+
  #[test]
  fn exact_tails_reference_isolation_and_bounded_cache() {
   let mut far=Processor::new("dsp-exact",false,0).unwrap();let mut near=Processor::new("dsp-exact",true,0).unwrap();

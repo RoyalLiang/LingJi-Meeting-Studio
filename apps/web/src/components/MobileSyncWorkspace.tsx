@@ -637,7 +637,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
 
   // Each recording keeps the protocol selected when capture started.
   const legacyLive = liveAudio && !liveAudioV2;
-  const directSupported = /\bLingJi-Android\b/.test(navigator.userAgent) && typeof RTCPeerConnection === 'function';
+  const directSupported = /\bLingJi-(?:Android|iOS)\b/.test(navigator.userAgent) && typeof RTCPeerConnection === 'function';
   const holdForDirect = directSupported && preferDirect;
   const iosShell = /\bLingJi-iOS\//.test(navigator.userAgent);
   const recorder = vault && unlocked && !legacyAccount ? <QuickMobileRecording key={vault.id} vaultId={vault.id}

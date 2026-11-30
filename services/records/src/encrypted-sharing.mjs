@@ -1,25 +1,57 @@
+import { createHash } from 'node:crypto';
 import { createPublishedContent, ShareContentError } from '../../../packages/records/src/published-content.mjs';
 import { encryptShare, shareFingerprint } from '../../../packages/records/src/encrypted-share.mjs';
+import { createSecretStore } from './integrations/secret-store.mjs';
 import { DomainError, requireThat } from '../../../packages/records/src/record.mjs';
 
-const publicLink = value => ({ id: value.id, requestId: value.requestId, fingerprint: value.fingerprint, scope: value.scope, expires: value.expires, revoked: value.revoked, pending: !value.expires, url: value.expires && !value.revoked ? `${value.origin}/s/${value.token}#${value.key}` : undefined });
+const publicLink = value => ({ id: value.id, requestId: value.requestId, fingerprint: value.fingerprint, scope: value.scope, expires: value.expires, revoked: value.revoked, pending: !value.expires, ...(value.needsCheck && !value.revoked ? {
+  verificationUrl: new URL('/share-check/' + createHash('sha256').update(value.requestId + ':' + value.token).digest('hex'), value.origin).href,
+} : {}), url: value.expires && !value.revoked ? `${value.origin}/s/${value.token}#${value.key}` : undefined });
 export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https://rookiecode.com' } = {}) {
   const working = new Map();
+  let secretStore;
+  async function secrets() {
+    return (secretStore ??= createSecretStore(repo.root).catch(error => { secretStore = undefined; throw error; }));
+  }
+  const scopeFor = value => JSON.stringify(['encrypted-share', value.owner, value.recordId, value.id]);
+  async function readShare(value) {
+    if (value.revoked) return value;
+    const store = await secrets();
+    if (!value.sealedKeys && value.key && value.revokeToken) {
+      value = await repo.change(value.id, current => {
+        if (current.revoked || current.sealedKeys) return;
+        current.sealedKeys = store.seal(scopeFor(current), { key: current.key, revokeToken: current.revokeToken });
+        delete current.key; delete current.revokeToken;
+      });
+    }
+    return value.sealedKeys ? { ...value, ...store.open(scopeFor(value), value.sealedKeys) } : value;
+  }
   async function request(path, body, method = 'POST') {
     let response;
     try { response = await fetcher(origin + path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(25000), redirect: 'error' }); }
     catch { throw new DomainError('encrypted_share_unavailable', 503); }
     const value = await response.json().catch(() => ({}));
+    if (response.status === 428 && value.error === 'share_check_required') throw new DomainError('encrypted_share_check_required', 428);
     if (!response.ok) throw new DomainError(response.status === 429 ? 'encrypted_share_limit' : response.status === 409 ? 'encrypted_share_conflict' : response.status === 404 ? 'encrypted_share_missing' : 'encrypted_share_unavailable', response.status === 429 ? 429 : 503);
     return value;
+  }
+  async function publishRequest(value, path, body, method) {
+    try { return await request(path, body, method); }
+    catch (error) {
+      if (error.code === 'encrypted_share_check_required') {
+        await repo.change(value.id, current => { if (!current.revoked) current.needsCheck = true; });
+      }
+      throw error;
+    }
   }
   async function owned(owner, recordId, id) {
     const value = await repo.get(id);
     requireThat(value?.kind === 'encrypted-share' && value.owner === owner && value.recordId === recordId, 'not_found', 404);
-    return value;
+    return readShare(value);
   }
   return {
-    async list(owner, recordId) { return (await repo.list('encrypted-share')).filter(value => value.owner === owner && value.recordId === recordId).map(publicLink); },
+    async list(owner, recordId) { const rows = (await repo.list('encrypted-share')).filter(value => value.owner === owner && value.recordId === recordId);
+      return Promise.all(rows.map(async row => publicLink(await readShare(row)))); },
     async create(owner, record, input) {
       requireThat(input.confirmed === true, 'share_confirmation_required', 400);
       requireThat(['minutes', 'full'].includes(input.scope) && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.requestId), 'invalid_share_scope', 400);
@@ -35,13 +67,17 @@ export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https:
           let encrypted;
           try { const content = createPublishedContent(record, input.scope); requireThat(await shareFingerprint(content) === input.fingerprint, 'share_content_changed', 409); encrypted = await encryptShare(content); }
           catch (error) { if (error instanceof ShareContentError) throw new DomainError(error.code, error.status); throw error; }
-          value = await repo.insert({ id, kind: 'encrypted-share', owner, recordId: record.id, scope: input.scope, fingerprint: input.fingerprint, origin, ...encrypted, requestId: input.requestId, createdAt: Date.now(), expires: 0, revoked: false });
+          const { key, revokeToken, ...payload } = encrypted;
+          const identity = { id, owner, recordId: record.id };
+          const sealedKeys = (await secrets()).seal(scopeFor(identity), { key, revokeToken });
+          value = { ...await repo.insert({ ...identity, kind: 'encrypted-share', origin, scope: input.scope, fingerprint: input.fingerprint, ...payload, sealedKeys, requestId: input.requestId, createdAt: Date.now(), expires: 0, revoked: false }), key, revokeToken };
         }
         requireThat(!value.revoked && (!value.expires || value.expires > Date.now()), 'share_expired_or_revoked', 410);
         if (value.expires) return publicLink(value);
-        const result = await request('/api/encrypted-shares', { requestId: value.requestId, token: value.token, revokeToken: value.revokeToken, envelope: value.envelope });
+        const result = await publishRequest(value, '/api/encrypted-shares', { requestId: value.requestId, token: value.token, revokeToken: value.revokeToken, envelope: value.envelope });
         requireThat(result.path === `/s/${value.token}` && typeof result.id === 'string' && Number.isFinite(result.expires) && result.expires > Date.now() && result.expires <= Date.now() + 86460000, 'encrypted_share_unavailable', 503);
-        return publicLink(await repo.change(id, current => { current.expires = result.expires; current.remoteId = result.id; delete current.envelope; }));
+        const saved = await repo.change(id, current => { delete current.needsCheck; current.expires = result.expires; current.remoteId = result.id; delete current.envelope; });
+        return publicLink({ ...saved, key: value.key });
       })();
       working.set(id, upload);
       try { return await upload; } finally { if (working.get(id) === upload) working.delete(id); }
@@ -50,9 +86,9 @@ export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https:
       if (working.has(id)) await working.get(id);
       const value = await owned(owner, recordId, id);
       if (value.revoked) return { revoked: true };
-      const result = await request(`/api/encrypted-shares/${value.token}`, { requestId: value.requestId, revokeToken: value.revokeToken }, 'DELETE');
+      const result = await publishRequest(value, `/api/encrypted-shares/${value.token}`, { requestId: value.requestId, revokeToken: value.revokeToken }, 'DELETE');
       requireThat(result.revoked === true, 'encrypted_share_unavailable', 503);
-      await repo.change(id, current => { current.revoked = true; delete current.envelope; delete current.key; delete current.revokeToken; });
+      await repo.change(id, current => { current.revoked = true; delete current.needsCheck; delete current.envelope; delete current.sealedKeys; delete current.key; delete current.revokeToken; });
       return { revoked: true };
     }
   };

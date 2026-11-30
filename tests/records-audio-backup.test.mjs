@@ -12,7 +12,7 @@ test('modified backup files are preserved and failed copies cannot trigger early
 test('sealed raw audio is backed up while transcription is blocked, with restart-safe retry',async t=>{
   const f=await fixture(t),{r,pcm}=await f.record();
   await f.repo.change(r.id,value=>{value.capture='sealed';value.transcription='blocked';value.sources[0].watermark=-1;value.chunks[0].state='blocked';value.audioBackup.leaseUntil=Date.now()-1;});
-  await runCycle(f.repo,{}, {lane:'audio'});
+  await runCycle(f.repo,{}, {lane:'backup'});
   const saved=await f.repo.get(r.id);assert.equal(saved.audioBackup.status,'saved');
   const {folder,files}=await f.files();assert.deepEqual((await readFile(join(folder,files[0]))).subarray(44),pcm);
   await f.repo.change(r.id,value=>{value.audioBackup.status='pending';});
@@ -36,7 +36,7 @@ test('backup HTTP settings enforce authentication, CSRF, account isolation and n
   const saved=await request('/settings/audio-backup','PUT',settings);assert.equal(saved.status,200);assert.deepEqual(await saved.json(),settings);
   assert.deepEqual(await(await request('/settings/audio-backup')).json(),settings);
   const other=await fetch(base+'/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'backup-other@example.test',password:'LocalMeeting2026!'})});assert.equal(other.status,200);
-  const isolated=await fetch(base+'/settings/audio-backup',{headers:{Cookie:other.headers.get('set-cookie').split(';')[0]}});assert.equal(isolated.status,200);assert.deepEqual(await isolated.json(),{enabled:false,directory:'',retentionDays:0});
+  const isolated=await fetch(base+'/settings/audio-backup',{headers:{Cookie:other.headers.get('set-cookie').split(';')[0]}});assert.equal(isolated.status,403);assert.equal((await isolated.json()).error,'configuration_admin_required');
   const created=await request('/records','POST',{title:'启用后',autoMinutes:false});assert.equal(created.status,201);const publicValue=await created.json();
   assert.equal(publicValue.audioBackup.status,'pending');assert.doesNotMatch(JSON.stringify(publicValue),/lingji-backup-api-files|\.lingji-owner|"marker"/);
   assert.ok((await app.repo.get(publicValue.id)).audioBackup.directory);assert.equal((await app.repo.get(before.id)).audioBackup,undefined);
@@ -52,10 +52,11 @@ test('retention preserves same-size modified audio even if its timestamp was res
 });
 
 test('renaming an ended meeting reconciles its saved backup after original audio was purged',async t=>{
-  const f=await fixture(t),{r}=await f.record();await runCycle(f.repo,{}, {lane:'audio'});
+  const f=await fixture(t),{r}=await f.record();await runCycle(f.repo,{}, {lane:'backup'});
+  await runCycle(f.repo,{}, {lane:'audio'});
   const old=await f.files();assert.equal((await f.repo.get(r.id)).audioPurged,true);
   await f.repo.change(r.id,value=>{value.title='自动结束后的正式会议名';value.titleEdited=true;});
-  await runCycle(f.repo,{}, {lane:'audio'});
+  await runCycle(f.repo,{}, {lane:'backup'});
   const renamed=await f.files();assert.notEqual(renamed.folder,old.folder);assert.match(renamed.folder,/自动结束后的正式会议名/);
   assert.equal((await f.repo.get(r.id)).audioBackup.status,'saved');
   assert.deepEqual(renamed.files,old.files);
@@ -90,4 +91,37 @@ test('backup rename never replaces an existing foreign directory',async t=>{
 test('background reconciliation updates legacy saved folder names even with retention disabled',async t=>{
  const f=await fixture(t),{r}=await f.record();await backupAudioRecord(f.repo,r);const before=await f.repo.get(r.id);await f.repo.change(r.id,row=>{row.title='升级前已改名';});
  await cleanupAudioBackups(f.repo);const after=await f.repo.get(r.id);assert.notEqual(after.audioBackup.folder,before.audioBackup.folder);assert.match(after.audioBackup.folder,/升级前已改名/);assert.equal(after.audioBackup.status,'saved');
+});
+
+
+test('a legacy pending backup runs in the backup lane while transcription can proceed',async t=>{
+  const f=await fixture(t),{r,pcm}=await f.record();
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(f.repo.root,'records.sqlite'));
+  try { db.prepare("UPDATE aggregates SET data=json_remove(data,'$.workAt.backup') WHERE id=?").run(r.id); } finally {db.close();}
+  await runCycle(f.repo,{}, {lane:'audio'});
+  assert.equal((await f.repo.get(r.id)).audioBackup.status,'pending');
+  await runCycle(f.repo,{}, {lane:'backup'});
+  assert.equal((await f.repo.get(r.id)).audioBackup.status,'saved');
+  const {folder,files}=await f.files();
+  assert.deepEqual((await readFile(join(folder,files[0]))).subarray(44),pcm);
+  await f.repo.insert({id:'second-owner-person',owner:'other',kind:'voice-person'});
+  await f.repo.insert({id:'first-owner-person',owner:'owner',kind:'voice-person'});
+  assert.deepEqual((await f.repo.list('voice-person','owner')).map(row=>row.id),['first-owner-person']);
+});
+
+
+test('backup cleanup after a crash preserves active, recent and user files without a manifest',async t=>{
+  const f=await fixture(t),{r}=await f.record();
+  await backupAudioRecord(f.repo,r);
+  const {folder}=await f.files(),attempt=randomUUID(),other=randomUUID(),source=r.sources[0].id;
+  const expired='.lingji-part-'+other+'-'+source,active='.lingji-part-'+attempt+'-manifest';
+  const recent='.lingji-part-'+randomUUID()+'-manifest',user='notes.txt';
+  await rm(join(folder,'.lingji-backup.json'));
+  await f.repo.change(r.id,value=>Object.assign(value.audioBackup,{status:'writing',attempt}));
+  for(const name of [expired,active,recent,user])await writeFile(join(folder,name),name);
+  for(const name of [expired,active,user])await utimes(join(folder,name),new Date(0),new Date(0));
+  await cleanupAudioBackups(f.repo);
+  await assert.rejects(readFile(join(folder,expired)),{code:'ENOENT'});
+  for(const name of [active,recent,user])assert.equal(await readFile(join(folder,name),'utf8'),name);
 });

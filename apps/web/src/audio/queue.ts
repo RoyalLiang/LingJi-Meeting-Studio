@@ -1,3 +1,4 @@
+import { databaseOpener, storageError } from '../local-database.ts';
 import { uploadAudio, ApiError } from '../api';
 import { trace, traceEnabled } from '../telemetry';
 import type { AudioChunk } from '../model';
@@ -19,7 +20,6 @@ function queueCapacity() {
     return Math.min(MAX_BYTES, bytes + Math.max(0, estimate.quota - estimate.usage - Math.min(64 * 1024 * 1024, estimate.quota / 10)) / 2);
   })().catch(error => { capacity = undefined; throw error; });
 }
-let database: Promise<IDBDatabase> | undefined;
 export async function ensureAudioCapacity() {
   capacity = undefined;
   const [limit, stats] = await Promise.all([queueCapacity(), queueStats()]);
@@ -33,25 +33,21 @@ export function resetAudioUploadBackoff() { retryLanes.clear(); }
 export const setQueueRecords = (ids: string[]) => { permittedRecords = new Set(ids);
   for (const [key, retry] of retryLanes) if (!permittedRecords.has(retry.recordId)) retryLanes.delete(key); };
 export const permitQueueRecord = (id: string) => { permittedRecords.add(id); };
-function db() {
-  return database ||= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('meeting-studio-audio', 2);
-    request.onupgradeneeded = () => {
-      const connection=request.result, tx=request.transaction!;
-      const chunks=connection.objectStoreNames.contains('chunks') ? tx.objectStore('chunks') : connection.createObjectStore('chunks',{keyPath:'key'});
-      const manifests=connection.objectStoreNames.contains('manifests') ? tx.objectStore('manifests') : connection.createObjectStore('manifests',{keyPath:'key'});
-      if(!chunks.indexNames.contains('recordId'))chunks.createIndex('recordId','recordId');
-      if(!chunks.indexNames.contains('lane'))chunks.createIndex('lane',['recordId','chunk.sourceId','chunk.epoch','chunk.sequence']);
-      if(!manifests.indexNames.contains('recordId'))manifests.createIndex('recordId','recordId');
-      const stats=connection.createObjectStore('stats',{keyPath:'key'});
-      let bytes=0;const cursor=chunks.openCursor();
-      cursor.onsuccess=()=>{if(cursor.result){bytes+=cursor.result.value.bytes;cursor.result.continue();}else stats.put({key:'total',bytes});};
-    };
-    request.onsuccess = () => {request.result.onversionchange=()=>{request.result.close();database=undefined;};resolve(request.result);};
-    request.onerror = () => {database=undefined;reject(request.error);};
-    request.onblocked = () => reject(new Error('请关闭其他录音页面后重试本地队列升级。'));
-  });
-}
+const db = databaseOpener(() => {
+  const request = indexedDB.open('meeting-studio-audio', 2);
+  request.onupgradeneeded = () => {
+    const connection=request.result, tx=request.transaction!;
+    const chunks=connection.objectStoreNames.contains('chunks') ? tx.objectStore('chunks') : connection.createObjectStore('chunks',{keyPath:'key'});
+    const manifests=connection.objectStoreNames.contains('manifests') ? tx.objectStore('manifests') : connection.createObjectStore('manifests',{keyPath:'key'});
+    if(!chunks.indexNames.contains('recordId'))chunks.createIndex('recordId','recordId');
+    if(!chunks.indexNames.contains('lane'))chunks.createIndex('lane',['recordId','chunk.sourceId','chunk.epoch','chunk.sequence']);
+    if(!manifests.indexNames.contains('recordId'))manifests.createIndex('recordId','recordId');
+    const stats=connection.createObjectStore('stats',{keyPath:'key'});
+    let bytes=0;const cursor=chunks.openCursor();
+    cursor.onsuccess=()=>{if(cursor.result){bytes+=cursor.result.value.bytes;cursor.result.continue();}else stats.put({key:'total',bytes});};
+  };
+  return request;
+});
 function result<T>(request:IDBRequest<T>):Promise<T>{return new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});}
 export async function localManifests(recordId:string):Promise<Manifest[]>{
   const connection=await db();
@@ -90,7 +86,7 @@ export async function enqueue(recordId:string,chunk:AudioChunk){
       manifests.put({key:manifestKey,recordId,sourceId:chunk.sourceId,epoch:chunk.epoch,lastSequence:Math.max(chunk.sequence,manifest.result?.epoch===chunk.epoch?manifest.result.lastSequence:-1),sampleEnd:Math.max(chunk.sampleOffset+chunk.sampleCount,manifest.result?.epoch===chunk.epoch?manifest.result.sampleEnd||0:0)});
     };
     previous.onsuccess=total.onsuccess=manifest.onsuccess=save;
-    tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(failure||tx.error||new Error('音频未能保存到浏览器。'));
+    tx.oncomplete=()=>resolve();tx.onabort=()=>reject(failure||storageError(tx.error,'音频未能保存到浏览器。'));
   });
   wakeDrain?.();
   if(traceEnabled()){const depth=await queueStats();trace('audio.queue',{bytes:depth.bytes,count:depth.count});}

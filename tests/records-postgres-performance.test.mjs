@@ -41,9 +41,11 @@ test('Postgres CJK and mixed-case knowledge search share indexed grams and warm 
  const root=await mkdtemp(join(tmpdir(),'postgres-performance-')),repo=await createRepository({root,databaseUrl,compressAudio:true});
   const pg=await import('pg'),pool=new pg.Pool({connectionString:databaseUrl});t.after(async()=>{await pool.end();await repo.close();await rm(root,{recursive:true,force:true});});
   const owner='index-test-'+randomUUID(),record=createRecord(owner,{title:'Project 上海会议'}),source=addSource(record,{kind:'microphone'});source.asr={state:'running',fence:'current',lastFedSequence:-1};record.gcAt=Date.now();record.jobs=[{id:'frozen',status:'running',snapshot:{text:'x'.repeat(100000)}}];await repo.insert(record);
+  assert.deepEqual((await repo.list('record',owner)).map(row=>row.id),[record.id]);
+  assert.deepEqual(await repo.list('record',owner+'-missing'),[]);
   const bytes=Buffer.alloc(32000,1);await repo.ingestAudio(owner,record.id,{sessionId:source.sessionId,sourceId:source.id,epoch:source.epoch,sequence:0,sampleOffset:0,sampleCount:16000,sampleRate:16000,digest:digest(bytes)},bytes);
   assert.equal((await repo.listSummaries(owner,'all','上海'))[0].id,record.id);
-  const entry={id:'b'.repeat(64),recordId:record.id,text:'Project 上海方案',topic:'',topicKey:'',kind:'fact',status:'confirmed',createdAt:new Date().toISOString(),evidence:[],generation:record.generation,minutesRevision:1,transcriptRevision:1,reviewRevision:1};
+  const entry={id:digest(Buffer.from(owner)),recordId:record.id,text:'Project 上海方案',topic:'',topicKey:'',kind:'fact',status:'confirmed',createdAt:new Date().toISOString(),evidence:[],generation:record.generation,minutesRevision:1,transcriptRevision:1,reviewRevision:1};
   await pool.query('INSERT INTO record_knowledge(id,record_id,owner,workspace,expires,data,grams,grams_version) VALUES($1,$2,$3,$4,$5,$6,$7,4)',[entry.id,record.id,owner,'inbox',record.deleteAt,JSON.stringify(entry),searchGrams(entry.text)]);
   assert.equal((await repo.listKnowledge(owner,'all',{query:'project'})).entries[0].id,entry.id);
   assert.equal((await repo.retrieveKnowledge(owner,'all','上海')).entries[0].id,entry.id);

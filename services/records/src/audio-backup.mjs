@@ -27,11 +27,13 @@ async function writeAudioFile(repo,chunks,path,bytes,compress){
   const handle=await open(path,'r+');try{await handle.sync();}finally{await handle.close();}
   const decodedSha256=rawHash.digest('hex'),decodedSize=bytes+44;
   if(compress){
-    const hash=createHash('sha256');let size=0;
-    await pipeline(createReadStream(path),createGunzip(),async source=>{for await(const chunk of source){size+=chunk.length;requireThat(size<=decodedSize,'audio_object_corrupt',500);hash.update(chunk);}});
+    const hash=createHash('sha256'),encodedHash=createHash('sha256');let size=0;
+    async function* encoded(source){for await(const chunk of source){encodedHash.update(chunk);yield chunk;}}
+    await pipeline(createReadStream(path),encoded,createGunzip(),async source=>{for await(const chunk of source){size+=chunk.length;requireThat(size<=decodedSize,'audio_object_corrupt',500);hash.update(chunk);}});
     requireThat(size===decodedSize&&hash.digest('hex')===decodedSha256,'audio_object_corrupt',500);
+    return {decodedSha256,decodedSize,sha256:encodedHash.digest('hex')};
   }
-  return {decodedSha256,decodedSize,sha256:compress?await fileHash(path):decodedSha256};
+  return {decodedSha256,decodedSize,sha256:decodedSha256};
 }
 async function ownedBase(repo,directory,owner,marker){
   await authorizeSandboxDirectory(repo,directory);
@@ -116,7 +118,7 @@ export async function backupAudioRecord(repo,record,now=Date.now()){
       if(compressed&&(await lstat(temp)).size>=integrity.decodedSize){await remove(temp);compressed=false;integrity=await writeAudioFile(repo,chunks,temp,bytes,false);}
       const name=`${source.kind}-${source.id}.wav${compressed?'.gz':''}`,target=join(folder,name),{sha256}=integrity;
       await active();
-      let exists=false;try{const info=await lstat(target);exists=true;requireThat(info.isFile()&&!info.isSymbolicLink()&&await fileHash(target)===sha256,'audio_backup_file_changed',409);}catch(error){if(!missing(error))throw error;}if(!exists)await rename(temp,target);
+      let exists=false;try{const info=await lstat(target);exists=true;requireThat(info.isFile()&&!info.isSymbolicLink(),'audio_backup_file_changed',409);}catch(error){if(!missing(error))throw error;}if(!exists)await rename(temp,target);
       await remove(temp);const info=await lstat(target);requireThat(await fileHash(target)===sha256,'audio_backup_file_changed',409);files.push({name,size:info.size,mtimeMs:info.mtimeMs,sha256,...integrity,encoding:compressed?'gzip':'wav',sourceId:source.id,sampleRate:16000,timelineOffsetMs:source.timelineOffsetMs||0});
     }
     await active();const manifest=join(folder,'.lingji-backup.json'),temp=join(folder,`.lingji-part-${attempt}-manifest`);temporary.push(temp);
@@ -139,7 +141,21 @@ export async function cleanupAudioBackups(repo,now=Date.now()){
       const base=await ownedBase(repo,setting.directory,setting.owner,setting.marker);let reconciled=0;
       for(const entry of await readdir(base,{withFileTypes:true})){
         if(!entry.isDirectory()||entry.isSymbolicLink())continue;
-        const folder=join(base,entry.name);let manifest;try{manifest=await json(join(folder,'.lingji-backup.json'));}catch{continue;}
+        const folder=join(base,entry.name);
+      const parts=(await readdir(folder,{withFileTypes:true})).filter(part=>part.isFile() && /^\.lingji-part-[a-f0-9-]{36}-(?:[a-f0-9-]{36}|manifest)$/.test(part.name));
+      if(parts.length){
+        let owner;try{owner=await json(join(folder,'.lingji-owner.json'));}catch{continue;}
+        if(owner.marker!==setting.marker || typeof owner.recordId!=='string')continue;
+        const record=await repo.get(owner.recordId),backup=record?.audioBackup;
+        if(record?.owner===setting.owner && backup?.marker===setting.marker && backup.folder===entry.name){
+          for(const part of parts){
+            if(backup.status==='writing' && part.name.startsWith('.lingji-part-'+backup.attempt+'-'))continue;
+            const path=join(folder,part.name),info=await lstat(path);
+            if(info.isFile() && info.mtimeMs<now-86400000)await remove(path);
+          }
+        }
+      }
+      let manifest;try{manifest=await json(join(folder,'.lingji-backup.json'));}catch{continue;}
         if(!['lingji-audio-backup/v1','lingji-audio-backup/v2'].includes(manifest.format)||manifest.marker!==setting.marker||!Number.isFinite(manifest.savedAt)||!Array.isArray(manifest.files))continue;
         if(reconciled<32&&typeof manifest.recordId==='string'){const [access]=await repo.getRecordAccess([manifest.recordId]);if(access?.owner===setting.owner&&!access.deleted&&Date.parse(access.deleteAt)>now){const record=await repo.get(manifest.recordId);if(record?.audioBackup?.status==='saved'&&record.audioBackup.folder===entry.name&&audioBackupNeedsWork(record)){reconciled++;await backupAudioRecord(repo,record,now);continue;}}}
         if(!setting.retentionDays||manifest.savedAt>now-setting.retentionDays*86400000)continue;

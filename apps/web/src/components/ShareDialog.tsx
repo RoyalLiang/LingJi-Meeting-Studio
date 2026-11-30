@@ -5,7 +5,8 @@ import { CaretDown, Check, Copy, DownloadSimple, LinkSimple, ShareNetwork } from
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { RecordDetail } from '../model';
-import { api, messageOf } from '../api';
+import { ExternalLink } from './ExternalLink';
+import { api, ApiError, messageOf } from '../api';
 import { createShareDocument, minutesForShare, shareFilename } from '../share-content';
 import { Button, Modal } from './ui';
 import { Select } from './Select';
@@ -14,7 +15,7 @@ import { shareFingerprint } from '../../../../packages/records/src/encrypted-sha
 import type { ShareScope } from '../share-content';
 import './ShareDialog.css';
 
-interface ShareLink { id: string; scope: ShareScope; expires: number; revoked: boolean; pending?: boolean; url?: string; requestId: string; fingerprint: string }
+interface ShareLink { id: string; scope: ShareScope; expires: number; revoked: boolean; pending?: boolean; url?: string; verificationUrl?: string; requestId: string; fingerprint: string }
 interface LegacyLink { id: string; scope: string; expires: number; revoked: boolean }
 
 export function ShareDialog({ record, close, notify }: { record: RecordDetail; localAccount: boolean; close: () => void; notify: (message: string) => void }) {
@@ -66,6 +67,16 @@ export function ShareDialog({ record, close, notify }: { record: RecordDetail; l
   useEffect(() => () => { if (prepared) URL.revokeObjectURL(prepared.url); }, [prepared]);
   const minutes = minutesForShare(record), hasContent = Boolean(minutes || (scope === 'full' && record.segments.length));
   const activeLinks = links.filter(link => !link.revoked && (link.pending || link.expires > Date.now()));
+  async function shareError(error: unknown) {
+    if (!mounted.current) return;
+    if (error instanceof ApiError && error.code === 'encrypted_share_check_required') {
+      try {
+        const value = await api<{ shares: ShareLink[] }>(`/records/${record.id}/encrypted-shares`, 'GET');
+        if (mounted.current) setLinks(value.shares);
+      } catch (failure) { if (mounted.current) setError(messageOf(failure)); return; }
+    }
+    if (mounted.current) setError(messageOf(error));
+  }
   async function generateLink(retry?: ShareLink) {
     if (request.current || !confirmed || !fingerprint) return;
     if (retry && retry.fingerprint !== fingerprint) { setError('旧快照与当前内容不同，请先撤销旧分享，再核对并创建新链接。'); return; }
@@ -76,7 +87,7 @@ export function ShareDialog({ record, close, notify }: { record: RecordDetail; l
       const share = await api<ShareLink>(`/records/${record.id}/encrypted-shares`, 'POST', { scope: retry?.scope || scope, requestId: retry?.requestId || attempt.current, confirmed: true, fingerprint });
       if (!mounted.current) return;
       setUrl(share.url || ''); setLinks(current => [...current.filter(item => item.id !== share.id), share]); attempt.current = null; setConfirmed(false);
-    } catch (error) { if (mounted.current) setError(messageOf(error)); }
+    } catch (error) { await shareError(error); }
     finally { request.current = false; if (mounted.current) setBusy(false); }
   }
   async function exportFile(online = false) {
@@ -111,10 +122,10 @@ export function ShareDialog({ record, close, notify }: { record: RecordDetail; l
       <section className="meeting-share-options"><label>分享范围<Select label="在线分享范围" value={scope} disabled={busy||downloading} onChange={value=>{setScope(value as ShareScope);setConfirmed(false);attempt.current=null;setPrepared(null);}} options={[{value:'minutes',label:'仅纪要及引用原文'},{value:'full',label:'纪要与全部转录'}]}/></label><p className="meeting-share-meta">客户端加密 · 24 小时有效 · 不含原音</p></section>
 
       {url && <div className="meeting-share-link"><span className="sr-only" role="status">分享链接已就绪，可复制或撤销。</span><label>只读链接<input ref={resultInput} readOnly value={url} onFocus={event => event.currentTarget.select()}/></label><Button aria-label="复制分享链接" onClick={async () => { setError(''); try { await navigator.clipboard.writeText(url); notify('分享链接已复制。'); } catch { setError('复制未成功，请选中链接手动复制。'); } }}><Copy size={18}/>复制</Button></div>}
-      {activeLinks.length > 0 && <section className="meeting-share-existing"><h3><Check size={16}/>有效链接</h3><p className="meeting-share-empty">删除本机会议不会撤销链接。</p>{activeLinks.map(link => <div className="meeting-share-row" key={link.id}><span>{link.scope === 'full' ? '纪要与全部转录' : '会议纪要'}<small>{link.pending ? '创建未完成，可重试原快照' : new Date(link.expires).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' 到期'}</small></span>{link.pending ? <Button variant="ghost" disabled={busy || !confirmed} onClick={() => void generateLink(link)}>重试</Button> : <Button variant="ghost" disabled={busy} onClick={() => setUrl(link.url || '')}>查看链接</Button>}<Button variant="ghost" disabled={busy} onClick={async () => {
+      {activeLinks.length > 0 && <section className="meeting-share-existing"><h3><Check size={16}/>有效链接</h3><p className="meeting-share-empty">删除本机会议不会撤销链接。</p>{activeLinks.map(link => <div className="meeting-share-row" key={link.id}><span>{link.scope === 'full' ? '纪要与全部转录' : '会议纪要'}<small>{link.pending ? '创建未完成，可重试原快照' : new Date(link.expires).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' 到期'}</small></span>{link.verificationUrl && <ExternalLink href={link.verificationUrl}>完成人机校验</ExternalLink>}{link.pending ? <Button variant="ghost" disabled={busy || !confirmed} onClick={() => void generateLink(link)}>重试</Button> : <Button variant="ghost" disabled={busy} onClick={() => setUrl(link.url || '')}>查看链接</Button>}<Button variant="ghost" disabled={busy} onClick={async () => {
         if (request.current) return; request.current = true; setBusy(true); setError('');
         try { await api(`/records/${record.id}/encrypted-shares/${encodeURIComponent(link.id)}`, 'DELETE'); if (mounted.current) { setLinks(current => current.map(value => value.id === link.id ? { ...value, revoked: true } : value)); setUrl(''); notify('分享链接已撤销。'); } }
-        catch (error) { if (mounted.current) setError(messageOf(error)); }
+        catch (error) { await shareError(error); }
         finally { request.current = false; if (mounted.current) setBusy(false); }
       }}>撤销</Button></div>)}</section>}
       {legacyLinks.some(link => !link.revoked && link.expires > Date.now()) && <section className="meeting-share-existing"><h3>旧分享链接</h3><p className="meeting-share-empty">旧链接继续有效，可在这里撤销；新创建的链接使用加密分享。</p>{legacyLinks.filter(link => !link.revoked && link.expires > Date.now()).map(link => <div className="meeting-share-row" key={link.id}><span>旧版会议纪要<small>{new Date(link.expires).toLocaleString('zh-CN')} 到期</small></span><Button variant="ghost" disabled={busy} onClick={async () => {

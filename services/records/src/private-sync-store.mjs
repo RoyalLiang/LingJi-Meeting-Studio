@@ -12,7 +12,7 @@ const TRANSFER_WINDOW = 2 * 60 * 60_000;
 const audioOwners = owner => [owner + ':audio', owner + ':live-audio', owner + ':live-audio-v2'];
 const schema = [
   'CREATE TABLE IF NOT EXISTS sync_vaults (owner TEXT PRIMARY KEY, data TEXT NOT NULL, head BIGINT NOT NULL, bytes BIGINT NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS sync_delta (owner TEXT NOT NULL, seq BIGINT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,seq), UNIQUE(owner,op))',
+  'CREATE TABLE IF NOT EXISTS sync_delta (owner TEXT NOT NULL, seq BIGINT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL, payload_bytes BIGINT, PRIMARY KEY(owner,seq), UNIQUE(owner,op))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retention (owner TEXT PRIMARY KEY, acknowledged BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_audio_confirmed (owner TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(owner,seq))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retired_ops (owner TEXT NOT NULL, op TEXT NOT NULL, seq BIGINT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(owner,op))',
@@ -71,6 +71,11 @@ export async function createPrivateSyncStore({ root, pool }) {
   try {
     await write(async conn => {
       for (const sql of schema) await run(conn, sql);
+      if (pool) {
+        await run(conn, 'ALTER TABLE sync_delta ADD COLUMN IF NOT EXISTS payload_bytes BIGINT');
+      } else if (!(await run(conn, 'PRAGMA table_info(sync_delta)')).some(column => column.name === 'payload_bytes')) {
+        await run(conn, 'ALTER TABLE sync_delta ADD COLUMN payload_bytes BIGINT');
+      }
     });
     if (dbPath) {
       readDb = new DatabaseSync(dbPath, { readOnly: true });
@@ -83,7 +88,7 @@ export async function createPrivateSyncStore({ root, pool }) {
   }
   const decode = row => row && JSON.parse(row.data);
   const fingerprint = data => createHash('sha256').update(data).digest('hex');
-  const operationBytes = pool ? 'octet_length(data)' : 'length(CAST(data AS BLOB))';
+  const operationBytes = pool ? 'COALESCE(payload_bytes,octet_length(data))' : 'COALESCE(payload_bytes,length(CAST(data AS BLOB)))';
 
   async function reclaimAudio(conn, owner, needed) {
     if (needed <= 0) return 0;
@@ -238,7 +243,7 @@ export async function createPrivateSyncStore({ root, pool }) {
         }
         requireThat(bytes <= quota, 'sync_quota_exceeded', 413);
         for (const [id, operation] of pending) {
-          await run(conn, 'INSERT INTO sync_delta(owner,seq,op,data) VALUES($1,$2,$3,$4)', [owner, operation.seq, id, operation.data]);
+          await run(conn, 'INSERT INTO sync_delta(owner,seq,op,data,payload_bytes) VALUES($1,$2,$3,$4,$5)', [owner, operation.seq, id, operation.data, Buffer.byteLength(operation.data)]);
         }
         await run(conn, 'UPDATE sync_vaults SET head=$2,bytes=$3 WHERE owner=$1', [owner, head, bytes]);
         return { acknowledgements };
@@ -389,7 +394,14 @@ export async function createPrivateSyncStore({ root, pool }) {
         await run(conn, 'DELETE FROM sync_pairs WHERE owner=$1 AND id=$2', [owner, id]);
       });
     },
-    pair(owner, id, proof, frame, now, ice = false) {
+    async pair(owner, id, proof, frame, now, ice = false) {
+      if (!frame && !ice) {
+        const [row] = await read(conn => run(conn, 'SELECT data,expires FROM sync_pairs WHERE owner=$1 AND id=$2', [owner, id]));
+        requireThat(row && Number(row.expires) > now, 'sync_pair_unavailable', 404);
+        const room = decode(row);
+        requireThat(proof === room.hostProof || proof === room.guestProof, 'sync_pair_unavailable', 404);
+        if (!room.transferUntil || Number(row.expires) - now >= 45_000) return { frames: room.frames, expires: Number(row.expires) };
+      }
       return write(async conn => {
         const [row] = await run(conn, 'SELECT data,expires FROM sync_pairs WHERE owner=$1 AND id=$2' + (pool ? ' FOR UPDATE' : ''), [owner, id]);
         requireThat(row && Number(row.expires) > now, 'sync_pair_unavailable', 404);
@@ -402,7 +414,7 @@ export async function createPrivateSyncStore({ root, pool }) {
         requireThat(host || proof === guestProof || claim, 'sync_pair_unavailable', 404);
         let changed = false;
         if (frame) {
-          requireThat(direct || frame.data.length <= 6000, 'sync_invalid_pair_frame', 400);
+          requireThat(direct || (frame.step <= 4 && frame.data.length <= 6000), 'sync_invalid_pair_frame', 400);
           requireThat((frame.step % 2 === 0) === host, 'sync_pair_role', 403);
           const previous = frames[frame.step - 1];
           if (previous) requireThat(previous === frame.data, 'sync_pair_replay', 409);

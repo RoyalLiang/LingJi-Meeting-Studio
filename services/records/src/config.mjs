@@ -67,7 +67,8 @@ export function publicConfig(config) {
   return { ...Object.fromEntries(fields.map(key => [key, secretFields.has(key) ? configured(config[key]) : config[key] || ''])), LOCAL_ASR_AVAILABLE: localAsrConfigured(config), LOCAL_ASR_MODEL }; 
 }
 export function canConfigure(user, env = process.env) {
-  return env.NODE_ENV !== 'production' || (env.RECORD_CONFIG_ADMIN || '').split(',').map(v => v.trim().toLowerCase()).includes(user.email);
+  return (env.NODE_ENV !== 'production' && user.seededConfigAdmin === true) ||
+    (env.RECORD_CONFIG_ADMIN || '').split(',').map(v => v.trim().toLowerCase()).includes(user.email);
 }
 const saves = new Map();
 export async function saveConfig(root, input, env = process.env) {

@@ -44,12 +44,15 @@ export async function backupLegacyRecordStore(db,root){
     verifyBackup(destination);
   }finally{await rm(temporary,{force:true});}
 }
-function readRows(db,id,offsets={}){
+function decodeRows(entries,offsets={}){
   const rows=Object.fromEntries(fields.map(field=>[field,[]]));
-  for(const row of db.prepare('SELECT field,position,data FROM record_collections WHERE record_id=? ORDER BY field,position').all(id)){
+  for(const row of entries){
     requireThat(fields.includes(row.field)&&row.position===rows[row.field].length+(offsets[row.field]||0),'storage_corrupt',500);rows[row.field].push(row.data);
   }
   return rows;
+}
+function readRows(db,id,offsets){
+  return decodeRows(db.prepare('SELECT field,position,data FROM record_collections WHERE record_id=? ORDER BY field,position').iterate(id),offsets);
 }
 function readDocuments(db,id){return Object.fromEntries(db.prepare('SELECT field,data FROM record_documents WHERE record_id=? ORDER BY field').all(id).map(row=>[row.field,row.data]));}
 export function hydrateRecordCollections(db,value){
@@ -77,13 +80,13 @@ export function createSqliteRecordStore(db,{compressAggregates=false}={}){
     if(entry.bytes<=16*1024*1024)cache.set(id,entry);
     while(cache.size>3)cache.delete(cache.keys().next().value);
   }
-  function hydrate(value){
+  function hydrate(value, batch){
     value=header(value);
-    if(value?.$collections!==2){if(value?.kind==='record')cache.delete(value.id);return value?.$collections===1?collections(value,readRows(db,value.id,value.$offsets)):value;}
+    if(value?.$collections!==2){if(value?.kind==='record')cache.delete(value.id);return value?.$collections===1?collections(value,batch ? decodeRows(batch.rows,value.$offsets) : readRows(db,value.id,value.$offsets)):value;}
     let entry=cache.get(value.id);
     if(entry?.version!==value.$version){
-      const rows=readRows(db,value.id,value.$offsets);
-      entry={version:value.$version,rows,offsets:value.$offsets||{},documents:readDocuments(db,value.id),bytes:fields.reduce((sum,field)=>sum+rows[field].reduce((n,item)=>n+Buffer.byteLength(item),0),0)};
+      const rows=batch ? decodeRows(batch.rows,value.$offsets) : readRows(db,value.id,value.$offsets);
+      entry={version:value.$version,rows,offsets:value.$offsets||{},documents:batch ? batch.documents : readDocuments(db,value.id),bytes:fields.reduce((sum,field)=>sum+rows[field].reduce((n,item)=>n+Buffer.byteLength(item),0),0)};
       entry.bytes+=Object.values(entry.documents).reduce((sum,item)=>sum+Buffer.byteLength(item),0);
       remember(value.id,entry);
     }
@@ -102,6 +105,33 @@ export function createSqliteRecordStore(db,{compressAggregates=false}={}){
     const result=collections(value,entry.rows,entry.documents);
     baselines.set(result,entry);
     return result;
+  }
+  function list(kind, owner) {
+    const records = [], page = [];
+    const headers = db.prepare(`SELECT a.data,p.payload FROM aggregates a LEFT JOIN aggregate_payloads p ON p.id=a.id
+      WHERE json_extract(a.data,'$.kind')=? ${owner===undefined?'':"AND json_extract(a.data,'$.owner')=?"}`).iterate(...(owner===undefined?[kind]:[kind,owner]));
+    function flush() {
+      const pending = new Map(page.filter(value => value.$collections === 1 || value.$collections === 2)
+        .map(value => [value.id, { rows: [], documents: {} }]));
+      if (pending.size) {
+        const ids = [...pending.keys()], marks = ids.map(() => '?').join(',');
+        for (const row of db.prepare(`SELECT record_id,field,position,data FROM record_collections WHERE record_id IN (${marks}) ORDER BY record_id,field,position`).iterate(...ids)) {
+          pending.get(row.record_id).rows.push(row);
+        }
+        for (const row of db.prepare(`SELECT record_id,field,data FROM record_documents WHERE record_id IN (${marks})`).iterate(...ids)) {
+          pending.get(row.record_id).documents[row.field] = row.data;
+        }
+      }
+      for (const value of page) records.push(hydrate(value, pending.get(value.id)));
+      page.length = 0;
+    }
+    for (const row of headers) {
+      const value = JSON.parse(row.data);
+      page.push(value.$payload === 'deflate-v1' ? unpack(value,row.payload) : value);
+      if (page.length === 8) flush();
+    }
+    if (page.length) flush();
+    return records;
   }
   function snapshot(value){const baseline=baselines.get(value);return {body:JSON.stringify(bodyOf(value)),rows:baseline?.rows||encodeRows(value),documents:baseline?.documents||encodedDocuments(value)};}
   function prepare(value){return {body:JSON.stringify(bodyOf(value)),rows:encodeRows(value),documents:encodedDocuments(value)};}
@@ -183,5 +213,5 @@ export function createSqliteRecordStore(db,{compressAggregates=false}={}){
     }
     return value;
   }
-  return {decode,snapshot,prepare,write,header,writeHeader,invalidate:id=>cache.delete(id)};
+  return {decode,list,snapshot,prepare,write,header,writeHeader,invalidate:id=>cache.delete(id)};
 }

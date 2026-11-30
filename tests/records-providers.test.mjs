@@ -137,11 +137,11 @@ test('explicit local minutes work without a cloud model and keep quoted evidence
 
 test('settings API requires CSRF and masks secrets; importing text does not authorize cloud intent analysis',async()=>temporary(async root=> {
   const {createRecordServer}=await import('../services/records/src/server.mjs');
-  const repo=await createRepository({root}),app=await createRecordServer({repo,secret:'settings-test'}),server=app.server;
+  const repo=await createRepository({root}),app=await createRecordServer({repo,secret:'settings-test',seedDevelopment:true}),server=app.server;
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const base=`http://127.0.0.1:${server.address().port}/api`;
   try {
-    const login=await fetch(`${base}/auth/register`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'settings@example.test',password:'test-password-123'})});
+    const login=await fetch(`${base}/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'dev@local.test',password:'LocalMeeting2026!'})});
     const cookie=login.headers.get('set-cookie').split(';')[0],user=await login.json(),headers={Cookie:cookie,'Content-Type':'application/json','X-CSRF-Token':user.csrf};
     let response=await fetch(`${base}/settings/providers`,{method:'PUT',headers:{Cookie:cookie,'Content-Type':'application/json'},body:'{}'});assert.equal(response.status,403);
     response=await fetch(`${base}/settings/providers`,{method:'PUT',headers,body:JSON.stringify({DOUBAO_API_KEY:'secret-never-return',ASR_PROVIDER:'doubao'})});assert.equal(response.status,200);assert.equal((await response.text()).includes('secret-never-return'),false);

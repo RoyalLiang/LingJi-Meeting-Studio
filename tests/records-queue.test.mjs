@@ -1,3 +1,4 @@
+import { databaseOpener, storageError } from '../apps/web/src/local-database.ts';
 import {pcmBase64} from '../apps/web/src/audio/pcm.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +9,7 @@ import {IDBFactory,IDBKeyRange,IDBObjectStore,IDBIndex} from 'fake-indexeddb';
 const source=stripTypeScriptTypes(await readFile(new URL('../apps/web/src/audio/queue.ts',import.meta.url),'utf8')).replace(/^import .*;$/gm,'').replaceAll('export ','')+'\nObject.assign(exports,{persistNativeChunk,makeChunk,setLocalQueueBackend,ensureAudioCapacity,enqueue,drainQueue,resetAudioUploadBackoff,setQueueRecords,pendingCount,localManifests,clearRecordAudio,queueStats,downloadPendingAudio,updateQueueState});';
 class ApiError extends Error{constructor(status){super('api');this.status=status;}}
 function harness(indexedDB=new IDBFactory(),api=async()=>{},sessionStorage){
-  const exports={},downloads=[];const navigator={onLine:true};const document={createElement:()=>({click(){}})};const downloadURL={createObjectURL:blob=>{downloads.push(blob);return "blob:fixture";},revokeObjectURL(){}};vm.runInNewContext(source,{exports,pcmBase64,crypto,Uint8Array,btoa,AbortSignal,indexedDB,IDBKeyRange,ApiError,api,uploadAudio:(path,chunk)=>api(path,'POST',chunk),navigator,sessionStorage,performance,trace(){},traceEnabled:()=>false,setTimeout,Blob,URL:downloadURL,document,console});return{...exports,indexedDB,navigator,downloads};
+  const exports={},downloads=[];const navigator={onLine:true};const document={createElement:()=>({click(){}})};const downloadURL={createObjectURL:blob=>{downloads.push(blob);return "blob:fixture";},revokeObjectURL(){}};vm.runInNewContext(source,{databaseOpener,storageError,exports,pcmBase64,crypto,Uint8Array,btoa,AbortSignal,indexedDB,IDBKeyRange,ApiError,api,uploadAudio:(path,chunk)=>api(path,'POST',chunk),navigator,sessionStorage,performance,trace(){},traceEnabled:()=>false,setTimeout,Blob,URL:downloadURL,document,console});return{...exports,indexedDB,navigator,downloads};
 }
 const chunk=(sourceId='mic',sequence=0,extra={})=>({sessionId:'s',sourceId,epoch:'e',sequence,sampleOffset:sequence*1600,sampleCount:1600,sampleRate:16000,digest:'a'.repeat(64),pcm:'AA==',...extra});
 async function legacy(indexedDB){await new Promise((resolve,reject)=>{const open=indexedDB.open('meeting-studio-audio',1);open.onupgradeneeded=()=>{open.result.createObjectStore('chunks',{keyPath:'key'});open.result.createObjectStore('manifests',{keyPath:'key'});};open.onsuccess=()=>{const db=open.result,tx=db.transaction(['chunks','manifests'],'readwrite');tx.objectStore('chunks').put({key:'r:mic:e:0',recordId:'r',chunk:chunk(),bytes:3200,createdAt:1});tx.objectStore('manifests').put({key:'r:mic',recordId:'r',sourceId:'mic',epoch:'e',lastSequence:0});tx.oncomplete=()=>{db.close();resolve();};};open.onerror=()=>reject(open.error);});}
@@ -298,4 +299,18 @@ test('transient failure cools down only the failed audio lane until explicit ret
   await h.drainQueue();
   assert.deepEqual(uploaded, ['mic', 'tab', 'mic']);
   assert.equal(await h.pendingCount(), 0);
+});
+
+
+test('blocked queue upgrade can be retried after closing the old tab without losing audio',async()=>{
+  const indexedDB=new IDBFactory();
+  await legacy(indexedDB);
+  const old=await new Promise((resolve,reject)=>{const request=indexedDB.open('meeting-studio-audio',1);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+  const queue=harness(indexedDB);
+  await assert.rejects(queue.queueStats(),/关闭其他聆记页面/);
+  old.close();
+  assert.equal((await queue.queueStats()).bytes,3200);
+  assert.equal((await queue.localManifests('r'))[0].sampleEnd,1600);
+  assert.match(storageError(new DOMException('', 'QuotaExceededError'),'failed').message,/空间不足/);
+  assert.match(storageError(new DOMException('', 'VersionError'),'failed').message,/更新聆记/);
 });

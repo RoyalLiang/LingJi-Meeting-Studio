@@ -1,3 +1,4 @@
+import {setTimeout as sleep} from 'node:timers/promises';
 import {DomainError,requireThat} from '../../../../packages/records/src/record.mjs';
 import {gitRoot,inGitRoot} from '../../../../packages/records/src/git-sync.mjs';
 import {remoteRequest,remoteUrl} from './remote-http.mjs';
@@ -6,7 +7,19 @@ export function createGitlab({request=remoteRequest,localAccount=false}={}){
   async function call(connection,path,{method='GET',body,optional=false,signal,beforeWrite}={}){
     remoteUrl(connection.root);const root=gitRoot(connection.root);
     if(method!=='GET'){requireThat(typeof beforeWrite==='function','git_confirmation_required',400);await beforeWrite();signal?.throwIfAborted();}
-    let response;try{response=await request(`${root.origin}/api/v4${path}`,{method,signal,allowPrivateNetwork:localAccount===true,allowProxyFakeIp:localAccount===true,headers:{Accept:'application/json','Content-Type':'application/json',...(connection.token?{'PRIVATE-TOKEN':connection.token}:{})},...(body?{body:JSON.stringify(body)}:{})});}
+    const send = () => request(`${root.origin}/api/v4${path}`,{method,signal,allowPrivateNetwork:localAccount===true,allowProxyFakeIp:localAccount===true,headers:{Accept:'application/json','Content-Type':'application/json',...(connection.token?{'PRIVATE-TOKEN':connection.token}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    let response;
+    try {
+      response = await send();
+      const wait = response.headers?.['retry-after'];
+      if (method === 'GET' && response.status === 429 && typeof wait === 'string') {
+        const delay = /^\d+$/.test(wait) ? Number(wait) * 1000 : Date.parse(wait) - Date.now();
+        if (Number.isFinite(delay) && delay <= 2000) {
+          await sleep(Math.max(0,delay), undefined, {signal});
+          response = await send();
+        }
+      }
+    }
     catch(error){if(method!=='GET')throw new DomainError('git_result_unknown',502);throw new DomainError(['remote_address_rejected','remote_redirect_rejected'].includes(error.code)?error.code:'remote_unavailable',502);}
     if(optional&&response.status===404)return null;
     requireThat(![401,403].includes(response.status),method==='GET'?'git_access_denied':'git_write_forbidden',403);

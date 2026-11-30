@@ -15,8 +15,8 @@ import { deployPublicSite, projectName, verifySiteSharing } from '../scripts/dep
 const origin='https://lingji-meeting-studio-beta.pages.dev';
 const oauthEnv={GITHUB_CLIENT_ID:'fixture-client-id',GITHUB_CLIENT_SECRET:'s'.repeat(40),PUBLISHER_GITHUB_ID:'123',PUBLIC_SITE_ORIGIN:'https://rookiecode.com'};
 const oauthRequest=(path,cookie='',extra={})=>new Request(oauthEnv.PUBLIC_SITE_ORIGIN+path,{headers:{cookie,...extra}});
-async function loginFlow(){
-  const response=await authentication(oauthRequest('/auth/login'),oauthEnv),target=new URL(response.headers.get('location'));
+async function loginFlow(env=oauthEnv){
+  const response=await authentication(oauthRequest('/auth/login'),env),target=new URL(response.headers.get('location'));
   return {response,target,cookie:response.headers.get('set-cookie').split(';')[0]};
 }
 test('GitHub sign-in uses empty scopes, PKCE and a short HttpOnly host cookie',async()=>{
@@ -24,6 +24,16 @@ test('GitHub sign-in uses empty scopes, PKCE and a short HttpOnly host cookie',a
   assert.equal(response.status,303);assert.equal(target.origin,'https://github.com');assert.equal(target.searchParams.get('scope'),'');assert.equal(target.searchParams.get('code_challenge_method'),'S256');assert.equal(target.searchParams.get('code_challenge').length,43);assert.equal(target.searchParams.get('state').length,43);
   assert.equal(target.searchParams.get('redirect_uri'),'https://rookiecode.com/auth/callback');assert.match(cookie,/^__Host-lingji_oauth=/);assert.match(response.headers.get('set-cookie'),/Secure; HttpOnly; SameSite=Lax; Max-Age=600/);
   assert.equal(publishingConfigured(oauthEnv),true);assert.equal(publishingConfigured({...oauthEnv,GITHUB_CLIENT_SECRET:''}),false);
+});
+test('an independent session signing key survives OAuth credential rotation',async()=>{
+  const env={...oauthEnv,SITE_SESSION_SECRET:'local-session-key-'.repeat(3)};
+  const {target,cookie}=await loginFlow(env);
+  const result=await authentication(oauthRequest('/auth/callback?code=fixture&state='+target.searchParams.get('state'),cookie),env,async url=>
+    Response.json(url.endsWith('/access_token')?{access_token:'test',token_type:'bearer',scope:''}:{id:123,login:'RoyalLiang'}));
+  const session=result.headers.getSetCookie().find(value=>value.startsWith('__Host-lingji_publisher=')).split(';')[0];
+  const request=oauthRequest('/api/published',session);
+  assert.deepEqual(await publisher(request,{...env,GITHUB_CLIENT_SECRET:'rotated'.repeat(8)}),{id:'github:123'});
+  await assert.rejects(publisher(request,oauthEnv),{code:'publisher_login_required'});
 });
 test('OAuth validates the live immutable identity and creates only an eight-hour publisher session',async()=>{
   const {target,cookie}=await loginFlow();let calls=0;
@@ -198,7 +208,7 @@ test('deployment smoke verifies real snapshot reads and denies expiry/revocation
 });
 test('deployment recovers from a non-JSON 500 and confirms a committed final create before migrations',async t=>{
   const root=await mkdtemp(join(tmpdir(),'lingji-pages-deploy-'));t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(join(root,'apps/site'),{recursive:true});
-  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'test-secret',GITHUB_SHA:'b'.repeat(40),SITE_GITHUB_CLIENT_ID:'fixture-client-id',SITE_GITHUB_CLIENT_SECRET:'oauth-secret-'.repeat(4),PUBLISHER_GITHUB_ID:'123'},calls=[],commands=[];let creates=0,finalConfirmations=0;
+  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'test-secret',GITHUB_SHA:'b'.repeat(40),SITE_SESSION_SECRET:'local-session-secret-'.repeat(3),SHARE_TURNSTILE_SITE_KEY:'public-key',SHARE_TURNSTILE_SECRET_KEY:'check-secret',SITE_GITHUB_CLIENT_ID:'fixture-client-id',SITE_GITHUB_CLIENT_SECRET:'oauth-secret-'.repeat(4),PUBLISHER_GITHUB_ID:'123'},calls=[],commands=[];let creates=0,finalConfirmations=0;
   const fetcher=async(url,options={})=>{
     const path=new URL(url).pathname;assert.doesNotMatch(path,/\/r2\//,'R2 must stay disabled');calls.push([options.method || 'GET',path]);
     if(!path.startsWith('/client/v4/')){
@@ -219,12 +229,12 @@ test('deployment recovers from a non-JSON 500 and confirms a committed final cre
     }else if(path.endsWith('/d1/database') && options.method==='GET')result=[];
     else if(path.endsWith('/d1/database'))result={uuid:'database-id'};
     else if(path.endsWith('/query'))checksDenied=!JSON.parse(options.body).sql.startsWith('INSERT');
-    if(options.method==='PATCH'){const vars=JSON.parse(options.body).deployment_configs.production.env_vars;assert.deepEqual(vars.GITHUB_CLIENT_SECRET,{type:'secret_text',value:env.SITE_GITHUB_CLIENT_SECRET});}
+    if(options.method==='PATCH'){const vars=JSON.parse(options.body).deployment_configs.production.env_vars;assert.deepEqual(vars.SHARE_TURNSTILE_SECRET_KEY,{type:'secret_text',value:env.SHARE_TURNSTILE_SECRET_KEY});assert.deepEqual(vars.SITE_SESSION_SECRET,{type:'secret_text',value:env.SITE_SESSION_SECRET});assert.deepEqual(vars.GITHUB_CLIENT_SECRET,{type:'secret_text',value:env.SITE_GITHUB_CLIENT_SECRET});}
     return Response.json({success:true,result});
   };
   let checksDenied=false;
   const receipt=await deployPublicSite({env,root,fetcher,run:async(...args)=>commands.push(args)});
   assert.equal(receipt.url,origin);assert.equal(receipt.sha,env.GITHUB_SHA);assert.equal(receipt.deploymentId,'deployment','verify the canonical production deployment, never the latest preview');assert.equal(commands.length,2);assert.equal(creates,3);assert.equal(finalConfirmations,1,'even the last failed create must be read back');
   assert.equal(commands[1][1].includes('--config'),false,'Pages uses the standard project config path');
-  const config=JSON.parse(await readFile(join(root,'apps/site/wrangler.jsonc'),'utf8'));assert.equal(config.d1_databases[0].database_id,'database-id');assert.equal(config.vars.LINGJI_SITE_ID,'lingji-public-site-v1');assert.equal(JSON.stringify(config).includes('test-secret'),false);assert.equal(JSON.stringify(config).includes(env.SITE_GITHUB_CLIENT_SECRET),false);assert.equal(config.vars.PUBLIC_SITE_ORIGIN,'https://rookiecode.com');assert.equal('r2_buckets' in config,false);
+  const config=JSON.parse(await readFile(join(root,'apps/site/wrangler.jsonc'),'utf8'));assert.equal(config.d1_databases[0].database_id,'database-id');assert.equal(config.vars.LINGJI_SITE_ID,'lingji-public-site-v1');assert.equal(JSON.stringify(config).includes('test-secret'),false);assert.equal(JSON.stringify(config).includes(env.SITE_GITHUB_CLIENT_SECRET),false);assert.equal(config.vars.SHARE_TURNSTILE_SITE_KEY,'public-key');assert.equal(JSON.stringify(config).includes(env.SHARE_TURNSTILE_SECRET_KEY),false);assert.equal(JSON.stringify(config).includes(env.SITE_SESSION_SECRET),false);assert.equal(config.vars.PUBLIC_SITE_ORIGIN,'https://rookiecode.com');assert.equal('r2_buckets' in config,false);
 });

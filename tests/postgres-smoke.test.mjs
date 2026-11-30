@@ -29,7 +29,7 @@ test(
       async ({ apiBaseUrl, gatewayBaseUrl }) => {
         const health = await fetchHealth(apiBaseUrl);
         assert.equal(health.storage.backend, "postgres");
-        assert.equal(health.storage.databaseName, "tts");
+        assert.equal(health.storage.databaseName, decodeURIComponent(new URL(databaseUrl).pathname.slice(1)));
 
         const session = await createSession(apiBaseUrl, {
           title: "Postgres Smoke Flow"

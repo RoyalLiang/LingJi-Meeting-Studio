@@ -1,3 +1,4 @@
+import { databaseOpener, storageError } from '../local-database.ts';
 import { derivePurposeKey, seal, sealBinary, unseal, unsealBinary, type BinaryEnvelope, type EncryptedOperation, type Envelope, type Vault } from './vault';
 import { unpackLocalMobilePcm, wavHeader, WAV_PCM_LIMIT, type PackedLocalMobilePcm } from './mobile-pcm';
 
@@ -23,21 +24,14 @@ function request<T>(value: IDBRequest<T>) {
   });
 }
 
-let opening: Promise<IDBDatabase> | undefined;
-function database() {
-  if (!opening) {
-    const db = indexedDB.open('lingji-mobile-library', 1);
-    db.onupgradeneeded = () => {
-      db.result.createObjectStore('recordings');
-      db.result.createObjectStore('audio');
-    };
-    opening = request(db).then(value => {
-      value.onversionchange = () => { value.close(); opening = undefined; };
-      return value;
-    }, error => { opening = undefined; throw error; });
-  }
-  return opening;
-}
+const database = databaseOpener(() => {
+  const db = indexedDB.open('lingji-mobile-library', 1);
+  db.onupgradeneeded = () => {
+    db.result.createObjectStore('recordings');
+    db.result.createObjectStore('audio');
+  };
+  return db;
+});
 
 async function writeRecording(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording, sequence?: number, chunk?: BinaryEnvelope) {
   const metadata = sequence === undefined || sequence % 16 === 0
@@ -46,7 +40,7 @@ async function writeRecording(vault: Vault, root: Uint8Array<ArrayBuffer>, entry
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['recordings', 'audio'], 'readwrite', { durability: 'strict' });
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error || new Error('手机回听未保存'));
+    tx.onabort = () => reject(storageError(tx.error, '手机回听未保存'));
     if (metadata) tx.objectStore('recordings').put({ id: entry.id, ...metadata }, [vault.id, entry.id]);
     if (chunk && sequence !== undefined) tx.objectStore('audio').put(chunk, [vault.id, entry.id, sequence]);
   });
@@ -73,7 +67,7 @@ export async function deleteMobileRecording(vault: Vault, id: string, hide = tru
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['recordings', 'audio'], 'readwrite');
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error || new Error('无法删除本机录音'));
+    tx.onabort = () => reject(storageError(tx.error, '无法删除本机录音'));
     tx.objectStore('recordings').delete([vault.id, id]);
     const audio = tx.objectStore('audio');
     audio.delete(IDBKeyRange.bound([vault.id, id], [vault.id, id, []]));

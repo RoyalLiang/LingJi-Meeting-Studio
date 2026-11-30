@@ -16,11 +16,16 @@ function decode(value, max) {
   if (encodeShareBytes(bytes) !== value) fail();
   return bytes;
 }
-export function normalizeEncryptedEnvelope(input) {
+function decodeEnvelope(input) {
   if (!input || input.version !== 1 || Object.keys(input).sort().join(',') !== 'ciphertext,iv,version') fail();
-  if (decode(input.iv, 16).length !== 12) fail();
+  const iv = decode(input.iv, 16);
+  if (iv.length !== 12) fail();
   const bytes = decode(input.ciphertext, Math.ceil((MAX_ENCRYPTED_PLAINTEXT + 16) * 4 / 3));
   if (bytes.length < 17 || bytes.length > MAX_ENCRYPTED_PLAINTEXT + 16) fail();
+  return { iv, ciphertext: bytes };
+}
+export function normalizeEncryptedEnvelope(input) {
+  decodeEnvelope(input);
   return { version: 1, iv: input.iv, ciphertext: input.ciphertext };
 }
 function plaintext(input) {
@@ -41,13 +46,13 @@ export async function encryptShare(input) {
   return { token, revokeToken, key: encodeShareBytes(keyBytes), envelope: { version: 1, iv: encodeShareBytes(iv), ciphertext: encodeShareBytes(new Uint8Array(ciphertext)) } };
 }
 export async function decryptShare(input, keyText, token) {
-  const envelope = normalizeEncryptedEnvelope(input);
+  const envelope = decodeEnvelope(input);
   if (!SHARE_TOKEN.test(token) || !SHARE_TOKEN.test(keyText)) fail();
   const keyBytes = decode(keyText, 43);
   if (keyBytes.length !== 32) fail();
   try {
     const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['decrypt']);
-    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(envelope.iv, 16), additionalData: encoder.encode(`lingji-share-v1:${token}`) }, key, decode(envelope.ciphertext, 1000000));
+    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: envelope.iv, additionalData: encoder.encode(`lingji-share-v1:${token}`) }, key, envelope.ciphertext);
     return normalizePublishedContent(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
   } catch { throw new ShareContentError('share_decryption_failed', 400); }
 }

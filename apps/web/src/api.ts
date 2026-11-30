@@ -169,7 +169,7 @@ const messages: Record<string, string> = {
   invalid_meeting_automation: '请至少选择浏览器或飞书作为联动目标。',
   invalid_provider_url: '地址格式不正确。语音使用 wss://，纪要使用 https://。',
   invalid_learning_service_config: '请同时填写 SSH 主机和远端绝对目录，或将两项都留空。',
-  encrypted_share_unavailable: '加密分享服务暂不可用，请保留当前页面并重试。',
+  encrypted_share_check_required: '请完成人机校验，然后重试刚才的分享操作。', encrypted_share_unavailable: '加密分享服务暂不可用，请保留当前页面并重试。',
   encrypted_share_missing: '分享服务尚未确认撤销，请保留本机数据并稍后重试。',
   encrypted_share_limit: '分享服务已达临时限额，请稍后重试。',
   encrypted_share_conflict: '分享请求已变化，请重新选择范围并确认。',

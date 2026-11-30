@@ -87,7 +87,7 @@ export async function createLiveFieldStore({ pool, sqliteStore, postgresStore, t
         const source=record.sources.find(item=>item.id===selector.sourceId);
         if (record.generation!==selector.generation || source?.asr?.fence!==selector.fence || source.asr.state!=='running') return {};
         const needsFirst=selector.preview?.value?.text && source.asr.runtime?.firstUiReadyMs===undefined;
-        const selected=selector.chunkKey || needsFirst ? yield select(`SELECT position,data FROM record_collections WHERE record_id=$1 AND field='chunks' AND ${json('sourceId')}=$2 AND ${json('epoch')}=$3 AND ${json('sequence')}=$4`,[id,source.id,source.epoch,pool?String(selector.sequence??0):(selector.sequence??0)]) : [];
+        const selected=selector.chunkKey || needsFirst ? yield select(`SELECT position,data FROM record_collections WHERE record_id=$1 AND field='chunks' AND ${json('sourceId')}=$2 AND ${json('epoch')}=$3 AND ${pool ? `(${json('sequence')})::bigint` : json('sequence')}=$4`,[id,source.id,source.epoch,selector.sequence??0]) : [];
         record.chunks=selected.map(decode);
         const beforeSource=JSON.stringify(source.asr), beforeChunks=JSON.stringify(record.chunks);
         if (selector.preview) updateTranscriptPreview(record,source.id,selector.fence,selector.preview.value,selector.preview.runtime,selector.generation);

@@ -41,6 +41,7 @@ struct Capture {
     stop: Arc<AtomicBool>,
     discard: Arc<AtomicBool>,
     receiver: Arc<PacketQueue>,
+    captured_samples: Arc<AtomicU64>,
     armed: Arc<AtomicBool>,
     processing: Arc<Mutex<Option<dsp::Processor>>>,
     binding: Mutex<Option<serde_json::Value>>,
@@ -250,7 +251,12 @@ where
     let failure = error.clone();
     let failed = stop.clone();
     let warned = AtomicBool::new(false);
-    device.build_input_stream(*config, move |data: &[T], _| { if !armed.load(Ordering::Acquire) { return; } queue_input(&sender, data, &error, &stop); }, move |e| { handle_stream_error(e, &failure, &failed, &warned, &rebuild); }, None)
+    let channels = usize::from(config.channels).max(1);
+    let input_limit = (65_536 / channels) * channels;
+    device.build_input_stream(*config, move |data: &[T], _| {
+        if !armed.load(Ordering::Acquire) { return; }
+        for block in data.chunks(input_limit) { queue_input(&sender, block, &error, &stop); }
+    }, move |e| { handle_stream_error(e, &failure, &failed, &warned, &rebuild); }, None)
         .map_err(|e| e.to_string())
 }
 
@@ -312,6 +318,7 @@ impl Captures {
                 stop: stop.clone(),
                 discard: discard.clone(),
                 receiver,
+                captured_samples: Arc::new(AtomicU64::new(0)),
                 processing: processing.clone(), armed: armed.clone(), binding: Mutex::new(None), native_pending: AtomicBool::new(false), native_bound: AtomicBool::new(false), native_purged: AtomicBool::new(false), user_disabled: AtomicBool::new(false),
                 error: error.clone(),
             }),
@@ -377,6 +384,7 @@ impl Captures {
         let receiver = packets.clone();
         let armed = Arc::new(AtomicBool::new(armed_initially));
         let processing=Arc::new(Mutex::new(None));
+        let captured_samples=Arc::new(AtomicU64::new(0));
         let (ready, started) = mpsc::sync_channel(1);
         sessions.insert(
             id.clone(),
@@ -385,6 +393,7 @@ impl Captures {
                 stop: stop.clone(),
                 discard: discard.clone(),
                 receiver,
+                captured_samples: captured_samples.clone(),
                 processing: processing.clone(), armed: armed.clone(), binding: Mutex::new(None), native_pending: AtomicBool::new(false), native_bound: AtomicBool::new(false), native_purged: AtomicBool::new(false), user_disabled: AtomicBool::new(false),
                 error: error.clone(),
             }),
@@ -497,7 +506,12 @@ impl Captures {
                 while !worker_stop.load(Ordering::Acquire) && !rebuild.load(Ordering::Acquire) {
                     if let Err(message)=stream.check(){*worker_error.lock().unwrap()=Some(message);worker_stop.store(true,Ordering::Release);}
                     match frames.recv_timeout(Duration::from_millis(200)) {
-                        Ok(data) => {pipeline.set_processing(processing.lock().unwrap().take());send_packets(&packets, pipeline.push(&data)?)?;},
+                        Ok(data) => {
+                                pipeline.set_processing(processing.lock().unwrap().take());
+                                let ready=pipeline.push(&data)?;
+                                captured_samples.store(pipeline.captured_samples(),Ordering::Release);
+                                send_packets(&packets,ready)?;
+                            },
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(_) => break,
                     }
@@ -610,7 +624,8 @@ impl Captures {
         sessions.into_iter().filter_map(|session| {
             let binding = session.binding.lock().unwrap().clone()?;
             if binding.get("recordId").and_then(|value| value.as_str()) != Some(record_id) { return None; }
-            Some(native_timeline_end(&binding["source"], session.receiver.progress().0))
+            let samples=session.captured_samples.load(Ordering::Acquire).max(session.receiver.progress().0);
+            Some(native_timeline_end(&binding["source"], samples))
         }).max().unwrap_or(0)
     }
     pub fn bind_direct(&self, id: &str, root: &std::path::Path, binding: serde_json::Value) -> Result<(), String> {

@@ -24,7 +24,7 @@ v0.1.36 使用请求内整数索引传输转录引用，来源、说话人和历
 
 ## 复现实验
 
-在具有本地 `v0.1.35` 标签的源码 checkout 中运行：
+在包含 `v0.1.35` 发布提交 `7b8e6c4d` 的源码 checkout 中运行：
 
 ```sh
 node scripts/benchmark-minutes-efficiency.mjs

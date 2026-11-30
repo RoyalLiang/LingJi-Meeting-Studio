@@ -91,6 +91,7 @@ export async function createRecordServer(options = {}) {
   const repo = options.repo || await createRepository(options); const nativeAudio = options.localAccount && options.nativeInstance ? await createNativeAudio(repo, { instanceId: options.nativeInstance }) : null;
   await nativeAudio?.idle();
   const syncOrigin = options.localAccount ? null : privateSyncOrigin(options.syncOrigin ?? process.env.RECORD_SYNC_ORIGIN);
+  const canManageSettings = user => (options.localAccount && user.email === 'local@device.invalid') || canConfigure(user);
   const auth = await createAuth(repo, { seedDevelopment: !options.repo, ...options, trackDevices: Boolean(syncOrigin) });
   if (syncOrigin && process.env.NODE_ENV === 'production') {
     requireThat(repo.backend === 'postgres', 'private_sync_postgres_required', 500);
@@ -279,29 +280,29 @@ export async function createRecordServer(options = {}) {
       if (path === '/api/auth/logout' && req.method === 'POST') {
         await auth.logout(user, req); send(res, 200, { ok: true }, { 'Set-Cookie': auth.clear() }); return;
       }
-      if (path === '/api/diagnostics/traces' && req.method === 'GET') { requireThat(canConfigure(user), 'configuration_admin_required', 403); send(res,200,telemetry.snapshot()); return; }
+      if (path === '/api/diagnostics/traces' && req.method === 'GET') { requireThat(canManageSettings(user), 'configuration_admin_required', 403); send(res,200,telemetry.snapshot()); return; }
       if (path === '/api/learning/status' && req.method === 'GET') {
         const enabled = await learningEnabled(), supported = repo.backend === 'sqlite';
         send(res, 200, { enabled, ...(enabled && supported ? learningService.read() : { available:false, status:'disabled', checkedAt:null }) }); return;
       }
       if (path === '/api/bootstrap' && req.method === 'GET') {
       if (syncOrigin) await auth.identifyDevice(user, req);
-        send(res, 200, { email: user.email, csrf: auth.csrf(user), audioTransport: 'pcm-v1', nativeAudioTransport: nativeAudio ? 'native-file-v1' : null, audioMinutesDefault:user.autoAudioMinutes===true, localAccount: Boolean(options.localAccount), learning:{enabled:await learningEnabled(),...learningService.snapshot()}, meetingAutomation:meetingAutomationConfig(await readConfig(repo.root)), providers: providerStatus(await readConfig(repo.root)), limits: { maxMinutes: null, maxRecords: 200, maxChunkSeconds: 15 }, storage: repo.backend, canConfigure: canConfigure(user), ...(desktopSync || syncOrigin?.host === req.headers.host ? { privateSync: true } : {}) }); return;
+        send(res, 200, { email: user.email, csrf: auth.csrf(user), audioTransport: 'pcm-v1', nativeAudioTransport: nativeAudio ? 'native-file-v1' : null, audioMinutesDefault:user.autoAudioMinutes===true, localAccount: Boolean(options.localAccount), learning:{enabled:await learningEnabled(),...learningService.snapshot()}, meetingAutomation:meetingAutomationConfig(await readConfig(repo.root)), providers: providerStatus(await readConfig(repo.root)), limits: { maxMinutes: null, maxRecords: 200, maxChunkSeconds: 15 }, storage: repo.backend, canConfigure: canManageSettings(user), ...(desktopSync || syncOrigin?.host === req.headers.host ? { privateSync: true } : {}) }); return;
       }
       if(path==='/api/settings/audio-backup'){
-        requireThat(canConfigure(user),'configuration_admin_required',403);
+        requireThat(canManageSettings(user),'configuration_admin_required',403);
         if(req.method==='GET'){send(res,200,await audioBackupSettings(repo,user.id));return;}
         if(req.method==='PUT'){try{send(res,200,await saveAudioBackupSettings(repo,user.id,await readBody(req,10000)));}catch(error){if(error instanceof DomainError)throw error;throw new DomainError('audio_backup_directory_unwritable',400);}return;}
         throw new DomainError('not_found',404);
       }
       if (path === '/api/settings/network-proxy') {
-        requireThat(canConfigure(user), 'configuration_admin_required', 403);
+        requireThat(canManageSettings(user), 'configuration_admin_required', 403);
         if (req.method === 'GET') { send(res, 200, await proxySettings(repo.root)); return; }
         if (req.method === 'PUT') { send(res, 200, await saveProxySettings(repo.root, await readBody(req, 10000))); return; }
         throw new DomainError('not_found', 404);
       }
       if (path === '/api/settings/providers/test' && req.method === 'POST') {
-        requireThat(canConfigure(user), 'configuration_admin_required', 403);
+        requireThat(canManageSettings(user), 'configuration_admin_required', 403);
         const {kind} = await readBody(req, 1000), config = await readConfig(repo.root);
         requireThat(['asr', 'minutes'].includes(kind), 'invalid_provider_test', 400);
         if (kind === 'asr') await transcribe(Buffer.alloc(6400), {language:'zh',realtimeAudioConsent:true}, {}, config);
@@ -311,7 +312,7 @@ export async function createRecordServer(options = {}) {
         send(res, 200, {message: '连接测试通过。真实会议识别质量仍需试录核对。'}); return;
       }
       if (path === '/api/settings/providers') {
-        requireThat(canConfigure(user), 'configuration_admin_required', 403);
+        requireThat(canManageSettings(user), 'configuration_admin_required', 403);
         if (req.method === 'GET') { send(res, 200, { values: {...publicConfig(await readConfig(repo.root)),AUTO_AUDIO_MINUTES:String(user.autoAudioMinutes===true)} }); return; }
         if (req.method === 'PUT') {
         const input=await readBody(req,20000),audioDefault=input.AUTO_AUDIO_MINUTES;

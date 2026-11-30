@@ -188,7 +188,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       const levels = Array.from({ length: waveSize }, () => .15);
       const systemPacket = system ? new Uint8Array(MOBILE_PCM_BYTES) : null;
       let systemBuffered = 0;
-      let size = offset * 2, ending = false, finished = false, deadline = 0, capturePaused = false;
+      let size = offset * 2, ending = false, finished = false, deadline = 0, capturePaused = false, systemSilenced = false;
       let displayedSeconds = Math.floor(size / MOBILE_PCM_BYTES), latestLevel = 0;
       setElapsed(displayedSeconds);
       const updateElapsed = (bytes: number) => {
@@ -356,7 +356,13 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           }
           if (data.startsWith('status:')) {
             if (document.hidden || ending) return;
-            const [, bytes, rms] = data.split(':');
+            const [, bytes, rms, inputState] = data.split(':');
+            if (inputState && (inputState === 'silenced') !== systemSilenced) {
+              const silenced = inputState === 'silenced';
+              systemSilenced = silenced;
+              const message = '麦克风正被系统静音，恢复后会继续录音';
+              setError(previous => silenced ? message : previous === message ? '' : previous);
+            }
             updateElapsed(Number(bytes));
             onAudio({ type: 'meter', value: Number(rms) });
             return;

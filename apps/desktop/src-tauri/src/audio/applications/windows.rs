@@ -67,7 +67,7 @@ fn run(selected:Target,sender:SyncSender<Vec<f32>>,error:Arc<Mutex<Option<String
   if data.is_null()&&!silent&&count>0 {let _=unsafe{capture.ReleaseBuffer(count)};return Err("应用声音数据不可用，请重新接入此音源。".into());}
   if armed.load(Ordering::Acquire)&&count>0{
    let input=if silent{vec![0.0;count as usize*2]}else{unsafe{std::slice::from_raw_parts(data.cast::<i16>(),count as usize*2)}.iter().map(|sample|*sample as f32/32768.0).collect()};
-   super::super::queue_input(&sender,&input,&error,&stop);
+   for block in input.chunks(65_536) { super::super::queue_input(&sender,block,&error,&stop); }
   }
   unsafe{capture.ReleaseBuffer(count)}.map_err(|_|"应用声音缓冲已失效，请重新接入此音源。")?;
  }

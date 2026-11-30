@@ -13,13 +13,13 @@ function limit(request) {
   if (value.count >= 120 || (!requests.has(key) && requests.size >= 10000)) throw new ShareContentError('share_upload_limit', 429);
   value.count++; requests.set(key, value);
 }
-async function input(request) {
+async function input(request, maxBytes = MAX_PUBLISHED_BYTES) {
   if (!request.headers.get('content-type')?.startsWith('application/json')) throw new ShareContentError('invalid_encrypted_share', 400);
   const reader = request.body?.getReader();
   if (!reader) throw new ShareContentError('invalid_encrypted_share', 400);
   const chunks = []; let size = 0;
   try {
-    for (;;) { const part = await reader.read(); if (part.done) break; size += part.value.byteLength; if (size > MAX_PUBLISHED_BYTES) throw new ShareContentError('share_too_large', 413); chunks.push(part.value); }
+    for (;;) { const part = await reader.read(); if (part.done) break; size += part.value.byteLength; if (size > maxBytes) throw new ShareContentError('share_too_large', 413); chunks.push(part.value); }
     const bytes = new Uint8Array(size); let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
     try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { throw new ShareContentError('invalid_encrypted_share', 400); }
@@ -31,8 +31,47 @@ function insertShare(db, { id, requestId, tokenHash, revokeHash, creatorHash, pa
   return db.prepare('INSERT INTO encrypted_shares (id,request_id,token_hash,revoke_hash,creator_hash,payload,payload_hash,created_at,expires_at,revoked_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM encrypted_shares WHERE creator_hash=? AND created_at>?)<20 AND (SELECT COUNT(*) FROM encrypted_shares WHERE created_at>?)<2000').bind(id, requestId, tokenHash, revokeHash, creatorHash, payload, payloadHash, now, now + 86400000, revoked, creatorHash, now - 3600000, now - 86400000).run();
 }
 
+function checkEnabled(env) {
+  if (!env.SHARE_TURNSTILE_SITE_KEY && !env.SHARE_TURNSTILE_SECRET_KEY) return false;
+  requireThat(/^[a-zA-Z0-9_-]{1,100}$/.test(env.SHARE_TURNSTILE_SITE_KEY || '') && env.SHARE_TURNSTILE_SECRET_KEY, 'share_check_unavailable', 503);
+  return true;
+}
+async function requireCheck(env, db, requestId, token, now) {
+  if (!checkEnabled(env)) return;
+  const id = await hash(requestId + ':' + token);
+  const grant = await db.prepare('SELECT 1 FROM encrypted_share_checks WHERE id=? AND expires_at>?').bind(id, now).first();
+  requireThat(grant, 'share_check_required', 428);
+}
+async function checkPage(request, env, id) {
+  requireThat(checkEnabled(env) && env.DB, 'not_found', 404);
+  if (request.method === 'GET') {
+    const body = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>验证分享 · 聆记</title><style>html{color-scheme:light dark}body{max-width:28rem;margin:12vh auto;padding:1.25rem;font:1rem/1.55 system-ui}button{font:inherit;padding:.5rem 1rem}</style><main><h1>验证分享</h1><div id="verification" data-sitekey="${env.SHARE_TURNSTILE_SITE_KEY}"></div><p role="status" aria-live="polite"></p><button hidden>重新验证</button><noscript>请启用 JavaScript 后重试。</noscript></main><script src="/share-check.js"></script><script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=showShareCheck&amp;render=explicit" defer></script></html>`;
+    return new Response(body, { headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" } });
+  }
+  requireThat(request.method === 'POST', 'not_found', 404);
+  limit(request);
+  const token = (await input(request, 4096))?.token;
+  requireThat(typeof token === 'string' && token.length > 0 && token.length <= 2048);
+  let result;
+  try {
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST', body: new URLSearchParams({ secret: env.SHARE_TURNSTILE_SECRET_KEY, response: token }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (response.ok) result = await response.json();
+  } catch { /* Never grant a check when verification is unavailable. */ }
+  requireThat(result, 'share_check_unavailable', 503);
+  requireThat(result.success === true && result.hostname === new URL(request.url).hostname &&
+    result.action === 'encrypted_share' && result.cdata === id, 'share_check_failed', 403);
+  const db = env.DB.withSession('first-primary'), now = Date.now();
+  await db.prepare('DELETE FROM encrypted_share_checks WHERE expires_at<=?').bind(now).run();
+  await db.prepare('INSERT INTO encrypted_share_checks(id,expires_at) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at').bind(id, now + 300000).run();
+  return json({ verified: true });
+}
 export async function encryptedShareRoute(request, env) {
   const path = new URL(request.url).pathname;
+  const check = /^\/share-check\/([a-f0-9]{64})$/.exec(path);
+  if (check) return checkPage(request, env, check[1]);
   if (/^\/s\/[A-Za-z0-9_-]{43}$/.test(path) && request.method === 'GET') {
     const asset = await env.ASSETS.fetch(new Request(new URL('/encrypted.html', request.url)));
     return new Response(asset.body, { status: asset.status, headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", 'Permissions-Policy': 'microphone=(), camera=()' } });
@@ -55,6 +94,7 @@ export async function encryptedShareRoute(request, env) {
       return json({ id: row.id, path: `/s/${value.token}`, expires: row.expires_at });
     };
     const existing = await find(); if (existing) return reply(existing);
+    await requireCheck(env, db, value.requestId, value.token, now);
     const id = crypto.randomUUID(), expires = now + 86400000;
     // Quotas and insertion share one SQLite statement, including across Worker instances.
     try {
@@ -79,6 +119,7 @@ export async function encryptedShareRoute(request, env) {
     requireThat(value && SHARE_TOKEN.test(value.revokeToken) && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value.requestId), 'not_found', 404);
     const revokeHash = await hash(value.revokeToken);
     if (!row) {
+      await requireCheck(env, db, value.requestId, match[1], now);
       let limited = false;
       try { const result = await insertShare(db, { id: crypto.randomUUID(), requestId: value.requestId, tokenHash, revokeHash, creatorHash: await hash(request.headers.get('cf-connecting-ip') || 'unknown'), payload: null, payloadHash: '', now, revoked: now }); limited = !result.meta.changes; } catch { /* Reconcile a racing create or a committed tombstone before reporting success. */ }
       row = await find();

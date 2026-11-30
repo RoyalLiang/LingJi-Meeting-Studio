@@ -23,8 +23,8 @@ async function ownedSegment(repo, owner, scope, input) {
   requireThat(segment?.revision === input.revision && segment.sourceId !== 'text-import', 'voiceprint_source_changed', 409);
   return { record, segment };
 }
-async function clipFor(repo, owner, scope, input) {
-  const { record, segment } = await ownedSegment(repo, owner, scope, input), source = record.sources.find(source => source.id === segment.sourceId);
+async function clipFor(repo, {record, segment}) {
+  const source = record.sources.find(source => source.id === segment.sourceId);
   requireThat(source && !segment.overlappingSpeech, 'voiceprint_audio_unavailable', 409);
   const start = Math.round((segment.startMs - (source.timelineOffsetMs || 0)) * 16), end = Math.round((segment.endMs - (source.timelineOffsetMs || 0)) * 16);
   requireThat(Number.isSafeInteger(start) && start >= 0 && end - start >= 32000 && end - start <= 480000, 'voiceprint_clip_duration', 400);
@@ -56,14 +56,14 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
     requireThat(!value || value.kind === 'voiceprints' && value.owner === owner && value.scope === scope, 'voiceprint_not_found', 404);
     return value;
   }
-  async function embedding(owner, scope, input) {
+  async function embedding(owner, scope, input, source) {
     const config = await readConfig(repo.root); requireThat(localSpeakersConfigured(config), 'voiceprint_unavailable', 503);
-    const pcm = await clipFor(repo, owner, scope, input);
+    const pcm = await clipFor(repo, source ?? await ownedSegment(repo, owner, scope, input));
     const result = await infer(pcm, config, { metadata: true, embedding: true }), vector = normalizedVoice(result.embedding);
     requireThat(vector, 'voiceprint_unavailable', 503);
-    await ownedSegment(repo, owner, scope, input); return vector;
+    const {record}=await ownedSegment(repo, owner, scope, input); return {vector,record};
   }
-    const banks=async owner=>(await repo.list('voiceprints')).filter(bank=>bank.owner===owner);
+    const banks=owner=>repo.list('voiceprints',owner);
   const globalId=voiceprintEntryId;
   const globalEntry=(bank,entry)=>({...publicEntry(entry),id:globalId(bank,entry),global:!entry.recognitionDisabled&&(bank.scope==='all'||entry.consentVersion===2)});
   const findGlobal=async(owner,id)=>{for(const bank of await banks(owner)){const entry=bank.entries.find(entry=>globalId(bank,entry)===id);if(entry)return {bank,entry};}return null;};
@@ -75,18 +75,18 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
     return listGlobal(owner);
   }
   async function matchGlobal(owner,input){
-    const {record}=await ownedSegment(repo,owner,'all',input);let scope=record.workspaceId||'inbox';
+    const source=await ownedSegment(repo,owner,'all',input);let scope=source.record.workspaceId||'inbox';
     const allowed=(bank,entry)=>!entry.recognitionDisabled&&(bank.scope==='all'||entry.consentVersion===2||bank.scope===scope);
     const values=(await banks(owner)).flatMap(bank=>bank.entries.filter(entry=>allowed(bank,entry)).map(entry=>({bank,entry})));if(!values.length)return {matches:[]};
-    const vector=await embedding(owner,'all',input),store=await secretStore(),matches=values.map(({bank,entry})=>{let value;try{value=store.open(`${bank.id}:${entry.id}`,entry.sealed);}catch{requireThat(false,'voiceprint_storage_invalid',503);}const saved=normalizedVoice(value.vector);requireThat(saved&&value.model===LOCAL_SPEAKER_MODEL,'voiceprint_storage_invalid',503);return {id:globalId(bank,entry),personId:entry.personId,name:entry.name,identity:JSON.stringify([entry.sealed,entry.fingerprint,entry.name]),similarity:Math.round(voiceSimilarity(vector,saved)*1000)/1000};}).filter(entry=>entry.similarity>=0.6).sort((a,b)=>b.similarity-a.similarity);
-    const {record:latest}=await ownedSegment(repo,owner,'all',input);scope=latest.workspaceId||'inbox';const active=new Map((await banks(owner)).flatMap(bank=>bank.entries.filter(entry=>allowed(bank,entry)).map(entry=>[globalId(bank,entry),JSON.stringify([entry.sealed,entry.fingerprint,entry.name])])));return {matches:matches.filter(entry=>active.get(entry.id)===entry.identity).filter((entry,index,values)=>values.findIndex(other=>(other.personId||other.id)===(entry.personId||entry.id))===index).slice(0,3).map(({identity:_identity,...entry})=>entry)};
+    const {vector,record:latest}=await embedding(owner,'all',input,source),store=await secretStore(),matches=values.map(({bank,entry})=>{let value;try{value=store.open(`${bank.id}:${entry.id}`,entry.sealed);}catch{requireThat(false,'voiceprint_storage_invalid',503);}const saved=normalizedVoice(value.vector);requireThat(saved&&value.model===LOCAL_SPEAKER_MODEL,'voiceprint_storage_invalid',503);return {id:globalId(bank,entry),personId:entry.personId,name:entry.name,identity:JSON.stringify([entry.sealed,entry.fingerprint,entry.name]),similarity:Math.round(voiceSimilarity(vector,saved)*1000)/1000};}).filter(entry=>entry.similarity>=0.6).sort((a,b)=>b.similarity-a.similarity);
+    scope=latest.workspaceId||'inbox';const active=new Map((await banks(owner)).flatMap(bank=>bank.entries.filter(entry=>allowed(bank,entry)).map(entry=>[globalId(bank,entry),JSON.stringify([entry.sealed,entry.fingerprint,entry.name])])));return {matches:matches.filter(entry=>active.get(entry.id)===entry.identity).filter((entry,index,values)=>values.findIndex(other=>(other.personId||other.id)===(entry.personId||entry.id))===index).slice(0,3).map(({identity:_identity,...entry})=>entry)};
   }
   async function clip(owner,input){
     requireThat(input&&typeof input==='object'&&!Array.isArray(input)&&(!input.id||uuid.test(input.id)),'invalid_voiceprint',400);
     const found=input.id?await findGlobal(owner,input.id):null;if(input.id)requireThat(found,'voiceprint_not_found',404);
     const reference=found?.entry.source||input;
     const check=async()=>{if(found)requireThat(!(await vault(owner,'all'))?.deletedPeople?.includes(found.entry.personId||globalId(found.bank,found.entry)),'voiceprint_not_found',404);const {record}=await ownedSegment(repo,owner,'all',reference);requireThat(record.retainAudio&&!record.audioPurged&&!record.audioCleanup,'voiceprint_audio_unavailable',409);};
-    await check();const pcm=await clipFor(repo,owner,'all',reference);await check();
+    await check();const pcm=await clipFor(repo,await ownedSegment(repo,owner,'all',reference));await check();
     if(found){const latest=await findGlobal(owner,input.id);requireThat(latest?.bank.id===found.bank.id&&latest.entry.sealed===found.entry.sealed,'voiceprint_not_found',404);}
     return pcm;
   }
@@ -121,7 +121,7 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
         await ownedSegment(repo,owner,scope,input);
         return scope==='all'?globalEntry(value,sameSample):publicEntry(sameSample);
       }
-      const vector = await embedding(owner, scope, input), store = await secretStore();
+      const {vector} = await embedding(owner, scope, input), store = await secretStore();
       const entry = { id: input.requestId, name, personId:input.personId, origin:input.origin, fingerprint, model: LOCAL_SPEAKER_MODEL, createdAt: new Date().toISOString(), consentVersion: scope==='all'?2:1, source: { recordId: input.recordId, segmentId: input.segmentId, revision: input.revision }, ...(autoLearnKey?{automatic:true}:{}), sealed: store.seal(`${value.id}:${input.requestId}`, { model: LOCAL_SPEAKER_MODEL, vector }) };
       await repo.changeMany([...new Set([value.id, input.recordId,global.id,...(input.personId?[input.personId]:[])])], records => {
         const current = records.find(record => record.id === value.id), source = records.find(record => record.id === input.recordId);
@@ -142,7 +142,7 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
       if(scope==='all')return matchGlobal(owner,input);
       const value = await vault(owner, scope);
       if (!value?.entries.some(entry=>!entry.recognitionDisabled)) return { matches: [] };
-      const vector = await embedding(owner, scope, input), store = await secretStore();
+      const {vector} = await embedding(owner, scope, input), store = await secretStore();
       const matches = value.entries.filter(entry=>!entry.recognitionDisabled).map(entry => {
         let payload; try { payload = store.open(`${value.id}:${entry.id}`, entry.sealed); } catch { requireThat(false, 'voiceprint_storage_invalid', 503); }
         const known = normalizedVoice(payload.vector); requireThat(payload.model === LOCAL_SPEAKER_MODEL && known, 'voiceprint_storage_invalid', 503);

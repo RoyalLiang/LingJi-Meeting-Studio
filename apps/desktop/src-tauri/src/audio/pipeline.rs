@@ -186,6 +186,10 @@ impl Pipeline {
         result
     }
 
+    pub fn captured_samples(&self) -> u64 {
+        u64::from(self.offset) + self.output.len() as u64
+    }
+
     pub fn flush(&mut self) -> Result<Vec<Vec<u8>>, String> {
         self.process(true)?;
         if let Some(processor)=&mut self.processing {self.output.extend(processor.push(&[],true)?);}
@@ -211,6 +215,17 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timeline_includes_pcm_before_the_first_and_next_packet() {
+        let mut pipe=Pipeline::new(16_000,1).unwrap();
+        assert!(pipe.push(&[0.0;1600]).unwrap().is_empty());
+        assert_eq!(pipe.captured_samples(),1600);
+        assert_eq!(pipe.push(&[0.0;6400]).unwrap().len(),1);
+        assert_eq!(pipe.captured_samples(),8000);
+        pipe.reconfigure(16_000,2).unwrap();
+        assert_eq!(pipe.captured_samples(),8000);
+    }
+
     #[test]
     fn dsp_preserves_packet_fences_and_short_tail_across_device_rebuild() {
         let mut pipe=Pipeline::new(48_000,2).unwrap().with_microphone_filter();

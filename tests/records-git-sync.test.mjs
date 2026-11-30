@@ -636,3 +636,15 @@ test('meeting archive filenames retain title and configured date with separate i
   const h=await fixture(t);await h.sync.save('owner',h.policy);const r=await h.record('PSA 方案评审');h.respond(r);const job=await h.sync.start('owner',r.id);assert.equal((await settled(h.sync,job.id)).status,'succeeded');const stored=await h.repo.get(job.id);
   assert.match(stored.filePath,/\/[a-f0-9]{12}\/PSA 方案评审-\d{4}-\d{2}-\d{2}\.md$/);assert.ok(stored.files[stored.filePath]);
 });
+
+test('catalog retries a short GitLab Retry-After once on a read', async () => {
+  const {createGitlab} = await import('../services/records/src/integrations/gitlab.mjs');
+  let reads = 0;
+  const git = createGitlab({request:async () => {
+    reads++;
+    if (reads === 1) return {status:429, headers:{'retry-after':'0'},text:''};
+    return {status:200, headers:{},text:JSON.stringify(reads === 2 ? {id:1,full_path:'team'} : [])};
+  }});
+  await git.catalog({root:'https://git.example.com/team'});
+  assert.equal(reads,3);
+});

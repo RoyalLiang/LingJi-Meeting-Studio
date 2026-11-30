@@ -109,8 +109,13 @@ for (const protocol of ['chat-completions','responses']) {
     const item = detail.minutes.sections[0].items[0];
     assert.equal(item.text.includes('275'),!unsupported);
     assert.ok(item.evidence.some(ref=>ref.segmentId===detail.segments[0].id && ref.revision===detail.segments[0].revision));
+    const index = await app.repo.get('meeting-screenshots:'+meeting.id);
+    assert.equal(index.frames[0].jpeg,undefined);
+    const imageId = index.frames[0].imageId;
+    assert.equal((await app.repo.get(imageId)).jpeg,jpeg);
     await request(path,'DELETE');
     await runCycle(app.repo);
     assert.deepEqual((await app.repo.get('meeting-screenshots:'+meeting.id)).frames,[]);
+      assert.equal((await app.repo.get(imageId)).jpeg,undefined);
   });
 }

@@ -289,7 +289,7 @@ export async function createAuth(repo, options = {}) {
     const email = process.env.RECORD_DEV_EMAIL || 'dev@local.test';
     if (!await repo.get(`user:${digest(email.trim().toLowerCase())}`)) {
       const salt = randomBytes(16).toString('hex');
-      await repo.insert({ id: `user:${digest(email.trim().toLowerCase())}`, kind: 'user', email: email.trim().toLowerCase(), salt, password: await passwordHash(process.env.RECORD_DEV_PASSWORD || 'LocalMeeting2026!', salt), authVersion: 1 });
+      await repo.insert({ id: `user:${digest(email.trim().toLowerCase())}`, kind: 'user', email: email.trim().toLowerCase(), seededConfigAdmin: true, salt, password: await passwordHash(process.env.RECORD_DEV_PASSWORD || 'LocalMeeting2026!', salt), authVersion: 1 });
     }
   }
   if (options.localAccount) {

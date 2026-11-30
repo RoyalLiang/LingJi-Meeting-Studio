@@ -52,6 +52,7 @@ export async function saveMeetingScreenshot(repo, record, owner, input) {
     }
   }
   const sha256 = digest(bytes);
+  let image;
   return repo.changeMany([record.id, id], rows => {
     const current = rows.find(row => row.id === record.id);
     const images = rows.find(row => row.id === id);
@@ -62,23 +63,39 @@ export async function saveMeetingScreenshot(repo, record, owner, input) {
         (!previous || now - previous.acceptedAt >= 10000)) {
       const atMs = Math.max(0, now - Date.parse(session.startedAt)) + (session.timelineOffsetMs || 0);
       const revision = (current.visualRevision || 0) + 1;
-      images.frames.push({revision, atMs, acceptedAt:now, sha256, jpeg:input.jpeg});
+      image = {id:id + ':' + revision, kind:'meeting-screenshot-frame', owner, recordId:record.id, jpeg:input.jpeg};
+      images.frames.push({revision, atMs, acceptedAt:now, sha256, imageId:image.id});
       current.visualRevision = revision;
       emit(current, 'screenshots.saved', {count:images.frames.length});
     }
     return {count:images.frames.length, full:images.frames.length >= limit};
-  });
+  }, {insert:() => image});
 }
 
 export async function cleanMeetingScreenshots(repo, recordId) {
   const id = idFor(recordId);
-  if (await repo.get(id)) await repo.change(id, row => { row.frames = []; }, {returnRecord:false});
+  const manifest = await repo.get(id);
+  if (!manifest) return;
+  const frames = manifest.frames.filter(frame => frame.imageId).map(frame => frame.imageId);
+  await repo.changeMany([id, ...frames], rows => {
+    for (const row of rows) {
+      if (row.id === id) row.frames = [];
+      else delete row.jpeg;
+    }
+    return true;
+  });
 }
 
 export async function meetingScreenshotFrames(repo, record, through) {
   const images = await repo.get(idFor(record.id));
-  return images?.owner === record.owner && images.recordId === record.id
-    ? images.frames.filter(frame => frame.revision <= through) : [];
+  if (images?.owner !== record.owner || images.recordId !== record.id) return [];
+  return Promise.all(images.frames.filter(frame => frame.revision <= through).map(async frame => {
+    if (!frame.imageId) return frame;
+    const {imageId,...metadata} = frame;
+    const image = await repo.get(imageId);
+    requireThat(image?.recordId === record.id && image.owner === record.owner && typeof image.jpeg === 'string', 'screenshot_unavailable', 410);
+    return {...metadata, jpeg:image.jpeg};
+  }));
 }
 
 export async function readVisualMinutesContext(repo, record, job, config) {

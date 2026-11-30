@@ -1,3 +1,5 @@
+import Darwin
+import Network
 import SwiftUI
 import UIKit
 import WebKit
@@ -28,6 +30,12 @@ struct MeetingWebView: UIViewRepresentable {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.userContentController.add(context.coordinator, name: "lingjiMicrophone")
         configuration.userContentController.add(context.coordinator, name: "lingjiTheme")
+        configuration.userContentController.add(context.coordinator, name: "lingjiDirect")
+        configuration.userContentController.addUserScript(WKUserScript(source: """
+          if (location.origin === 'https://lingji.rookiehouse.com' && location.pathname === '/mobile-app') {
+            addEventListener('lingji:request-direct-addresses', () => webkit.messageHandlers.lingjiDirect.postMessage('addresses'));
+          }
+          """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let device = UIDevice.current
         if let data = try? JSONSerialization.data(withJSONObject: ["name": device.name, "version": device.systemVersion]),
            let metadata = String(data: data, encoding: .utf8) {
@@ -59,7 +67,9 @@ struct MeetingWebView: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.network.cancel()
         coordinator.microphone.finish()
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "lingjiDirect")
         view.configuration.userContentController.removeScriptMessageHandler(forName: "lingjiMicrophone")
         view.configuration.userContentController.removeScriptMessageHandler(forName: "lingjiTheme")
     }
@@ -68,6 +78,46 @@ struct MeetingWebView: UIViewRepresentable {
         private let page = URL(string: "https://lingji.rookiehouse.com/mobile-app")!
         private let onTheme: (ColorScheme?) -> Void
         weak var view: WKWebView?
+        let network = NWPathMonitor()
+        private var monitoring = false
+        private var route: String?
+        private func addresses() -> [String] {
+            var first: UnsafeMutablePointer<ifaddrs>?
+            guard getifaddrs(&first) == 0, let first else { return [] }
+            defer { freeifaddrs(first) }
+            var result = [String]()
+            var cursor: UnsafeMutablePointer<ifaddrs>? = first
+            while let entry = cursor {
+                cursor = entry.pointee.ifa_next
+                guard let address = entry.pointee.ifa_addr, address.pointee.sa_family == AF_INET,
+                      String(cString: entry.pointee.ifa_name).hasPrefix("en"),
+                      entry.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    result.append(String(cString: host))
+                }
+            }
+            return result.sorted()
+        }
+        private func sendAddresses() {
+            if !monitoring {
+                monitoring = true
+                network.pathUpdateHandler = { [weak self] path in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        let interfaces = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }.map(\.name).sorted()
+                        let next = String(describing: path.status) + (interfaces + self.addresses()).joined(separator: ",")
+                        if let previous = self.route, previous != next {
+                            self.view?.evaluateJavaScript("dispatchEvent(new Event('lingji:network-changed'))")
+                        }
+                        self.route = next
+                    }
+                }
+                network.start(queue: DispatchQueue(label: "lingji.direct.network"))
+            }
+            guard let data = try? JSONEncoder().encode(addresses()), let json = String(data: data, encoding: .utf8) else { return }
+            view?.evaluateJavaScript("dispatchEvent(new CustomEvent('lingji:direct-addresses',{detail:JSON.stringify(\(json))}))")
+        }
         lazy var microphone = NativeMicrophone { [weak self] result in
             guard let view = self?.view, let payload = try? JSONEncoder().encode(result),
                   let json = String(data: payload, encoding: .utf8) else { return }
@@ -81,6 +131,7 @@ struct MeetingWebView: UIViewRepresentable {
             guard frame.isMainFrame, let url = frame.request.url, matchesApp(url),
                   let command = message.body as? String else { return }
             switch message.name {
+            case "lingjiDirect" where command == "addresses": sendAddresses()
             case "lingjiMicrophone": microphone.receive(command)
             case "lingjiTheme" where command == "dark" || command == "light":
                 onTheme(command == "dark" ? .dark : .light)

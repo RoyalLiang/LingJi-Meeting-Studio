@@ -30,7 +30,7 @@ function directIceConfig(env) {
   return (owner, id, { expires, role }) => {
     const iceServers = stun.length ? [{ urls: stun }] : [];
     if (turn.length) {
-      const username = Math.ceil(expires / 1000) + ':' + proofDigest(JSON.stringify([owner, id, role])).slice(0, 32);
+      const username = Math.ceil(Math.min(expires, Date.now() + 15 * 60_000) / 1000) + ':' + proofDigest(JSON.stringify([owner, id, role])).slice(0, 32);
       const credential = createHmac('sha1', secret).update(username).digest('base64');
       iceServers.push({ urls: turn, username, credential });
     }
@@ -194,7 +194,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
     } else if (route === 'pair/exchange' && method === 'POST') {
       const { id, proof, frame } = await readBody(req, directFrameLimit + 1024);
       requireThat(validId(id) && base64url(proof, 43), 'sync_invalid_pair', 400);
-      requireThat(!frame || ([1, 2, 3, 4].includes(frame.step) && base64url(frame.data, 16, directFrameLimit)), 'sync_invalid_pair_frame', 400);
+      requireThat(!frame || (Number.isInteger(frame.step) && frame.step >= 1 && frame.step <= 8 && base64url(frame.data, 16, directFrameLimit)), 'sync_invalid_pair_frame', 400);
       send(res, 200, await store.pair(owner, id, proofDigest(proof), frame, time()));
     } else if (route === 'passkey/register' && method === 'POST') {
       requireThat(await store.vault(owner), 'sync_vault_unavailable', 404);

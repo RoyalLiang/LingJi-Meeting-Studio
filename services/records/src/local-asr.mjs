@@ -67,6 +67,14 @@ export async function verifyLocalAsrAssets(directory, { model = LOCAL_ASR_MODEL 
 
 // Own the native process behind one request interface. A crash cannot terminate
 // the record backend, and the event loop never performs native inference.
+function stopWorker(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const timer = setTimeout(() => child.kill('SIGKILL'), 1000);
+  timer.unref();
+  child.once('close', () => clearTimeout(timer));
+  child.kill();
+}
+
 export class LocalAsrClient {
   #child; #starting; #verified = false; #pending = new Map(); #sequence = 0;
   #queue = Promise.resolve(); #queued = 0; #stopped = false; #idle;
@@ -95,7 +103,7 @@ export class LocalAsrClient {
           this.#child = undefined;
           rejectStart(failure(code));
           for (const pending of this.#pending.values()) { clearTimeout(pending.timer); pending.reject(failure(code)); }
-          this.#pending.clear(); child.kill();
+          this.#pending.clear(); stopWorker(child);
         };
         child.once('error', () => abort('local_asr_unavailable'));
         child.once('close', () => abort(this.#stopped ? 'local_asr_shutdown' : 'local_asr_unavailable'));
@@ -141,7 +149,8 @@ export class LocalAsrClient {
       return new Promise((resolveRequest, rejectRequest) => {
         const timer = setTimeout(() => {
           if (this.#child === child) this.#child = undefined;
-          child.kill(); this.#pending.delete(id); rejectRequest(failure('local_asr_timeout'));
+          if (this.#child === child) this.#child = undefined;
+          stopWorker(child); this.#pending.delete(id); rejectRequest(failure('local_asr_timeout'));
         }, this.timeoutMs); timer.unref();
         this.#pending.set(id, { resolve: resolveRequest, reject: rejectRequest, timer, diarize, embedding, durationMs: bytes.length / 32, ...(context ? { context: { sampleOffset: context.sampleOffset, endSample: context.sampleOffset + bytes.length / 2 } } : {}) });
         child.stdin.write(JSON.stringify({ id, pcm: bytes.toString('base64'), ...(diarize ? { diarize: true } : {}), ...(embedding ? { embedding: true } : {}),...(context?{context}:{}) }) + '\n', error => {
@@ -153,7 +162,7 @@ export class LocalAsrClient {
     return result.then(value => metadata ? value : value.text).finally(() => {
       this.#queued--;
       if (!this.#queued && !this.#stopped) {
-        this.#idle = setTimeout(() => { const child = this.#child; this.#child = undefined; child?.kill(); }, this.idleMs); this.#idle.unref();
+        this.#idle = setTimeout(() => { const child = this.#child; this.#child = undefined; stopWorker(child); }, this.idleMs); this.#idle.unref();
       }
     });
   }
@@ -163,8 +172,9 @@ export class LocalAsrClient {
     this.#pending.clear();
     const child = this.#child;
     if (child) {
-      child.kill();
-      await Promise.race([new Promise(done => child.once('close', done)), new Promise(done => { const timer = setTimeout(done, 1000); timer.unref(); })]);
+      const closed = new Promise(done => child.once('close', done));
+      stopWorker(child);
+      await closed;
     }
   }
 }

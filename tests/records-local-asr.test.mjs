@@ -16,7 +16,7 @@ process.stdout.write(JSON.stringify({protocol:1,ready:true,model:${JSON.stringif
 for await(const line of createInterface({input:process.stdin})){
  const request=JSON.parse(line),code=Buffer.from(request.pcm,'base64')[0];
  if(code===99)process.exit(7);
- if(code===98){await new Promise(()=>{});continue;}
+ if(code===98){process.on('SIGTERM',()=>{});await new Promise(()=>{});continue;}
  if(code===97){process.stdout.write(JSON.stringify({id:request.id,text:17})+'\\n');continue;}
  const b=Buffer.from(JSON.stringify({id:request.id,text:'会议结果：'+process.pid,...(code===3?{language:'ja'}:code===96?{language:'unknown'}:{})})+'\\n');
  const at=b.indexOf(Buffer.from('会'))+1;process.stdout.write(b.subarray(0,at));

@@ -1,3 +1,4 @@
+import { databaseOpener } from '../local-database.ts';
 import type { Vault } from './vault';
 
 export type DeviceVault = { vault: Vault; root: Uint8Array<ArrayBuffer>; kit?: string };
@@ -8,21 +9,11 @@ const decode = new TextDecoder('utf-8', { fatal: true });
 const associatedData = (account: string, vault: Vault) =>
   encode.encode(JSON.stringify(['lingji-trusted-device/1', account, vault.id, vault.salt]));
 
-let opening: Promise<IDBDatabase> | undefined;
-function database() {
-  if (opening) return opening;
-  opening = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('lingji-trusted-device', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('vaults');
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      db.onversionchange = () => { db.close(); opening = undefined; };
-      resolve(db);
-    };
-  }).catch(error => { opening = undefined; throw error; });
-  return opening;
-}
+const database = databaseOpener(() => {
+  const request = indexedDB.open('lingji-trusted-device', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('vaults');
+  return request;
+});
 
 export async function readDeviceVault(account: string, expected?: Vault): Promise<DeviceVault | null> {
   const db = await database();

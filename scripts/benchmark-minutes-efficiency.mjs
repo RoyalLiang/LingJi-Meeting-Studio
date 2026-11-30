@@ -21,7 +21,7 @@ export async function benchmarkMinutesEfficiency(){
  const bytes=value=>Buffer.byteLength(JSON.stringify(value));
  const input={before:bytes(before),after:bytes(wire.payload)},outputBytes={before:bytes(restored),after:bytes(output)};
  // shortcut: the old orchestration uses current domain guards; use archived builds for historical runtime comparisons.
- const baselineSource=execFileSync('git',['show','v0.1.35:services/records/src/minutes-pipeline.mjs'],{encoding:'utf8'}).replace(/from ['"]([^'"]+)['"]/g,(_match,specifier)=>'from '+JSON.stringify(new URL(specifier,new URL('../services/records/src/minutes-pipeline.mjs',import.meta.url)).href));
+ const baselineSource=execFileSync('git',['show','7b8e6c4dc7552a78678726f76bc91fe6be3dd6aa:services/records/src/minutes-pipeline.mjs'],{encoding:'utf8'}).replace(/from ['"]([^'"]+)['"]/g,(_match,specifier)=>'from '+JSON.stringify(new URL(specifier,new URL('../services/records/src/minutes-pipeline.mjs',import.meta.url)).href));
  const baseline=await import('data:text/javascript;base64,'+Buffer.from(baselineSource).toString('base64'));
  async function replay(run,compact){
   const record=createRecord('synthetic-owner');record.capture='completed';record.transcription='completed';record.transcriptRevision=1;record.segments=structuredClone(snapshot);
@@ -31,7 +31,8 @@ export async function benchmarkMinutesEfficiency(){
    calls++;const payload=compact?compactMinutesPayload(job).payload:{transcript:job.snapshot,notes:job.notes,context:job.liveContext,summaries:job.summaries,stage:job.stage,omittedEvidence:job.omittedEvidence};
    payloadBytes+=bytes(payload);
    const facts=job.summaries?job.summaries.flatMap(summary=>summary.sections.flatMap(section=>section.items)):job.snapshot.filter(segment=>!segment.contextOnly).map(segment=>({text:segment.text,evidence:[{segmentId:segment.id,revision:segment.revision}]}));
-   const sections=[];for(let i=0;i<facts.length;i+=100)sections.push({heading:`讨论${i/100+1}`,items:facts.slice(i,i+100)});
+   const distinct=[...new Map(facts.map(item=>[JSON.stringify([item.text,item.evidence]),item])).values()];
+      const sections=[];for(let i=0;i<distinct.length;i+=100)sections.push({heading:'讨论',items:distinct.slice(i,i+100)});
    return {title:'合成会议',sections,actions:[],decisions:[],usageReported:false};
   });
   }catch(error){return {ok:false,stubbedModelCalls:calls,payloadBytes,error:error.code||error.name};}

@@ -39,7 +39,7 @@ struct Client {
     profile: std::path::PathBuf,
     captures: Arc<audio::Captures>,
     resident: resident::Resident,
-    _lock: std::fs::File,
+    _lock: config::ClientLock,
     _backend: Option<local_backend::LocalBackend>,
     updates: updates::Updates,
     api: proxy::Proxy,

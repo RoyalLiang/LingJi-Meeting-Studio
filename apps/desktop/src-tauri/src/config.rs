@@ -13,12 +13,21 @@ use std::{
 pub struct Config {
     pub api_url: String,
 }
+pub struct ClientLock(File);
+
+impl Drop for ClientLock {
+    fn drop(&mut self) {
+        // A forked helper may briefly retain a duplicate handle during desktop restart.
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 pub struct Binding {
     pub listener: TcpListener,
     pub origin: String,
     pub profile: PathBuf,
     pub store_id: [u8; 16],
-    pub _lock: File,
+    pub _lock: ClientLock,
 }
 
 pub fn api_origin(value: &str) -> Result<String, String> {
@@ -54,7 +63,7 @@ pub fn read_config(directory: &Path) -> Result<Config, String> {
     })
 }
 
-pub fn acquire_lock(directory: &Path) -> Result<File, String> {
+pub fn acquire_lock(directory: &Path) -> Result<ClientLock, String> {
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let lock = OpenOptions::new()
         .read(true)
@@ -65,7 +74,7 @@ pub fn acquire_lock(directory: &Path) -> Result<File, String> {
         .map_err(|e| e.to_string())?;
     lock.try_lock_exclusive()
         .map_err(|_| "此客户端已打开，请使用已有窗口".to_string())?;
-    Ok(lock)
+    Ok(ClientLock(lock))
 }
 
 #[cfg(test)]
@@ -79,7 +88,7 @@ fn unavailable_port(error: &std::io::Error) -> bool {
         || (cfg!(windows) && error.raw_os_error() == Some(10013))
 }
 
-pub fn bind_with_lock(directory: &Path, api_url: &str, lock: File) -> Result<Binding, String> {
+pub fn bind_with_lock(directory: &Path, api_url: &str, lock: ClientLock) -> Result<Binding, String> {
     let registry = directory.join("profiles.json");
     let mut profiles: BTreeMap<String, u16> = if registry.exists() {
         serde_json::from_slice(&fs::read(&registry).map_err(|e| e.to_string())?)
@@ -163,6 +172,8 @@ mod tests {
         let first = bind(&root, "https://a.test").unwrap();
         let origin = first.origin.clone();
         assert!(bind(&root, "https://b.test").is_err());
+        #[cfg(unix)]
+        let _inherited_handle = first._lock.0.try_clone().unwrap();
         drop(first);
         let second = bind(&root, "https://a.test").unwrap();
         assert_eq!(origin, second.origin);

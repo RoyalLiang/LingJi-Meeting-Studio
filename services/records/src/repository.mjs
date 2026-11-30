@@ -22,8 +22,12 @@ import { telemetry } from './telemetry.mjs';
 import { encodeStorage, decodeStorage } from './storage-codec.mjs';
 
 function traceWrite(value){if(telemetry.enabled)telemetry.event('db.write',{recordId:value.id,bytes:Buffer.byteLength(JSON.stringify(value))});}
-const workerLanes=['audio','realtime','minutes','intents','translation','translation-live','translation-preview','learning','voiceprints'];
-const workExpression=(lane,postgres)=>lane==='workspace'
+const workerLanes=['audio','backup','realtime','minutes','intents','translation','translation-live','translation-preview','learning','voiceprints'];
+const workExpression=(lane,postgres)=>lane==='backup'
+  ? postgres
+    ? "CASE WHEN data->'audioBackup' IS NOT NULL AND NOT COALESCE((data->'workAt') ? 'backup',false) THEN 0 ELSE (data->'workAt'->>'backup')::bigint END"
+    : "CASE WHEN json_type(data,'$.audioBackup')='object' AND json_type(data,'$.workAt.backup') IS NULL THEN 0 ELSE json_extract(data,'$.workAt.backup') END"
+  : lane==='workspace'
   ? postgres ? "CASE WHEN data->>'status'='queued' THEN 0 WHEN data->>'status'='running' THEN COALESCE((data->>'lease')::bigint,0) END" : "CASE WHEN json_extract(data,'$.status')='queued' THEN 0 WHEN json_extract(data,'$.status')='running' THEN COALESCE(json_extract(data,'$.lease'),0) END"
   : postgres ? `CASE WHEN jsonb_typeof(data->'workAt') IS DISTINCT FROM 'object' THEN 0 ELSE (data->'workAt'->>'${lane}')::bigint END` : `CASE WHEN COALESCE(json_type(data,'$.workAt'),'')<>'object' THEN 0 ELSE json_extract(data,'$.workAt.${lane}') END`;
 
@@ -34,8 +38,8 @@ function schedule(value, now=Date.now()) {
   if(value.deleted){due('audio',value.cleanup==='completed'?(value.cleanupAt||0)+600000:now);}
   else{
     due('audio',Math.min(Date.parse(value.deleteAt),(value.gcAt||0)+3600000));
-    if(audioBackupNeedsWork(value)&&audioBackupReady(value))due('audio',Math.max(value.audioBackup.retryAt||0,value.audioBackup.leaseUntil||0));
-    if(value.capture==='completed'&&value.retainAudio&&!value.audioPurged&&value.chunks.filter(chunk=>!chunk.expired).length>1&&value.chunks.every(chunk=>chunk.state==='done')&&value.audioArchive?.generation!==value.generation)due('audio',now);
+    if(audioBackupNeedsWork(value)&&audioBackupReady(value))due('backup',Math.max(value.audioBackup.retryAt||0,value.audioBackup.leaseUntil||0));
+    if(value.capture==='completed'&&value.retainAudio&&!value.audioPurged&&value.chunks.filter(chunk=>!chunk.expired).length>1&&value.chunks.every(chunk=>chunk.state==='done')&&value.audioArchive?.generation!==value.generation)due('audio',Math.max(now,value.audioArchive?.retryAt||0));
     due('learning',learningWorkAt(value,now));
     if(value.voiceMatch?.status==='queued'||value.voiceMatch?.status==='running')due('voiceprints',value.voiceMatch.lease||now);
     if(value.learning?.enabled&&value.capture==='completed'&&value.learning.revision!==value.transcriptRevision)due('learning',Math.max(now,value.learning.retryAt||0));
@@ -312,13 +316,12 @@ export async function createRepository(options = {}) {
       const rows=pool ? (await pool.query('SELECT data FROM record_feed_events WHERE record_id=$1 AND cursor>$2 ORDER BY cursor LIMIT 1000',[id,cursorKey(cursor)])).rows : db.prepare('SELECT data FROM record_feed_events WHERE record_id=? AND cursor>? ORDER BY cursor LIMIT 1000').all(id,cursorKey(cursor));
       return {...meta,events:rows.map(decode)};
     },
-    async list(kind = 'record') {
-      if(postgresStore)return postgresStore.list(kind);
+    async list(kind = 'record', owner) {
+      if(postgresStore)return postgresStore.list(kind,owner);
       const ownsRead=!db.isTransaction;
       if(ownsRead)db.exec('BEGIN');
       try {
-        const rows=db.prepare("SELECT data FROM aggregates WHERE json_extract(data,'$.kind')=?").all(kind);
-        const values=rows.map(decode);
+        const values=sqliteStore.list(kind,owner);
         if(ownsRead)db.exec('COMMIT');
         return values;
       } catch(error) { if(ownsRead)db.exec('ROLLBACK');throw error; }
@@ -360,7 +363,8 @@ export async function createRepository(options = {}) {
     const values=[];
       for(const row of rows){
         const metadata=typeof row.data==='string'?JSON.parse(row.data):row.data;
-        if (metadataOnly && metadata.workAt) {
+        const legacyBackup=selectedLane==='backup' && metadata.workAt && !Object.hasOwn(metadata.workAt,'backup');
+        if (metadataOnly && metadata.workAt && !legacyBackup) {
           values.push({ ...(pool ? metadata : sqliteStore.header(metadata)), $metadataOnly:true });
           continue;
         }
@@ -368,7 +372,7 @@ export async function createRepository(options = {}) {
         const value=postgresStore?await repository.get(row.id || row.data.id):decode(row);if(!value)continue;schedule(value,now);
         const dueAt=selectedLane?value.workAt[selectedLane]:value.nextWorkAt;
         const stale=!Number.isFinite(dueAt)||dueAt>now;
-        if(!metadata.workAt||stale){
+        if(!metadata.workAt||legacyBackup||stale){
           const work=JSON.stringify(value.workAt),next=JSON.stringify(value.nextWorkAt);
           // Repair only the scheduling header. Compare the original row so concurrent work wins.
           if(pool)await pool.query("UPDATE record_aggregates SET data=jsonb_set(jsonb_set(data,'{workAt}',$2::jsonb),'{nextWorkAt}',$3::jsonb) WHERE id=$1 AND data=$4::jsonb",[value.id,work,next,originalMetadata]);
@@ -414,14 +418,19 @@ export async function createRepository(options = {}) {
           const value = client ? await postgresStore.decode((await client.query('SELECT data FROM record_aggregates WHERE id=$1 FOR UPDATE',[id])).rows[0]?.data,client) : decode(db.prepare('SELECT data FROM aggregates WHERE id=?').get(id));
           requireThat(value, 'not_found', 404); values.push(value); snapshots.set(value.id,visibleSnapshot(value)); shareStates.set(value.id,shareState(value));
         }
-        if (insert) values.push(insert);
+        let added = typeof insert === 'function' ? null : insert;
+        if (added) values.push(added);
         const result = mutate(values);
         requireThat(!(result instanceof Promise), 'transaction_must_be_synchronous', 500);
+        if (typeof insert === 'function') {
+          added = insert();
+          if (added) values.push(added);
+        }
         for (const value of values) {
           schedule(value);
           traceWrite(value);
-          if (client) await postgresStore.write(client,value,value === insert);
-          else writeSqliteValue(value,value === insert);
+          if (client) await postgresStore.write(client,value,value === added);
+          else writeSqliteValue(value,value === added);
           if(client)await writePgProjection(client,value,snapshots.get(value.id),shareStates.get(value.id));else writeSqliteProjection(value,snapshots.get(value.id),shareStates.get(value.id));
         }
         if (client) await client.query('COMMIT'); else db.exec('COMMIT');
@@ -484,16 +493,28 @@ export async function createRepository(options = {}) {
     },
     async archiveAudio(record) {
       if(record.capture!=='completed'||!record.retainAudio||record.deleted||record.audioPurged||record.audioArchive?.generation===record.generation)return;
-      if(audioArchive)await audioArchive.compact(record);
+      if (audioArchive) {
+        try { await audioArchive.compact(record); }
+        catch (error) {
+          await repository.change(record.id, current => {
+            if (current.generation !== record.generation || current.deleted || current.audioArchive?.generation === record.generation) return;
+            const attempts = Math.min(7, (current.audioArchive?.attempts || 0) + 1);
+            current.audioArchive = { attempts, retryAt: Date.now() + Math.min(3600000, 30000 * 2 ** (attempts - 1)) };
+          }, { returnRecord: false });
+          throw error;
+        }
+      }
       await repository.change(record.id,current=>{if(current.generation===record.generation&&current.capture==='completed'&&!current.deleted)current.audioArchive={generation:record.generation,backend:objects?'s3':'filesystem'};},{returnRecord:false});
     },
     async readAudio(object) {
       if (objects) return objects.read(object);
       requireThat(/^[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(object), 'invalid_object', 400);
-      const archived=await audioArchive.read(object);
-      if(archived)return archived;
-      try{return decodeStorage(await readFile(join(root, 'audio', object)), object.split('/')[1]);}
-      catch(error){if(error.code!=='ENOENT')throw error;const archived=await audioArchive.read(object);if(archived)return archived;throw error;}
+      try { return decodeStorage(await readFile(join(root, 'audio', object)), object.split('/')[1]); }
+      catch (error) {
+        const archived = await audioArchive.read(object);
+        if (archived) return archived;
+        throw error;
+      }
     },
     async cleanAudio(recordId, liveObjects = new Set(), olderThan = Infinity) {
       if (objects) return objects.clean(recordId, liveObjects, olderThan);

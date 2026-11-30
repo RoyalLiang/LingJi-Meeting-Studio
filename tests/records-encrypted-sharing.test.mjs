@@ -13,13 +13,14 @@ import { createRepository } from '../services/records/src/repository.mjs';
 import { createRecord, digest } from '../packages/records/src/record.mjs';
 import { createRecordServer } from '../services/records/src/server.mjs';
 
-async function relay(t) {
+async function relay(t, env = {}) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(await readFile(new URL('../apps/site/migrations/0002_encrypted_shares.sql', import.meta.url), 'utf8'));
+  sqlite.exec(await readFile(new URL('../apps/site/migrations/0003_encrypted_share_checks.sql', import.meta.url), 'utf8'));
   t.after(() => sqlite.close());
   let loseResponse = false;
   const db = { withSession() { return this; }, prepare(sql) { return { bind(...args) { return { async first() { return sqlite.prepare(sql).get(...args); }, async run() { const result = sqlite.prepare(sql).run(...args); if (loseResponse && sql.startsWith('INSERT')) { loseResponse = false; throw Error('response lost'); } return { meta: { changes: Number(result.changes) } }; } }; } }; } };
-  const call = (path, method = 'GET', value, ip = '192.0.2.1') => encryptedShareRoute(new Request('https://fixture.invalid' + path, { method, headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': ip }, ...(value ? { body: JSON.stringify(value) } : {}) }), { DB: db, ASSETS: { fetch: async () => new Response(await readFile(new URL('../apps/site/public/encrypted.html', import.meta.url), 'utf8')) } });
+  const call = (path, method = 'GET', value, ip = '192.0.2.1') => encryptedShareRoute(new Request('https://fixture.invalid' + path, { method, headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': ip }, ...(value ? { body: JSON.stringify(value) } : {}) }), { ...env, DB: db, ASSETS: { fetch: async () => new Response(await readFile(new URL('../apps/site/public/encrypted.html', import.meta.url), 'utf8')) } });
   return { sqlite, call, loseNextCommit() { loseResponse = true; } };
 }
 const wire = encrypted => ({ requestId: crypto.randomUUID(), token: encrypted.token, revokeToken: encrypted.revokeToken, envelope: encrypted.envelope });
@@ -109,7 +110,7 @@ test('content changes invalidate confirmation and old pending snapshots cannot b
   const pending = (await repo.list('encrypted-share'))[0];
   const unavailable = createEncryptedSharing(repo, { fetcher: async () => Response.json({ error: 'not_found' }, { status: 404 }) });
   await assert.rejects(unavailable.revoke('owner-a', source.id, pending.id), { code: 'encrypted_share_missing' });
-  assert.ok((await repo.get(pending.id)).revokeToken, 'unconfirmed revocation retains management capability');
+  assert.ok((await repo.get(pending.id)).sealedKeys, 'unconfirmed revocation retains management capability');
   assert.equal((await repo.get(pending.id)).revoked, false);
 });
 
@@ -127,17 +128,27 @@ test('client persists the original key before upload, recovers from unknown outc
   await assert.rejects(sharing.create('owner-a', source, { ...input, confirmed: false }), { status: 400 });
   await assert.rejects(sharing.create('owner-a', source, input), { code: 'encrypted_share_unavailable' });
   const pending = (await repo.list('encrypted-share'))[0];
-  assert.ok(pending.key && pending.envelope);
+  assert.ok(pending.sealedKeys && pending.envelope);
+  assert.equal(pending.key, undefined); assert.equal(pending.revokeToken, undefined);
   const link = await sharing.create('owner-a', source, input);
   assert.deepEqual(requests[0], requests[1]);
-  assert.ok(!JSON.stringify(requests).includes(pending.key));
+  const key = link.url.split('#')[1];
+  assert.match(key, /^[A-Za-z0-9_-]{43}$/);
+  assert.ok(!JSON.stringify(requests).includes(key));
   assert.ok(!JSON.stringify(requests).includes('never share this note'));
-  assert.ok(link.url.endsWith('#' + pending.key));
+  assert.equal((await sharing.list('owner-a', source.id))[0].url, link.url);
   assert.equal((await sharing.list('owner-b', source.id)).length, 0);
   await assert.rejects(sharing.create('owner-b', source, input), { status: 404 });
   assert.equal((await repo.get(link.id)).envelope, undefined);
-  await createEncryptedSharing(repo, { fetcher }).revoke('owner-a', source.id, link.id);
+  await repo.change(link.id, current => {
+    delete current.sealedKeys; current.key = key; current.revokeToken = requests[0].revokeToken;
+  });
+  const reopened = createEncryptedSharing(repo, { fetcher });
+  assert.equal((await reopened.list('owner-a', source.id))[0].url, link.url);
+  assert.ok((await repo.get(link.id)).sealedKeys);
   assert.equal((await repo.get(link.id)).key, undefined);
+  await reopened.revoke('owner-a', source.id, link.id);
+  assert.equal((await repo.get(link.id)).sealedKeys, undefined);
   assert.equal((await sharing.list('owner-a', source.id))[0].revoked, true);
 });
 
@@ -183,4 +194,46 @@ test('deployment probe rejects missing or HTML reader bundle and revokes its upl
     const row = remote.sqlite.prepare('SELECT payload,revoked_at FROM encrypted_shares').get();
     assert.equal(row.payload, null); assert.ok(row.revoked_at);
   }
+});
+
+test('optional human verification binds anonymous creation and pending revocation to one share', async t => {
+  const remote = await relay(t, { SHARE_TURNSTILE_SITE_KEY: 'fixture-public', SHARE_TURNSTILE_SECRET_KEY: 'fixture-secret' });
+  const encrypted = await encryptShare(exampleContent), body = wire(encrypted);
+  const root = await mkdtemp(join(tmpdir(), 'lingji-share-check-')), repo = await createRepository({root, databaseUrl:''});
+  t.after(async () => { await repo.close(); await rm(root, { recursive: true, force: true }); });
+  const fetcher = async (url, init) => {
+    try { return await remote.call(new URL(url).pathname, init.method, JSON.parse(init.body)); }
+    catch (error) { return Response.json({error:error.code}, {status:error.status}); }
+  };
+  const { verifyEncryptedSite } = await import('../scripts/verify-encrypted-site.mjs');
+  const smokeFetch = async (url, init) => {
+    try { return await remote.call(new URL(url).pathname, init.method || 'GET', init.body && JSON.parse(init.body)); }
+    catch (error) { return Response.json({error:error.code}, {status:error.status}); }
+  };
+  assert.deepEqual(await verifyEncryptedSite('https://fixture.invalid', smokeFetch, true),
+    { humanVerificationRequired:true, challengePage:true, unpublishedUntilVerified:true });
+  const sharing = createEncryptedSharing(repo, { fetcher, origin:'https://fixture.invalid' });
+  const source = record(), input = { scope:'minutes', confirmed:true, requestId:crypto.randomUUID(), fingerprint:await shareFingerprint(createPublishedContent(source, 'minutes')) };
+  await assert.rejects(sharing.create('owner-a',source,input), {code:'encrypted_share_check_required'});
+  const [pending] = await sharing.list('owner-a',source.id), path = new URL(pending.verificationUrl).pathname;
+  const id = path.split('/').at(-1);
+  assert.match(id,/^[a-f0-9]{64}$/);
+  await assert.rejects(sharing.revoke('owner-a',source.id,pending.id), {code:'encrypted_share_check_required'});
+  const page = await remote.call(path);
+  assert.match(await page.text(),/fixture-public/);
+  let result = { success:true, hostname:'fixture.invalid', action:'encrypted_share', cdata:'wrong' };
+  t.mock.method(globalThis,'fetch',async (url, options) => {
+    assert.equal(url,'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    assert.equal(options.body.get('secret'),'fixture-secret');
+    return Response.json(result);
+  });
+  await assert.rejects(remote.call(path,'POST',{token:'sample'}), {status:403});
+  result = {...result,cdata:id};
+  assert.equal((await remote.call(path,'POST',{token:'sample'})).status,200);
+  await assert.rejects(remote.call('/api/encrypted-shares','POST',body), {status:428});
+  const published = await sharing.create('owner-a',source,input);
+  assert.ok(published.url); assert.equal(published.verificationUrl,undefined);
+  remote.sqlite.exec('DELETE FROM encrypted_share_checks');
+  assert.equal((await remote.call('/api/encrypted-shares/'+published.url.split('/s/')[1].split('#')[0])).status,200);
+  assert.deepEqual(await sharing.revoke('owner-a',source.id,pending.id),{revoked:true});
 });

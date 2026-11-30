@@ -135,13 +135,13 @@ export async function startDesktopBackend({ root, port = 0, workers = true } = {
   openLocalAsr();
   let stopping = false;
   const wakeup = workers ? createWorkerWakeup(repo) : undefined;
-  const loops = wakeup ? ['audio', 'realtime', 'minutes', 'translation', 'translation-live', 'translation-preview',
+  const loops = wakeup ? ['audio', 'backup', 'realtime', 'minutes', 'translation', 'translation-live', 'translation-preview',
     'intents', 'workspace', 'learning', 'voiceprints'].map(lane => runWorkerLane(repo, lane, wakeup, () => stopping,
     lane === 'audio' ? 100 : 250, error => console.error('[client-worker]', lane, error.code || error.name))) : [];
   return { repo, sqlite, url: `http://127.0.0.1:${address.port}`, session,
     async stop() { stopping = true;
       wakeup?.close();
-      await closeLocalAsr(); for (const record of await repo.list()) closeSpeakerStreams(repo, record.id); await Promise.all(loops); closeRealtime(repo); detachTunnel(); await app.stop();
+      await closeLocalAsr(); closeSpeakerStreams(repo); await Promise.all(loops); closeRealtime(repo); detachTunnel(); await app.stop();
       await closeDirectories?.(); await network.close(); },
   };
   } catch(error) {

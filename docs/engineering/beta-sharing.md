@@ -41,3 +41,5 @@
 - 紧急关闭写入时先撤除允许的 GitHub 账户配置或轮换服务端密钥；不要绕过 Worker 访问检查。数据库和部署版本分别备份与回退；退回静态前端不会撤销已经发出的链接。
 
 官方依据：[Pages 高级模式](https://developers.cloudflare.com/pages/functions/advanced-mode/)、[GitHub OAuth 授权与 PKCE](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)、[GitHub OAuth scope](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)、[D1 限制](https://developers.cloudflare.com/d1/platform/limits/)。本地测试与部署回执应分别核对。
+
+可为官网后台单独配置至少 32 字节的 `SITE_SESSION_SECRET` 签发会话和 OAuth 流程凭据，轮换后重新登录。旧部署未设置时继续使用现有签名密钥。

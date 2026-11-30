@@ -1,3 +1,4 @@
+import { databaseOpener, storageError } from '../apps/web/src/local-database.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -156,7 +157,7 @@ test('queue safety includes another account record and in-flight ACK, so filtere
   const exports = {}, indexedDB = new IDBFactory(); let entered, release;
   const started = new Promise(resolve => { entered = resolve; });
   const upload = () => { entered(); return new Promise(resolve => { release = resolve; }); };
-  vm.runInNewContext(source, { exports, indexedDB, IDBKeyRange, ApiError: class extends Error {}, api: upload, uploadAudio: upload, navigator: { onLine: true },
+  vm.runInNewContext(source, { databaseOpener, storageError, exports, indexedDB, IDBKeyRange, ApiError: class extends Error {}, api: upload, uploadAudio: upload, navigator: { onLine: true },
     performance, trace() {}, traceEnabled: () => false, sessionStorage: { getItem: () => null } });
   await exports.enqueue('other-account-record', { sourceId: 's', epoch: 'e', sequence: 0, sampleOffset: 0, sampleCount: 1600, digest: 'a' });
   exports.setQueueRecords([]); let safety = await exports.updateQueueState(); assert.equal(safety.pendingBytes, 3200); assert.equal(safety.pendingCount, 1);
