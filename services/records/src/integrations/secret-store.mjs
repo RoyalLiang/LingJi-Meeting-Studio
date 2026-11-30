@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, createHash, createCipheriv, createDecipheriv, timingSafeEqual } from 'node:crypto';
-import { link, open, readFile, unlink, writeFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { access, link, open, readFile, unlink, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
 
 async function installOnce(file, contents) {
   const candidate = file + '.' + randomUUID();
@@ -33,6 +33,12 @@ async function readManagedKey(file, previous) {
   } finally { await handle.close(); }
 }
 
+let desktopKey;
+export function useDesktopIntegrationKey(root, key) {
+  if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('integrations_key_invalid');
+  desktopKey = {root:resolve(root),key};
+}
+
 // Managed keys are supplied by the host and never copied into the data directory.
 export async function createSecretStore(root, { create = true, keyFile = process.env.RECORD_INTEGRATIONS_KEY_FILE } = {}) {
   const file = join(root, 'integrations.key');
@@ -40,7 +46,18 @@ export async function createSecretStore(root, { create = true, keyFile = process
   const previous = await readFile(marker, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
   });
-  const key = keyFile ? await readManagedKey(keyFile, file) : await readLocalKey(file, create && previous === undefined);
+  // A crash during native migration can leave the OS pin before the fingerprint.
+  if (previous === undefined && desktopKey?.root !== resolve(root)) {
+    const pinned = await access(join(root, 'integrations.os-key-id')).then(() => true, error => {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    });
+    if (pinned) throw new Error('integrations_key_unavailable');
+  }
+  let key;
+  if (keyFile) key = await readManagedKey(keyFile,file);
+  else if (desktopKey?.root === resolve(root)) key = desktopKey.key;
+  else key = await readLocalKey(file, create && previous === undefined);
   if (key.length !== 32) throw new Error('integrations_key_invalid');
   const fingerprint = createHash('sha256').update(key).digest('hex');
   if (previous === undefined) await installOnce(marker, fingerprint);

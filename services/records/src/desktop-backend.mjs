@@ -1,3 +1,4 @@
+import {useDesktopIntegrationKey} from './integrations/secret-store.mjs';
 import {installNetworkProxy} from './network-proxy.mjs';
 import {installSandboxDirectories} from './macos-sandbox.mjs';
 import { automaticMinutesAt } from '../../../packages/records/src/automation.mjs';
@@ -156,6 +157,24 @@ if (process.argv[1] && await realpath(process.argv[1]).catch(() => null) === fil
   let backend;
   try {
     if (!process.argv[2]) throw new Error('client_data_root_required');
+    if (process.env.LINGJI_DESKTOP_KEY_INPUT === '1') {
+      const key = await new Promise((resolveKey,reject) => {
+        const input = process.stdin;
+        function cleanup() {
+          clearTimeout(timeout);
+          input.off('readable',read); input.off('end',ended); input.off('error',ended);
+        }
+        function ended() { cleanup(); reject(new Error('integrations_key_unavailable')); }
+        function read() {
+          const bytes=input.read(32);
+          if (bytes) { cleanup(); resolveKey(bytes); }
+        }
+        const timeout=setTimeout(ended,5000);
+        input.on('readable',read); input.once('end',ended); input.once('error',ended);
+        read();
+      });
+      useDesktopIntegrationKey(process.argv[2], key);
+    }
     backend = await startDesktopBackend({ root: resolve(process.argv[2]), workers: true });
     console.log(JSON.stringify({ protocol: 1, url: backend.url, cookie: backend.session, sqlite: backend.sqlite, nonce: randomBytes(8).toString('hex') }));
   } catch (error) { console.error('[client-backend]', JSON.stringify(startupDiagnostic(error))); process.exit(1); }
@@ -167,5 +186,6 @@ if (process.argv[1] && await realpath(process.argv[1]).catch(() => null) === fil
     try { await backend.stop(); } finally { process.exit(0); }
   };
   process.stdin.resume(); process.stdin.once('end', stop);
+  if (process.stdin.readableEnded) void stop();
   process.once('SIGTERM', stop); process.once('SIGINT', stop);
 }

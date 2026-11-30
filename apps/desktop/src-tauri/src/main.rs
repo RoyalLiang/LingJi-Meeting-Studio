@@ -4,6 +4,7 @@ mod audio;
 #[cfg(feature = "smoke-test")] static NATIVE_EVOLUTION_PROBE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 mod meeting_watch;
 mod config;
+mod profile_credential;
 mod integration_links;
 mod downloads;
 mod local_backend;

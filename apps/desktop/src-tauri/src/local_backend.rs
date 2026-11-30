@@ -87,9 +87,20 @@ impl LocalBackend {
         }
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+        let integration_key = crate::profile_credential::prepare(&root)?;
+        if integration_key.is_some() { command.env("LINGJI_DESKTOP_KEY_INPUT", "1"); }
         let mut child = command
             .spawn()
             .map_err(|e| format!("客户端后台无法启动：{e}"))?;
+        if let Some(mut key) = integration_key {
+            let sent = child.stdin.as_mut().expect("piped stdin").write_all(&key);
+            key.fill(0);
+            if let Err(e) = sent {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
         let stdout = child.stdout.take().ok_or("客户端后台握手不可用")?;
         if let Some(stderr) = child.stderr.take() {
             thread::spawn(move || {

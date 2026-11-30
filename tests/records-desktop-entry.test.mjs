@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, symlink, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-test('desktop backend starts through a directory alias and stops on parent EOF', { timeout: 30000 }, async () => {
+for (const useKeychain of [false, true]) test(`desktop backend starts through a directory alias and stops on parent EOF (system key ${useKeychain})`, { timeout: 30000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'lingji-entry-'));
   const source = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const alias = join(root, 'installed app');
@@ -14,9 +15,14 @@ test('desktop backend starts through a directory alias and stops on parent EOF',
   try {
     await symlink(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
     const data = join(root, 'data');
+    const key = useKeychain ? randomBytes(32) : undefined;
     child = spawn(process.execPath, [join(alias, 'services/records/src/desktop-backend.mjs'), data], {
-      env: { ...process.env, RECORD_LEARNING_ENABLED: 'false' }, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, RECORD_LEARNING_ENABLED: 'false', RECORD_INTEGRATIONS_KEY_FILE: '', LINGJI_DESKTOP_KEY_INPUT: key ? '1' : '' }, stdio: ['pipe', 'pipe', 'pipe'],
     });
+    if (key) {
+      child.stdin.write(key.subarray(0, 10));
+      child.stdin.write(key.subarray(10));
+    }
     let stderr = '';
     child.stderr.on('data', bytes => { stderr = (stderr + bytes).slice(-2000); });
     const stopped = new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', code => resolve(code)); });
@@ -37,6 +43,19 @@ test('desktop backend starts through a directory alias and stops on parent EOF',
     assert.equal(new URL(handshake.url).hostname, '127.0.0.1');
     assert.equal((await fetch(handshake.url + '/api/health')).status, 200);
     assert.equal(JSON.parse(await readFile(join(data, 'runtime-state.json'), 'utf8')).url, handshake.url);
+    if (key) {
+      const headers = { Cookie: handshake.cookie.split(';')[0], Origin: handshake.url };
+      const { csrf } = await (await fetch(handshake.url + '/api/bootstrap', { headers })).json();
+      const secret = 'test-' + randomBytes(16).toString('hex');
+      const saved = await fetch(handshake.url + '/api/settings/providers', {
+        method: 'PUT', headers: { ...headers, 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ LLM_API_KEY: secret }),
+      });
+      assert.equal(saved.status, 200);
+      assert.equal(await readFile(join(data, 'integrations.key-id'), 'utf8'), createHash('sha256').update(key).digest('hex'));
+      await assert.rejects(readFile(join(data, 'integrations.key')), {code:'ENOENT'});
+      assert.ok(!(await readFile(join(data, 'providers.json'), 'utf8')).includes(secret));
+    }
     child.stdin.end();
     assert.equal(await stopped, 0);
     await assert.rejects(fetch(handshake.url + '/api/health'));

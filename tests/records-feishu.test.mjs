@@ -105,6 +105,19 @@ test('mounted integration keys never create a local copy or silently replace a l
   assert.deepEqual(await readFile(local),managedKey);
 });
 
+test('a partially migrated OS profile cannot generate a replacement file key', async t => {
+  const {writeFile} = await import('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'lingji-interrupted-key-'));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  await writeFile(join(root, 'integrations.os-key-id'), 'a'.repeat(64));
+  const keyFile = join(root, 'mounted-key');
+  await writeFile(keyFile, Buffer.alloc(32, 7));
+  for (const file of ['', keyFile]) {
+    await assert.rejects(createSecretStore(root, {keyFile:file}), /integrations_key_unavailable/);
+  }
+  await assert.rejects(readFile(join(root, 'integrations.key')), {code:'ENOENT'});
+});
+
 test('Feishu content scopes and converted block trees reject missing, duplicate or unsafe content',()=>{
   assert.equal(feishuFolder('https://team.feishu.cn/drive/folder/folderFixture123?from=copy'),'folderFixture123');
   for(const value of ['https://feishu.cn.evil.test/drive/folder/folderFixture123','http://localhost/drive/folder/folderFixture123','https://a.feishu.cn/wiki/wikiFixture123'])assert.throws(()=>feishuFolder(value));
