@@ -97,17 +97,20 @@ test('fluid-physics velocity tracker, rubber-band damping and damped harmonic sp
 test('Apple Liquid Glass v2 enforces de-boxed hairlines, specular rims, spatial recession and draggable mobile sheet', async () => {
   const glassCss = await readFile(new URL('../apps/web/src/liquid-glass.css', import.meta.url), 'utf8');
   const mobileSheet = await readFile(new URL('../apps/web/src/components/MobileSheet.tsx', import.meta.url), 'utf8');
+  const voiceprint = await readFile(new URL('../apps/web/src/components/VoiceprintDialog.tsx', import.meta.url), 'utf8');
   const appTsx = await readFile(new URL('../apps/web/src/App.tsx', import.meta.url), 'utf8');
   assert.match(glassCss, /mask-composite:\s*exclude/);
   assert.match(glassCss, /--lg-lens-lifted/);
   assert.match(glassCss, /--lg-sheet-progress/);
-  assert.match(glassCss, /body:has\(dialog\.modal\[open\]:not\(\.is-closing\)\)/);
+  assert.match(glassCss, /body:has\(dialog\.modal\[open\]:not\(\.is-closing\)\)\s+\.app-shell > :is\(\.workspace, \.v10-sidebar, \.workbench-context\)/);
+  assert.match(glassCss, /\.select-options\.select-portal\.select-menu/);
   assert.match(glassCss, /body:has\(\.mobile-source-sheet\[open\]\)/);
   assert.match(glassCss, /\.workspace\[data-scrolled="true"\]/);
   assert.match(glassCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.match(mobileSheet, /mobile-sheet-grabber/);
   assert.match(mobileSheet, /rubberBand/);
   assert.match(mobileSheet, /--lg-sheet-progress/);
+  assert.match(voiceprint, /typeof crypto\.randomUUID === 'function'|typeof crypto\.randomUUID==='function'/);
   assert.match(appTsx, /data-scrolled/);
 });
 

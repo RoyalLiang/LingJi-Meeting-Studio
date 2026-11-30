@@ -15,6 +15,16 @@ type Source={id:string;available:boolean;recordId?:string;title?:string;startMs?
 type Clip={id:string;revision:number;startMs:number;endMs:number;text:string};
 type LearnInput={personId:string;requestId:string;recordId:string;segmentId:string;revision:number;consent:true};
 const time=(ms=0)=>`${Math.floor(ms/60000)}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}`;
+function createUuid(){
+  if(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function')return crypto.randomUUID();
+  const bytes=new Uint8Array(16);
+  if(typeof crypto!=='undefined'&&typeof crypto.getRandomValues==='function')crypto.getRandomValues(bytes);
+  else for(let i=0;i<16;i+=1)bytes[i]=Math.floor(Math.random()*256);
+  bytes[6]=(bytes[6]&0x0f)|0x40;
+  bytes[8]=(bytes[8]&0x3f)|0x80;
+  const hex=Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+}
 
 function VoiceSources({person,revision,open}:{person:Person;revision:number;open?:(id:string)=>void}){
   const [sources,setSources]=useState<Source[]|null>(null),[error,setError]=useState(''),[expanded,setExpanded]=useState('');
@@ -47,7 +57,7 @@ function VoiceSources({person,revision,open}:{person:Person;revision:number;open
 
 function SamplePicker({person,available,busy,save,cancel}:{person:Person;available:boolean;busy:boolean;save:(input:LearnInput)=>void;cancel:()=>void}){
   const [query,setQuery]=useState(''),[records,setRecords]=useState<RecordListItem[]>([]),[recordId,setRecordId]=useState(''),[clips,setClips]=useState<Clip[]|null>(null),[clipId,setClipId]=useState(''),[consent,setConsent]=useState(false),[error,setError]=useState('');
-  const requestId=useRef(crypto.randomUUID());
+  const requestId=useRef(createUuid());
   useEffect(()=>{
     const controller=new AbortController(),timer=setTimeout(()=>{api<{records:RecordListItem[]}>(`/records?workspace=all&q=${encodeURIComponent(query)}`,'GET',undefined,controller.signal).then(value=>{if(!controller.signal.aborted)setRecords(value.records);}).catch(error=>{if(!controller.signal.aborted)setError(messageOf(error));});},200);
     return()=>{clearTimeout(timer);controller.abort();};
@@ -62,8 +72,8 @@ function SamplePicker({person,available,busy,save,cancel}:{person:Person;availab
   return <form className="voice-edit-form" onSubmit={event=>{event.preventDefault();if(available&&clip&&consent&&!busy)save({personId:person.id,requestId:requestId.current,recordId,segmentId:clip.id,revision:clip.revision,consent:true});}}>
     <h3>为 {person.name} 添加声音</h3>
     <label>查找会议<input type="search" value={query} maxLength={200} placeholder="搜索会议" onChange={event=>{setQuery(event.target.value);setRecordId('');setClips(null);setClipId('');setConsent(false);}}/></label>
-    <label><span>来源会议</span><Select label="声音来源会议" value={recordId} onChange={value=>{setRecordId(value);setClips(null);setClipId('');setConsent(false);setError('');requestId.current=crypto.randomUUID();}} options={[{value:'',label:'选择会议'},...records.map(record=>({value:record.id,label:record.title}))]}/></label>
-    {recordId&&<label><span>已确认归属的片段</span><Select label="已确认声音片段" value={clipId} onChange={value=>{setClipId(value);setConsent(false);requestId.current=crypto.randomUUID();}} readOnly={!clips} options={[{value:'',label:clips?'选择片段':'正在读取…'},...(clips||[]).map(clip=>({value:clip.id,label:`${time(clip.startMs)}–${time(clip.endMs)} · ${clip.text}`}))]}/></label>}
+    <label><span>来源会议</span><Select label="声音来源会议" value={recordId} onChange={value=>{setRecordId(value);setClips(null);setClipId('');setConsent(false);setError('');requestId.current=createUuid();}} options={[{value:'',label:'选择会议'},...records.map(record=>({value:record.id,label:record.title}))]}/></label>
+    {recordId&&<label><span>已确认归属的片段</span><Select label="已确认声音片段" value={clipId} onChange={value=>{setClipId(value);setConsent(false);requestId.current=createUuid();}} readOnly={!clips} options={[{value:'',label:clips?'选择片段':'正在读取…'},...(clips||[]).map(clip=>({value:clip.id,label:`${time(clip.startMs)}–${time(clip.endMs)} · ${clip.text}`}))]}/></label>}
     {clip&&<blockquote>{clip.text}</blockquote>}
     {recordId&&clips?.length===0&&<p className="muted">没有可用片段。请先在会议原文中将独立发言标注为此人，并保留原音；可学习片段为 2–30 秒。</p>}
     <label className="voice-consent"><input type="checkbox" checked={consent} disabled={!clip||!available} onChange={event=>setConsent(event.target.checked)}/><span>已确认归属，并已获本人同意保存此声音，用于当前账户所有工作目录的跨会议识别</span></label>
@@ -76,7 +86,7 @@ function SamplePicker({person,available,busy,save,cancel}:{person:Person;availab
 export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?:(id:string)=>void}){
   const [bank,setBank]=useState<Bank|null>(null),[selected,setSelected]=useState(''),[query,setQuery]=useState(''),[mode,setMode]=useState<'detail'|'new'|'rename'|'add'|'consent'|'stop'|'delete'|'enable-learning'>('detail');
   const [name,setName]=useState(''),[consent,setConsent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  const alive=useRef(true),pending=useRef(false),generation=useRef(0),createId=useRef(crypto.randomUUID()),libraryRoot=useRef<HTMLDivElement>(null);
+  const alive=useRef(true),pending=useRef(false),generation=useRef(0),createId=useRef(createUuid()),libraryRoot=useRef<HTMLDivElement>(null);
   const load=useCallback(async(signal?:AbortSignal)=>{const token=++generation.current,value=await api<Bank>('/voiceprints/people','GET',undefined,signal);if(alive.current&&token===generation.current&&!signal?.aborted)setBank(value);},[]);
   useEffect(()=>{alive.current=true;const controller=new AbortController();void load(controller.signal).catch(error=>{if(!controller.signal.aborted)setError(messageOf(error));});return()=>{alive.current=false;generation.current++;controller.abort();};},[load]);
   useEffect(()=>{if(!bank?.jobs?.some(job=>['queued','running','waiting'].includes(job.status)))return;const controller=new AbortController(),timer=setTimeout(()=>{void load(controller.signal).catch(error=>{if(!controller.signal.aborted)setError(messageOf(error));});},bank.jobs.some(job=>['queued','running'].includes(job.status))?4000:15000);return()=>{clearTimeout(timer);controller.abort();};},[bank,load]);
@@ -97,7 +107,7 @@ export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?
       <fieldset disabled={busy} className="voice-library-layout">
         <nav className="voice-person-list" aria-label="人物">{people.map(value=><button type="button" key={value.id} aria-pressed={person?.id===value.id} onClick={()=>{setSelected(value.id);setMode('detail');setConsent(false);}}><span className="voice-person-avatar" aria-hidden="true">{Array.from(value.name)[0]}</span><strong title={value.name}>{value.name}</strong><small aria-label={`${value.samples} 段声音`}>{value.samples} 段</small></button>)}</nav>
         <section className="voice-person-detail">
-          {mode==='new'?<form className="voice-edit-form" onSubmit={event=>{event.preventDefault();const id=createId.current;if(name.trim())void mutate(()=>api(`/voiceprints/people/${id}`,'PATCH',{name}),()=>{setQuery('');setSelected(id);setMode('detail');createId.current=crypto.randomUUID();});}}><h3>新建人物</h3><label>姓名或称谓<input autoFocus aria-label="新人物姓名" value={name} maxLength={80} onChange={event=>setName(event.target.value)} required/></label><div className="actions"><Button variant="primary" type="submit" disabled={!name.trim()}>创建人物</Button><Button type="button" onClick={()=>setMode('detail')}>取消</Button></div></form>:!person?<p className="voice-empty">{query?'换个名字再试试。':'先新建人物，再从已确认的会议片段添加声音。'}</p>:<>
+          {mode==='new'?<form className="voice-edit-form" onSubmit={event=>{event.preventDefault();const id=createId.current;if(name.trim())void mutate(()=>api(`/voiceprints/people/${id}`,'PATCH',{name}),()=>{setQuery('');setSelected(id);setMode('detail');createId.current=createUuid();});}}><h3>新建人物</h3><label>姓名或称谓<input autoFocus aria-label="新人物姓名" value={name} maxLength={80} onChange={event=>setName(event.target.value)} required/></label><div className="actions"><Button variant="primary" type="submit" disabled={!name.trim()}>创建人物</Button><Button type="button" onClick={()=>setMode('detail')}>取消</Button></div></form>:!person?<p className="voice-empty">{query?'换个名字再试试。':'先新建人物，再从已确认的会议片段添加声音。'}</p>:<>
             <header className="voice-person-heading"><div><span className="voice-person-avatar">{person.name[0]}</span><h3>{person.name}</h3></div><div className="actions"><Button onClick={()=>{setName(person.name);setMode('rename');}}><PencilSimple size={15}/>改名</Button><Button onClick={()=>setMode('add')} disabled={!bank?.available}><Plus size={15}/>添加已确认片段</Button></div></header>
             {mode==='rename'&&<form className="voice-edit-form" onSubmit={event=>{event.preventDefault();if(name.trim())void mutate(()=>api(`/voiceprints/people/${person.id}`,'PATCH',{name}),()=>{setQuery('');setSelected(person.id);setMode('detail');});}}><label>库中姓名<input autoFocus aria-label="库中姓名" value={name} maxLength={80} required onChange={event=>setName(event.target.value)}/></label><div className="actions"><Button variant="primary" type="submit" disabled={!name.trim()}><Check size={15}/>保存姓名</Button><Button type="button" onClick={()=>setMode('detail')}>取消</Button></div></form>}
             {mode==='add'?<SamplePicker key={person.id} person={person} available={Boolean(bank?.available)} busy={busy} save={input=>void mutate(()=>api('/voiceprints/learn','POST',input),()=>setMode('detail'))} cancel={()=>setMode('detail')}/>:<div className="voice-person-columns"><aside className="voice-recognition"><h4>跨会议识别</h4><Status tone={enabled?'success':''}>{enabled?'已启用':person.recognitionEnabled===false?'已停止':stoppable?'等待声音':'尚未启用'}</Status><Button disabled={!person.samples&&!stoppable} onClick={()=>{setConsent(false);setMode(stoppable?'stop':'consent');}}>{stoppable?'停止使用':'授权启用'}</Button>

@@ -373,7 +373,7 @@
   inset: 0; width: min(calc(100% - 32px), 400px); height: fit-content;
   margin: auto; padding: 18px 20px; border-radius: 20px;
 }
-.mobile-account-card.account-card-jade { margin-bottom: 0; padding: 16px; }
+.mobile-account-card.account-card-jade { margin-bottom: 16px; padding: 16px; }
 .account-card-jade .mobile-account-identity { grid-template-columns: auto minmax(0, 1fr); }
 .account-card-jade .mobile-account-identity small { color: #c9e5d8; }
 .account-card-jade .mobile-account-identity .account-avatar { background: #c9e9d8; color: #193f32; }
@@ -504,9 +504,9 @@
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   :root:not([data-glass-tier="opaque"]) :is(.mobile-nav, .quick-mobile-mini) {
-    background: color-mix(in srgb, var(--phone-dock-solid) 88%, transparent);
-    -webkit-backdrop-filter: blur(12px) saturate(1.12);
-    backdrop-filter: blur(12px) saturate(1.12);
+    background: var(--lg-surface-strong, color-mix(in srgb, var(--phone-dock-solid) 76%, transparent));
+    -webkit-backdrop-filter: var(--lg-blur, blur(22px) saturate(1.85));
+    backdrop-filter: var(--lg-blur, blur(22px) saturate(1.85));
   }
 }
 .mobile-nav button {

@@ -88,6 +88,11 @@ html:not(.recording-capsule-mode) body,
   transition: transform 340ms var(--lg-ease), filter 340ms var(--lg-ease);
 }
 
+.app-shell > :is(.v10-sidebar, .workbench-context) {
+  transform-origin: center top;
+  transition: transform 340ms var(--lg-ease), filter 340ms var(--lg-ease);
+}
+
 /* 2. Desktop left navigation rail & de-boxed right context column */
 .v10-sidebar .workspace-picker-card,
 .v10-sidebar .project-navigation > .button[aria-current="page"],
@@ -287,7 +292,14 @@ html:not(.recording-capsule-mode) body,
 }
 
 /* 5. Desktop login, public encrypted share, modals, popovers & toasts */
-.auth-card.glass,
+.auth-card.glass {
+  position: relative;
+  isolation: isolate;
+  border: 1px solid var(--lg-edge);
+  background: var(--lg-surface-strong);
+  box-shadow: var(--lg-rim), var(--lg-shadow-float);
+}
+
 .shared-page.glass {
   position: relative;
   isolation: isolate;
@@ -318,6 +330,7 @@ html:not(.recording-capsule-mode) body,
 .select-menu,
 .select-popover,
 .select-options.select-portal,
+.select-options.select-portal.select-menu,
 .toast.feedback-toast {
   border-color: var(--lg-edge);
   background: var(--lg-surface-strong);
@@ -482,6 +495,7 @@ html:not(.recording-capsule-mode) body,
     .select-menu,
     .select-popover,
     .select-options.select-portal,
+    .select-options.select-portal.select-menu,
     .toast.feedback-toast,
     .minutes-follow,
     .recording-capsule,
@@ -527,7 +541,7 @@ html:not(.recording-capsule-mode) body,
 }
 
 /* 8. Spatial depth recession when modal or mobile sheet is open (Apple HIG depth cue) */
-:root:not([data-glass-tier="opaque"]) body:has(dialog.modal[open]:not(.is-closing)) .app-shell > .workspace {
+:root:not([data-glass-tier="opaque"]) body:has(dialog.modal[open]:not(.is-closing)) .app-shell > :is(.workspace, .v10-sidebar, .workbench-context) {
   transform: scale(.978);
   filter: blur(1.2px);
 }
@@ -536,6 +550,10 @@ html:not(.recording-capsule-mode) body,
 :root:not([data-glass-tier="opaque"]) body:has(.mobile-source-sheet[open]) :is(.quick-mobile-app, .mobile-workspace) {
   transform: scale(calc(1 - var(--lg-sheet-progress, 1) * .056));
   filter: blur(calc(var(--lg-sheet-progress, 1) * 1.8px));
+}
+
+:root:not([data-glass-tier="opaque"]) body:has(.mobile-source-sheet[open]) :is(.mobile-nav, .quick-mobile-mini) {
+  opacity: calc(1 - var(--lg-sheet-progress, 1) * .65);
 }
 
 :root:not([data-glass-tier="opaque"]) body:has(.mobile-source-sheet[data-dragging="true"]) :is(.quick-mobile-app, .mobile-workspace) {
@@ -602,7 +620,7 @@ html:not(.recording-capsule-mode) body,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-shell > .workspace,
+  .app-shell > :is(.workspace, .v10-sidebar, .workbench-context),
   .quick-mobile-app,
   .mobile-workspace,
   .modal.glass[open]:not(.is-closing) {
