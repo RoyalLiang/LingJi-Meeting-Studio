@@ -49,7 +49,7 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 44px;
+  min-height: 40px;
   padding: 6px 8px;
   border: 0;
   border-radius: 999px;
@@ -70,60 +70,31 @@
   border-radius: inherit;
   pointer-events: none;
   background: var(--accent-soft);
-  transform: translate3d(calc(var(--account-nav-index) * 100%), 0, 0);
-  will-change: transform;
-  transition: background 180ms ease, box-shadow 180ms ease;
+  transform: translateX(calc(var(--account-nav-drag, var(--account-nav-index)) * 100%)) scaleX(var(--account-nav-compression, 1));
+  transition: transform .36s cubic-bezier(.21,.78,.27,1.08);
 }
-:root:not([data-glass-tier="opaque"]) .account-navigation[data-lifting="true"] .account-navigation-lens {
-  background: var(--lg-lens-lifted, var(--accent-soft));
-  -webkit-backdrop-filter: blur(4px) saturate(2.25) brightness(1.06);
-  backdrop-filter: blur(4px) saturate(2.25) brightness(1.06);
-  box-shadow: inset 0 1.6px 2px var(--account-nav-rim), 0 10px 26px -6px #183d315e, 0 0 0 1px rgb(255 255 255 / .46);
-}
-.account-navigation[data-lifting="true"] button[aria-current="page"] { transform: scale(1.04); }
-@supports (mask-composite: exclude) or (-webkit-mask-composite: xor) {
-  :root:not([data-glass-tier="opaque"]) .account-navigation::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    background: var(--lg-rim-gradient);
-    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
-    z-index: 2;
-  }
-}
-@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  :root[data-glass-tier="full"] .account-navigation { --account-nav-filter: var(--account-optics, var(--lg-blur)); }
-  :root:not([data-glass-tier="opaque"]) .account-navigation {
+.account-navigation[data-dragging] .account-navigation-lens { transition: none; }
+@supports (backdrop-filter: blur(1px)) {
+  .account-navigation {
     background: linear-gradient(to bottom, color-mix(in srgb, var(--account-nav-base) 60%, transparent),
       color-mix(in srgb, var(--account-nav-base) 87%, transparent) 31% 70%, color-mix(in srgb, var(--account-nav-base) 60%, transparent));
-    -webkit-backdrop-filter: var(--account-nav-filter, var(--lg-blur, blur(12px) saturate(1.35)));
-    backdrop-filter: var(--account-nav-filter, var(--lg-blur, blur(12px) saturate(1.35)));
-    box-shadow: inset 0 1px 1px var(--account-nav-rim), 0 3px 10px -6px #183d3150, 0 0 0 1px var(--border);
+    -webkit-backdrop-filter: blur(10px) saturate(1.35);
+    backdrop-filter: var(--account-nav-filter, blur(10px) saturate(1.35));
+    box-shadow: inset 0 1px 1px var(--account-nav-rim), 0 6px 18px -9px #183d3150, 0 0 0 1px var(--border);
   }
-  :root:not([data-glass-tier="opaque"]) .account-navigation::before {
+  .account-navigation::before {
     content: "";
     position: absolute;
     z-index: -2;
     inset: 0;
     border-radius: inherit;
-    background: radial-gradient(88px 15px at 28% 0, var(--account-nav-rim), transparent);
+    background: radial-gradient(88px 15px at var(--account-nav-highlight, 35%) 0, var(--account-nav-rim), transparent);
     pointer-events: none;
   }
-  :root:not([data-glass-tier="opaque"]) .account-navigation-lens {
+  .account-navigation-lens {
     background: linear-gradient(var(--account-nav-rim), color-mix(in srgb, var(--account-nav-base) 70%, var(--accent-soft)));
     box-shadow: inset 0 1px 1px var(--account-nav-rim), 0 3px 9px -4px #183d315e;
   }
-}
-:root[data-glass-tier="opaque"] .account-navigation {
-  background: var(--account-nav-base);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .account-navigation-lens {
@@ -135,4 +106,9 @@
   .account-navigation { background: var(--account-nav-base); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 0 0 1px var(--account-nav-ink); }
   .account-navigation::before { display: none; }
   .account-navigation-lens { background: var(--accent-soft); box-shadow: none; }
+}
+
+@media (forced-colors: active) {
+  .account-navigation { border: 1px solid CanvasText; }
+  .account-navigation button[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -3px; }
 }

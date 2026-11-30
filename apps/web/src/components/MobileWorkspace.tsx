@@ -1,12 +1,11 @@
 import type { ReadPlayback } from '../sync/mobile-library';
-import { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowClockwise, CircleNotch, FileText, Headphones, Keyhole, Link, MagnifyingGlass, Microphone, Moon, Pause, Play, Trash, User, WifiSlash, CaretRight } from '@phosphor-icons/react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import type { Minutes, MinutesItem } from '../model';
 import type { CopySummary, MeetingAnnotations, MeetingCopy } from '../sync/journal';
 import { copyMeetingTime } from '../sync/meeting-time';
 import { api } from '../api';
-import { createSpringDriver, createVelocityTracker, rubberBand, type SpringDriver } from '../fluid-physics';
 import type { MobileRecording } from '../sync/mobile-library';
 import { MobileAccountDevices, MobileAccountFactor, loadMobileDevices, loadMobileFactor } from './MobileAccountPanels';
 import { Brand } from './Brand';
@@ -686,96 +685,10 @@ export function MobileWorkspace({
         }}>{removeBusy ? '正在移除…' : '移除'}</Button>
       </div>
     </MobileSheet>}
-    <MobileNavDock page={page} navigate={navigate}/>
+    <nav className="mobile-nav" aria-label="底部菜单" data-page={page}>
+      <span className="mobile-nav-lens" aria-hidden="true"/>
+      {pages.map(([id, label, Icon]) => <button type="button" key={id} aria-current={page === id ? 'page' : undefined} onClick={() => navigate(id)}>
+        <Icon size={20} aria-hidden="true"/><span>{label}</span></button>)}
+    </nav>
   </div>;
-}
-
-function MobileNavDock({ page, navigate }: { page: MobilePage; navigate: (next: MobilePage) => void }) {
-  const lensRef = useRef<HTMLSpanElement>(null);
-  const drag = useRef<{ pointer: number; x: number; y: number; startIndex: number; index: number; width: number; active: boolean } | undefined>(undefined);
-  const velocity = useRef(createVelocityTracker(100));
-  const springRef = useRef<SpringDriver | null>(null);
-  const suppressClick = useRef(false);
-  const index = Math.max(0, pages.findIndex(([id]) => id === page));
-
-  const applyLens = (pos: number, vel: number) => {
-    const lens = lensRef.current;
-    if (!lens) return;
-    const stretch = Math.min(0.1, Math.abs(vel) * 0.011);
-    lens.style.transform = `translate3d(${(pos * 100).toFixed(2)}%, 0, 0) scale(${(1 + stretch).toFixed(4)}, ${(1 - stretch * 0.4).toFixed(4)})`;
-  };
-
-  useEffect(() => {
-    const driver = createSpringDriver({ initial: index, stiffness: 360, damping: 28, onUpdate: applyLens });
-    springRef.current = driver;
-    applyLens(index, 0);
-    return () => {
-      driver.cancel();
-      springRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!drag.current?.active) springRef.current?.to(index);
-  }, [index]);
-
-  function finishDrag(event: ReactPointerEvent<HTMLElement>) {
-    const point = drag.current;
-    if (!point || point.pointer !== event.pointerId) return;
-    drag.current = undefined;
-    delete event.currentTarget.dataset.dragging;
-    delete event.currentTarget.dataset.lifting;
-    if (point.active && event.type === 'pointerup') {
-      suppressClick.current = true;
-      const velPerSec = velocity.current.get() * 1000;
-      let next = Math.round(point.index);
-      if (Math.abs(velPerSec) > 1.8) next = Math.round(point.index + Math.sign(velPerSec) * 0.65);
-      next = Math.max(0, Math.min(pages.length - 1, next));
-      springRef.current?.to(next, velPerSec * 0.45);
-      navigate(pages[next][0]);
-    } else if (point.active) {
-      springRef.current?.to(index);
-    }
-  }
-
-  return <nav className="mobile-nav" aria-label="底部菜单" data-page={page}
-    onPointerDown={event => {
-      if (!event.isPrimary || event.button !== 0 || !(event.target as Element).closest('button')) return;
-      suppressClick.current = false;
-      velocity.current.reset();
-      event.currentTarget.dataset.lifting = 'true';
-      const startIndex = springRef.current?.value() ?? index;
-      drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, startIndex, index: startIndex, width: event.currentTarget.getBoundingClientRect().width, active: false };
-    }}
-    onPointerMove={event => {
-      const point = drag.current;
-      if (!point || event.pointerId !== point.pointer) return;
-      const dx = event.clientX - point.x;
-      if (!point.active && Math.abs(dx) < Math.max(8, Math.abs(event.clientY - point.y))) return;
-      if (!point.active) {
-        event.currentTarget.setPointerCapture(event.pointerId);
-        event.currentTarget.dataset.dragging = 'true';
-        point.active = true;
-      }
-      const trackWidth = Math.max(1, point.width - 8);
-      const raw = point.startIndex + dx * pages.length / trackWidth;
-      const damped = rubberBand(raw, 0, pages.length - 1, 0.26);
-      point.index = damped;
-      velocity.current.push(damped);
-      springRef.current?.jump(damped);
-      const lens = lensRef.current;
-      if (lens) {
-        const stretch = Math.min(0.09, Math.abs(raw - damped) * 0.24);
-        lens.style.transform = `translate3d(${(damped * 100).toFixed(2)}%, 0, 0) scale(${(1.07 - stretch).toFixed(4)}, ${(1.07 + stretch * 0.35).toFixed(4)})`;
-      }
-    }}
-    onPointerUp={finishDrag} onPointerCancel={finishDrag} onPointerLeave={event => { if (!drag.current?.active) finishDrag(event); }}>
-    <span ref={lensRef} className="mobile-nav-lens" aria-hidden="true"/>
-    {pages.map(([id, label, Icon]) => <button type="button" key={id} aria-current={page === id ? 'page' : undefined}
-      onClick={event => {
-        if (!suppressClick.current || event.detail === 0) navigate(id);
-        suppressClick.current = false;
-      }}>
-      <Icon size={20} aria-hidden="true"/><span>{label}</span></button>)}
-  </nav>;
 }

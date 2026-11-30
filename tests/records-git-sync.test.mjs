@@ -648,3 +648,52 @@ test('catalog retries a short GitLab Retry-After once on a read', async () => {
   await git.catalog({root:'https://git.example.com/team'});
   assert.equal(reads,3);
 });
+
+test('GitLab catalog reads projects beyond page ten and follows pagination on short pages', async () => {
+  const {createGitlab}=await import('../services/records/src/integrations/gitlab.mjs');
+  const items=Array.from({length:1205},(_,i)=>({...projects[0],id:i+1}));
+  const pages=[...Array.from({length:12},(_,i)=>items.slice(i*100,i*100+100)),items.slice(1200,1203),items.slice(1202)];
+  const visited=[];
+  const git=createGitlab({request:async value=>{
+    const url=new URL(value);
+    if(!url.pathname.endsWith('/projects'))return {status:200,headers:{},text:JSON.stringify({id:1,full_path:'root'})};
+    const page=Number(url.searchParams.get('page'));visited.push(page);
+    const headers={'x-next-page':page<pages.length?String(page+1):''};
+    return {status:200,headers,text:JSON.stringify(pages[page-1])};
+  }});
+  const result=await git.catalog({root:source});
+  assert.deepEqual(result.projects.map(project=>project.id),items.map(project=>project.id));
+  assert.equal(visited.length,pages.length);
+});
+
+test('GitLab catalog rejects an upstream that repeats the same full page', async () => {
+  const {createGitlab}=await import('../services/records/src/integrations/gitlab.mjs');
+  const page=Array.from({length:100},(_,i)=>({...projects[0],id:i+1}));
+  let reads=0;
+  const git=createGitlab({request:async value=>{
+    if(!new URL(value).pathname.endsWith('/projects'))return {status:200,headers:{},text:JSON.stringify({id:1,full_path:'root'})};
+    assert.ok(++reads<=3);
+    return {status:200,headers:{},text:JSON.stringify(page)};
+  }});
+  await assert.rejects(git.catalog({root:source}),{code:'git_invalid_response'});
+});
+
+test('GitLab catalog finishes exactly 1000 results without paging headers and filters unrelated projects', async () => {
+  const {createGitlab}=await import('../services/records/src/integrations/gitlab.mjs');
+  const items=Array.from({length:1000},(_,i)=>({...projects[0],id:i+1}));
+  items[0].archived=true;
+  items[1].namespace={id:9,full_path:'root-other'};
+  let reads=0;
+  const git=createGitlab({request:async value=>{
+    const url=new URL(value);
+    if(!url.pathname.endsWith('/projects'))return {status:200,headers:{},text:JSON.stringify({id:1,full_path:'root'})};
+    const page=Number(url.searchParams.get('page'));
+    assert.equal(url.searchParams.get('include_subgroups'),'true');
+    assert.equal(url.searchParams.get('with_shared'),'false');
+    reads++;
+    return {status:200,headers:{},text:JSON.stringify(items.slice((page-1)*100,page*100))};
+  }});
+  const {projects:listed}=await git.catalog({root:source});
+  assert.deepEqual(listed.map(item=>item.id),items.slice(2).map(item=>item.id));
+  assert.equal(reads,11);
+});

@@ -10,6 +10,8 @@ macOS 商店版沿用 GitHub Actions 构建，由 Apple Distribution 签名应�
 
 从 DMG 切换到 TestFlight 前，先结束录音并完成待保存音频，备份完整旧数据目录。两个渠道使用相同 Bundle ID；切换安装可能替换已有应用。旧 DMG 数据不会被自动删除，也不会自动复制到商店容器。若使用账户加密同步，应先确认同步完成，再在商店版登录同一账号恢复；不要把不含原音的 JSON 导出当作完整备份。
 
+模型服务与 Git 联动按本机数据目录保存。同一渠道覆盖升级会读取原目录中已保存的服务地址、模型密钥、Git 规则和令牌。在两种渠道间切换时，安装包使用 `~/Library/Application Support/com.tts.meeting/backend/`，TestFlight 使用 `~/Library/Containers/com.tts.meeting/Data/Library/Application Support/com.tts.meeting/backend/`。切回原渠道即可继续使用其设置。账号同步用于恢复会议副本，两个渠道的服务凭据各自保存。
+
 商店版的客户端更新由 TestFlight 管理，应用内不再下载或启动独立版安装包。会议导出继续保存到系统“下载”目录，应用为此声明 Downloads 读写权限。模型、转录和第三方服务仍使用各自配置，服务连接与录音权限分别授权。
 
 ## 配置签名与上传权限

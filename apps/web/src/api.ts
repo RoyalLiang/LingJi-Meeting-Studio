@@ -63,7 +63,8 @@ const messages: Record<string, string> = {
   git_not_configured:'请先保存并开启 Git 同步规则。',
   git_minutes_not_ready:'请等待最终纪要与转录整理完成后同步。',
   git_archive_too_large:'归档内容超过本次大小限制，请关闭引用原文或精简笔记后重试。',
-  git_catalog_limit:'项目分组过大，请选择更具体的 root 分组。',
+  git_invalid_response:'GitLab 返回的项目或分页信息无效，请检查服务后重试。',
+  git_catalog_limit:'当前连接的旧版服务限制项目数量，请升级服务或选择具体子分组。',
   pi_minutes_failed:'纪要引擎未完成本次生成，已有纪要保留，请重试。',
   feishu_automation_changed:'自动导出设置已变更，本次任务已停止后续写入。',
   invalid_feishu_automation:'自动导出设置无效，请重新检查。',
@@ -240,12 +241,13 @@ function mobileDeviceHeaders(path: string) {
 }
 async function request<T>(path: string, method: string, body: BodyInit | undefined, headers: Record<string, string>, signal?: AbortSignal): Promise<T> {
   const started = performance.now(), traceId = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(16)}-${Math.random().toString(16).slice(2).padEnd(16,'0')}`;
+  const readsGitCatalog = method !== 'GET' && ['/integrations/git-sync', '/integrations/git-sync/check', '/integrations/git-sync/preview'].includes(path);
   const response = await serviceFetch(`/api${path}`, { method, credentials: 'same-origin', signal,
     headers: {
       ...headers, ...mobileDeviceHeaders(path), 'X-Record-Trace': traceId, ...(method === 'GET' ? {} : { 'X-CSRF-Token': csrf }),
       ...(typeof navigator !== 'undefined' && /\bLingJi-Android\b/.test(navigator.userAgent) ? { 'X-LingJi-Client': 'android' } : {}),
     },
-    ...(body === undefined ? {} : { body }) }).catch(error=>{
+    ...(body === undefined ? {} : { body }) }, readsGitCatalog ? 125_000 : undefined).catch(error=>{
     trace('http.interrupted',{traceId,durationMs:performance.now()-started});
     throw error;
   });
