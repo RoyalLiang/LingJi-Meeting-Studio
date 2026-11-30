@@ -110,3 +110,28 @@ test('Apple Liquid Glass v2 enforces de-boxed hairlines, specular rims, spatial 
   assert.match(mobileSheet, /--lg-sheet-progress/);
   assert.match(appTsx, /data-scrolled/);
 });
+
+test('light meeting and module status badges keep readable foreground contrast', async t => {
+  const style = name => readFile(new URL('../apps/web/src/' + name + '.css', import.meta.url), 'utf8');
+  const [tokens, layout] = await Promise.all([style('tokens'), style('layout')]);
+  const theme = tokens.match(/:root\s*\{([^}]+)\}/)[1];
+  const colors = Object.fromEntries([...theme.matchAll(/(--[\w-]+):(#\w{6})/g)].map(match => match.slice(1)));
+  const resolve = paint => paint.replace(/var\((--[\w-]+)\)/g, (_, name) => colors[name]);
+  const luminance = hex => {
+    assert.match(hex, /^#[0-9a-f]{6}$/i);
+    const channels = hex.slice(1).match(/../g).map(pair => parseInt(pair, 16) / 255)
+      .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  };
+  for (const selector of [
+    ':root:not([data-theme=dark]) .app-shell .meeting-header[data-capture=completed] .record-meta .status',
+    '.module-check-result[data-state=success] .module-check-state',
+  ]) {
+    const rules = layout.split(selector + '{').slice(1).map(part => part.split('}')[0]);
+    const props = Object.fromEntries(rules.flatMap(rule => rule.split(';').map(prop => prop.split(':'))));
+    const [dark, light] = [props.color, props.background].map(resolve).map(luminance).sort((a, b) => a - b);
+    const ratio = (light + 0.05) / (dark + 0.05);
+    t.diagnostic(selector + ' ' + ratio.toFixed(2));
+    assert.ok(ratio >= 4.5);
+  }
+});

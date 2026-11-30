@@ -221,7 +221,7 @@ html:not(.recording-capsule-mode) body{background:var(--page)}
 .toast.feedback-toast{position:fixed;height:64px;min-height:64px;max-height:64px;border:1px solid var(--border);border-radius:16px;background:var(--bg);color:var(--ink-1)}
 
 :root:not([data-theme=dark]) .app-shell .meeting-project-identity .brand-mark.app-icon,:root:not([data-theme=dark]) .app-shell .settings-page .surface-heading>.settings-back,:root:not([data-theme=dark]) .app-shell .v10-sidebar .workspace-picker-card .brand-mark.app-icon,:root:not([data-theme=dark]) .workbench-page-identity .brand-mark.app-icon{background:#edf4ea}
-:root:not([data-theme=dark]) .app-shell .meeting-header[data-capture=completed] .record-meta .status{background:#ebf3ed;color:#688673}
+:root:not([data-theme=dark]) .app-shell .meeting-header[data-capture=completed] .record-meta .status{background:#ebf3ed;color:var(--ink-3)}
 :root[data-theme=dark] .app-shell .settings-page .surface-heading>.settings-back{background:#3b4948}
 .auth-page .button,.shared-page .button{border-radius:999px;min-height:39px;padding:8px 16px;border:1px solid var(--border);background:var(--bg);color:var(--ink-3);font-size:12px;line-height:18px;font-weight:500;box-shadow:none;transition:background-color 150ms,color 120ms,transform 120ms}.auth-page .button.primary,.shared-page .button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.auth-page .button:active,.shared-page .button:active{transform:scale(.98)}.auth-card{background:var(--bg);box-shadow:var(--shadow-lg);border:1px solid var(--border);border-radius:28px}.auth-page input,.shared-page input{min-height:41px;border-radius:11px;background:var(--bg);border-color:var(--border);font-size:13px}
 @media(max-width:560px){
