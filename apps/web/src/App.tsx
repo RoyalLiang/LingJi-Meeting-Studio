@@ -128,7 +128,20 @@ function Workspace() {
   const [uploadIssue, setUploadIssue] = useState('');
   const [localAudio, setLocalAudio] = useState<{recordId:string;manifests:Awaited<ReturnType<typeof localManifests>>}>({recordId:'',manifests:[]});
   const uploadingNow = useRef(false);
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [translationOpen, setTranslationOpen] = useState(false);
+  const [requestError, setError] = useState(''), [busy, setBusy] = useState(false), [translationOpen, setTranslationOpen] = useState(false);
+  const [backendExited, setBackendExited] = useState(false);
+  const error = backendExited ? '本机记录服务已退出，请重新打开聆记以恢复连接。' : requestError;
+  useEffect(() => {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    let active = true;
+    const listener = import('@tauri-apps/api/event').then(({listen}) =>
+      listen<string>('client-backend-exited', () => {
+        if (active) setBackendExited(true);
+      })
+    ).catch(() => undefined);
+    return () => { active = false; void listener.then(stop => stop?.()); };
+  }, []);
+
   const [capturePhase, setCapturePhase] = useState<'idle' | 'starting' | 'stopping'>('idle');
   const [minutesSettingsOpen, setMinutesSettingsOpen] = useState(false), [noticeVersion, setNoticeVersion] = useState(0);
   useEffect(() => { setMinutesSettingsOpen(false); }, [id]);

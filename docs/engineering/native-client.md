@@ -27,6 +27,8 @@ npm run test:client
 
 SQLite 使用 WAL 与 FULL 同步，按独立集合和文档保存高频内容；音频确认仍在文件及数据库持久化之后。迁移备份、回退和完整记录操作的边界见[存储与性能](storage-and-performance.md)。
 
+本机记录服务意外退出时，工作台会提示重新打开客户端，退出状态记入 `backend/runtime.log`。
+
 目录权限为 `0700`，后台配置与日志文件为 `0600`。保存供应商设置时，服务按字段加密密钥，旧明文配置在下次保存时迁移。桌面首次打开会优先使用 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service。升级时会先保存并读回原主密钥，再删除旧的 `backend/integrations.key`。桌面通过子进程的标准输入将主密钥交给本机服务。首次使用且系统密钥库不可用的部署继续采用权限为 `0600` 的密钥文件。已经迁移的资料需要解锁原密钥库才能打开。
 
 备份加密配置时应同时备份数据和原主密钥。文件模式需保留 `backend/integrations.key`，系统密钥库模式需保留相应的凭据。部署方也可将原密钥作为只读凭据挂载，通过 `RECORD_INTEGRATIONS_KEY_FILE` 指定绝对路径，内容为 32 字节原始数据。服务会核对 `integrations.key-id` 指纹，密钥不匹配时停止打开配置。保留 SQLite 的理由与替代方案边界见本地存储调研，结构与生命周期见 proposed ADR 0013。

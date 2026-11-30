@@ -1,14 +1,15 @@
 use serde::Deserialize;
+use shared_child::SharedChild;
 use std::{
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{mpsc, Mutex},
+    process::{ChildStdin, Command, Stdio},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex},
     thread,
     time::Duration,
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[derive(Deserialize)]
 struct Handshake {
@@ -19,7 +20,8 @@ struct Handshake {
 }
 
 pub struct LocalBackend {
-    child: Mutex<Child>,
+    child: Arc<SharedChild>,
+    stopping: Arc<AtomicBool>,
     input: Mutex<Option<ChildStdin>>,
     pub url: String,
     pub cookie: String,
@@ -152,11 +154,10 @@ impl LocalBackend {
             let _ = child.wait();
             return Err("客户端 SQLite 运行时版本不受支持".into());
         }
-        let url = url::Url::parse(&handshake.url).map_err(|_| "客户端后台地址无效")?;
+        let valid_url = url::Url::parse(&handshake.url).is_ok_and(|url|
+            url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port().is_some());
         if handshake.protocol != 1
-            || url.scheme() != "http"
-            || url.host_str() != Some("127.0.0.1")
-            || url.port().is_none()
+            || !valid_url
             || !handshake.cookie.starts_with("record_session=")
             || handshake.cookie.contains(['\r', '\n'])
         {
@@ -164,9 +165,21 @@ impl LocalBackend {
             let _ = child.wait();
             return Err("客户端后台握手校验失败".into());
         }
+        let input = Mutex::new(child.stdin.take());
+        let child = Arc::new(SharedChild::new(child).map_err(|e| e.to_string())?);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let app = app.clone();
+        let exit_log = root.join("runtime.log");
+        watch_exit(child.clone(), stopping.clone(), move |status| {
+            if let Ok(mut file) = OpenOptions::new().append(true).open(&exit_log) {
+                let _ = writeln!(file, "[client-backend] unexpected exit: {status}");
+            }
+            let _ = app.emit("client-backend-exited", status);
+        });
         Ok(Self {
-            input: Mutex::new(child.stdin.take()),
-            child: Mutex::new(child),
+            input,
+            child,
+            stopping,
             url: handshake.url,
             cookie: handshake.cookie,
             native_root: root.join("audio/native"),
@@ -175,10 +188,21 @@ impl LocalBackend {
     }
 }
 
+fn watch_exit(child: Arc<SharedChild>, stopping: Arc<AtomicBool>, report: impl FnOnce(String) + Send + 'static) {
+    thread::spawn(move || {
+        if let Ok(status) = child.wait() {
+            if !stopping.load(Ordering::Acquire) {
+                report(status.to_string());
+            }
+        }
+    });
+}
+
 impl LocalBackend {
     pub fn stop(&self) -> Result<(), String> {
+        self.stopping.store(true, Ordering::Release);
         self.input.lock().unwrap_or_else(|error|error.into_inner()).take();
-        let mut child=self.child.lock().unwrap_or_else(|error|error.into_inner());
+        let child=&self.child;
         for _ in 0..40 {
             if child.try_wait().map_err(|e|e.to_string())?.is_some() {return Ok(());}
             thread::sleep(Duration::from_millis(100));
@@ -194,14 +218,35 @@ impl Drop for LocalBackend {
 mod shutdown_tests {
     use super::*;
     #[test]
+    fn sudden_backend_exit_reports_the_process_status() {
+        #[cfg(unix)]
+        let mut command = Command::new("/bin/sh");
+        #[cfg(unix)]
+        command.args(["-c", "exit 7"]);
+        #[cfg(windows)]
+        let mut command = Command::new("cmd.exe");
+        #[cfg(windows)]
+        command.args(["/d", "/c", "exit 7"]);
+        let child = Arc::new(SharedChild::spawn(&mut command).unwrap());
+        let (send, receive) = mpsc::channel();
+        watch_exit(child, Arc::new(AtomicBool::new(false)), move |s| send.send(s).unwrap());
+        assert!(receive.recv_timeout(Duration::from_secs(5)).unwrap().contains('7'));
+    }
+
+    #[test]
     fn handoff_waits_until_the_owned_backend_has_finished_after_eof() {
         #[cfg(unix)]
         let mut command={let mut command=Command::new("/bin/sh");command.args(["-c","cat >/dev/null; sleep 0.2"]);command};
         #[cfg(windows)]
         let mut command={let mut command=Command::new("powershell.exe");command.args(["-NoProfile","-NonInteractive","-Command","$input | Out-Null; Start-Sleep -Milliseconds 200"]);command};
         let mut child=command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let backend=LocalBackend{input:Mutex::new(child.stdin.take()),child:Mutex::new(child),url:String::new(),cookie:String::new(),native_root:std::path::PathBuf::new(),native_instance:String::new()};
-        backend.stop().unwrap();assert!(backend.child.lock().unwrap().try_wait().unwrap().is_some());backend.stop().unwrap();
+        let backend=LocalBackend{input:Mutex::new(child.stdin.take()),child:Arc::new(SharedChild::new(child).unwrap()),stopping:Arc::new(AtomicBool::new(false)),url:String::new(),cookie:String::new(),native_root:std::path::PathBuf::new(),native_instance:String::new()};
+        let (send, receive) = mpsc::channel();
+        watch_exit(backend.child.clone(), backend.stopping.clone(), move |s| send.send(s).unwrap());
+        backend.stop().unwrap();
+        assert!(backend.child.try_wait().unwrap().is_some());
+        assert!(matches!(receive.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected)));
+        backend.stop().unwrap();
     }
 }
 
