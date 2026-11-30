@@ -5,46 +5,51 @@
  * 3. Scroll-under-glass condensation + spatial recession for modals and bottom sheets. */
 
 :root {
-  --lg-surface: linear-gradient(165deg, rgb(255 255 255 / .64), rgb(246 251 248 / .48) 55%, rgb(255 255 255 / .56));
-  --lg-surface-strong: linear-gradient(165deg, rgb(255 255 255 / .82), rgb(248 252 249 / .68) 55%, rgb(255 255 255 / .76));
+  --lg-angle: 138deg;
+  --lg-glint-x: 28%;
+  --lg-surface: linear-gradient(162deg, rgb(255 255 255 / .58), rgb(247 252 249 / .36) 48%, rgb(255 255 255 / .48));
+  --lg-surface-strong: linear-gradient(162deg, rgb(255 255 255 / .76), rgb(248 253 250 / .58) 52%, rgb(255 255 255 / .68));
   --lg-paper: rgb(251 252 250 / .96);
-  --lg-lens: linear-gradient(180deg, rgb(255 255 255 / .95), color-mix(in srgb, var(--accent-soft, #e4eee7) 82%, white));
-  --lg-rim: inset 0 1px 1px rgb(255 255 255 / .88), inset 0 -.5px 0 rgb(34 96 76 / .08);
+  --lg-lens: linear-gradient(180deg, rgb(255 255 255 / .93), color-mix(in srgb, var(--accent-soft, #e4eee7) 80%, white));
+  --lg-lens-lifted: linear-gradient(165deg, rgb(255 255 255 / .48), rgb(255 255 255 / .18) 52%, rgb(232 250 240 / .36));
+  --lg-rim: inset 0 1.25px 1.2px rgb(255 255 255 / .92), inset 0 -.75px .5px rgb(24 68 52 / .09);
   --lg-rim-gradient: linear-gradient(
-    142deg,
-    rgb(255 255 255 / .96) 0%,
-    rgb(255 255 255 / .36) 28%,
-    rgb(34 96 76 / .07) 52%,
-    rgb(255 255 255 / .22) 78%,
-    rgb(255 255 255 / .78) 100%
+    var(--lg-angle),
+    rgb(255 255 255 / .98) 0%,
+    rgb(218 252 242 / .56) 18%,
+    rgb(255 255 255 / .18) 38%,
+    rgb(24 72 54 / .06) 54%,
+    rgb(255 242 224 / .28) 78%,
+    rgb(255 255 255 / .84) 100%
   );
-  --lg-divider: rgb(34 58 46 / .085);
+  --lg-divider: rgb(26 52 40 / .085);
   --lg-edge: rgb(34 62 48 / .12);
-  --lg-shadow: 0 12px 32px -14px rgb(20 52 40 / .16), 0 2px 6px -2px rgb(20 52 40 / .06);
-  --lg-shadow-float: 0 28px 64px -20px rgb(18 46 36 / .24), 0 6px 18px -6px rgb(18 46 36 / .08);
-  --lg-blur: blur(22px) saturate(1.75) brightness(1.02);
+  --lg-shadow: 0 10px 28px -12px rgb(18 48 36 / .17), 0 2px 6px -2px rgb(18 48 36 / .07);
+  --lg-shadow-float: 0 26px 64px -18px rgb(16 44 34 / .25), 0 6px 18px -6px rgb(16 44 34 / .09);
+  --lg-blur: blur(26px) saturate(2.05) brightness(1.03);
   --lg-ease: cubic-bezier(.22, 1, .36, 1);
 }
 
 :root[data-theme="dark"] {
-  --lg-surface: linear-gradient(165deg, rgb(46 62 55 / .56), rgb(26 37 32 / .46) 58%, rgb(38 52 46 / .52));
-  --lg-surface-strong: linear-gradient(165deg, rgb(50 68 60 / .74), rgb(30 42 37 / .66) 58%, rgb(42 58 51 / .70));
-  --lg-paper: rgb(25 35 31 / .96);
-  --lg-lens: linear-gradient(180deg, rgb(92 128 112 / .56), rgb(54 80 68 / .54));
-  --lg-rim: inset 0 1px .5px rgb(226 250 238 / .24), inset 0 -.5px 0 rgb(0 0 0 / .42);
+  --lg-surface: linear-gradient(162deg, rgb(48 68 60 / .50), rgb(22 34 29 / .38) 54%, rgb(38 54 48 / .46));
+  --lg-surface-strong: linear-gradient(162deg, rgb(52 74 65 / .68), rgb(26 39 34 / .58) 54%, rgb(42 60 53 / .64));
+  --lg-paper: rgb(22 32 28 / .96);
+  --lg-lens: linear-gradient(180deg, rgb(104 148 128 / .52), rgb(58 88 75 / .48));
+  --lg-lens-lifted: linear-gradient(165deg, rgb(176 232 206 / .28), rgb(80 120 102 / .14) 54%, rgb(164 224 196 / .24));
+  --lg-rim: inset 0 1px .8px rgb(226 255 240 / .26), inset 0 -.75px 0 rgb(0 0 0 / .48);
   --lg-rim-gradient: linear-gradient(
-    142deg,
-    rgb(222 248 235 / .38) 0%,
-    rgb(222 248 235 / .12) 28%,
-    rgb(255 255 255 / .02) 52%,
-    rgb(159 214 188 / .09) 78%,
-    rgb(222 248 235 / .26) 100%
+    var(--lg-angle),
+    rgb(228 255 242 / .46) 0%,
+    rgb(154 236 204 / .24) 22%,
+    rgb(255 255 255 / .03) 48%,
+    rgb(155 217 188 / .14) 76%,
+    rgb(236 255 246 / .32) 100%
   );
-  --lg-divider: rgb(214 240 226 / .085);
+  --lg-divider: rgb(214 244 228 / .09);
   --lg-edge: rgb(206 232 218 / .14);
-  --lg-shadow: 0 16px 36px -14px rgb(0 0 0 / .56), 0 2px 6px rgb(0 0 0 / .26);
-  --lg-shadow-float: 0 32px 72px -18px rgb(0 0 0 / .78), 0 8px 20px -6px rgb(0 0 0 / .42);
-  --lg-blur: blur(24px) saturate(1.65) brightness(1.05);
+  --lg-shadow: 0 14px 34px -12px rgb(0 0 0 / .58), 0 2px 6px rgb(0 0 0 / .28);
+  --lg-shadow-float: 0 30px 72px -16px rgb(0 0 0 / .80), 0 8px 22px -6px rgb(0 0 0 / .44);
+  --lg-blur: blur(26px) saturate(1.9) brightness(1.07);
 }
 
 :root[data-glass-tier="blur"] {
@@ -52,8 +57,9 @@
 }
 
 :root[data-glass-tier="opaque"] {
-  --lg-surface: linear-gradient(175deg, var(--bg, var(--phone-field, #fbfcfa)), var(--panel-2, var(--phone-panel, #f2f6f3)));
-  --lg-surface-strong: linear-gradient(175deg, var(--bg, var(--phone-field, #fbfcfa)), var(--panel-2, var(--phone-panel, #f2f6f3)));
+  --lg-surface: linear-gradient(175deg, var(--bg, var(--phone-field, #fbfcfa)), var(--panel-2, var(--phone-panel, #f1f6f3)));
+  --lg-surface-strong: linear-gradient(175deg, var(--bg, var(--phone-field, #fbfcfa)), var(--panel-2, var(--phone-panel, #f1f6f3)));
+  --lg-lens-lifted: var(--lg-lens);
   --lg-paper: var(--bg, var(--phone-field, #fbfcfa));
   --lg-blur: none;
 }
@@ -365,6 +371,30 @@ html:not(.recording-capsule-mode) body,
 .mobile-nav-lens {
   background: var(--lg-lens);
   box-shadow: var(--lg-rim), 0 4px 14px -4px rgb(18 48 36 / .24);
+  transition: background 180ms ease, box-shadow 180ms ease;
+}
+
+:root:not([data-glass-tier="opaque"]) .mobile-nav[data-lifting="true"] .mobile-nav-lens {
+  background: var(--lg-lens-lifted);
+  -webkit-backdrop-filter: blur(4px) saturate(2.25) brightness(1.06);
+  backdrop-filter: blur(4px) saturate(2.25) brightness(1.06);
+  box-shadow:
+    inset 0 1.6px 2px rgb(255 255 255 / .92),
+    inset 0 -1px 1.5px rgb(20 72 54 / .14),
+    0 12px 28px -6px rgb(16 48 36 / .28),
+    0 0 0 1px rgb(255 255 255 / .46);
+}
+
+:root[data-theme="dark"]:not([data-glass-tier="opaque"]) .mobile-nav[data-lifting="true"] .mobile-nav-lens {
+  box-shadow:
+    inset 0 1.5px 1.5px rgb(232 255 244 / .52),
+    inset 0 -1px 1.5px rgb(0 0 0 / .45),
+    0 14px 32px -6px rgb(0 0 0 / .72),
+    0 0 0 1px rgb(210 252 232 / .26);
+}
+
+.mobile-nav[data-lifting="true"] button[aria-current="page"] {
+  transform: scale(1.04);
 }
 
 .mobile-source-sheet {
@@ -465,15 +495,55 @@ html:not(.recording-capsule-mode) body,
   }
 }
 
+/* Top liquid caustic meniscus glint on elevated floating islands */
+:root:not([data-glass-tier="opaque"]) :is(
+  .modal.glass,
+  .auth-card.glass,
+  .recording-capsule,
+  .mobile-nav,
+  .quick-mobile-mini,
+  .mobile-source-sheet,
+  .phone-auth .phone-auth-card
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(120px 22px at var(--lg-glint-x) 0%, rgb(255 255 255 / .46), transparent 72%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+:root[data-theme="dark"]:not([data-glass-tier="opaque"]) :is(
+  .modal.glass,
+  .auth-card.glass,
+  .recording-capsule,
+  .mobile-nav,
+  .quick-mobile-mini,
+  .mobile-source-sheet,
+  .phone-auth .phone-auth-card
+)::before {
+  background: radial-gradient(120px 22px at var(--lg-glint-x) 0%, rgb(208 255 234 / .22), transparent 72%);
+}
+
 /* 8. Spatial depth recession when modal or mobile sheet is open (Apple HIG depth cue) */
 :root:not([data-glass-tier="opaque"]) body:has(dialog.modal[open]:not(.is-closing)) .app-shell > .workspace {
   transform: scale(.978);
   filter: blur(1.2px);
 }
 
+/* Mobile sheet continuously drives --lg-sheet-progress (0..1) 1:1 with finger drag */
 :root:not([data-glass-tier="opaque"]) body:has(.mobile-source-sheet[open]) :is(.quick-mobile-app, .mobile-workspace) {
-  transform: scale(.956);
-  filter: blur(1.2px);
+  transform: scale(calc(1 - var(--lg-sheet-progress, 1) * .056));
+  filter: blur(calc(var(--lg-sheet-progress, 1) * 1.8px));
+}
+
+:root:not([data-glass-tier="opaque"]) body:has(.mobile-source-sheet[data-dragging="true"]) :is(.quick-mobile-app, .mobile-workspace) {
+  transition: none;
+}
+
+.mobile-source-sheet::backdrop {
+  background: rgb(12 26 20 / calc(var(--lg-sheet-progress, 1) * .28));
 }
 
 @keyframes lg-modal-in {
@@ -567,6 +637,15 @@ html:not(.recording-capsule-mode) body,
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  :is(
+    .modal.glass,
+    .auth-card.glass,
+    .recording-capsule,
+    .mobile-nav,
+    .quick-mobile-mini,
+    .mobile-source-sheet,
+    .phone-auth .phone-auth-card
+  )::before,
   :is(
     .workspace .meeting-document-tabs > div:first-child,
     .workbench-context .context-tabs,

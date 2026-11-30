@@ -59,6 +59,7 @@ export function AccountNavigation({ value, change }: { value: AccountTab; change
     drag.current = undefined;
     const element = event.currentTarget;
     delete element.dataset.dragging;
+    delete element.dataset.lifting;
     if (point.active && event.type === 'pointerup') {
       suppressClick.current = true;
       const velPerSec = velocity.current.get() * 1000;
@@ -81,6 +82,7 @@ export function AccountNavigation({ value, change }: { value: AccountTab; change
       if (!event.isPrimary || event.button !== 0 || !(event.target as Element).closest('button')) return;
       suppressClick.current = false;
       velocity.current.reset();
+      event.currentTarget.dataset.lifting = 'true';
       const startIndex = springRef.current?.value() ?? index;
       drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, startIndex, index: startIndex, width: event.currentTarget.getBoundingClientRect().width, active: false };
     }}
@@ -101,10 +103,10 @@ export function AccountNavigation({ value, change }: { value: AccountTab; change
       point.index = damped;
       velocity.current.push(damped);
       springRef.current?.jump(damped);
-      const overstretch = Math.min(0.08, Math.abs(raw - damped) * 0.22);
+      const overstretch = Math.min(0.09, Math.abs(raw - damped) * 0.24);
       const lens = lensRef.current;
       if (lens) {
-        lens.style.transform = `translate3d(${(damped * 100).toFixed(2)}%, 0, 0) scale(${(1.04 - overstretch).toFixed(4)}, ${(1.04 + overstretch * 0.4).toFixed(4)})`;
+        lens.style.transform = `translate3d(${(damped * 100).toFixed(2)}%, 0, 0) scale(${(1.07 - overstretch).toFixed(4)}, ${(1.07 + overstretch * 0.35).toFixed(4)})`;
       }
     }}
     onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag}

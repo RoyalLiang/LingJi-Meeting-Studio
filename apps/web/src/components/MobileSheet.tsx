@@ -15,7 +15,19 @@ export function MobileSheet({ title, close, children, showClose = true, closeDis
   const closeRef = useRef(close);
   closeRef.current = close;
 
+  const dragHeight = useRef(360);
+
   useEffect(() => {
+    const syncSheetProgress = (offset: number) => {
+      const rootStyle = document.documentElement.style;
+      if (placement !== 'bottom' || document.documentElement.dataset.glassTier === 'opaque') {
+        rootStyle.removeProperty('--lg-sheet-progress');
+        return;
+      }
+      const progress = Math.max(0, Math.min(1, 1 - Math.max(0, offset) / Math.max(120, dragHeight.current)));
+      if (offset === 0) rootStyle.removeProperty('--lg-sheet-progress');
+      else rootStyle.setProperty('--lg-sheet-progress', progress.toFixed(3));
+    };
     const driver = createSpringDriver({
       initial: 0,
       stiffness: 300,
@@ -24,14 +36,16 @@ export function MobileSheet({ title, close, children, showClose = true, closeDis
         const sheet = dialog.current;
         if (!sheet) return;
         sheet.style.transform = offset === 0 ? '' : `translate3d(0, ${offset.toFixed(1)}px, 0)`;
+        syncSheetProgress(offset);
       },
     });
     springRef.current = driver;
     return () => {
       driver.cancel();
       springRef.current = null;
+      document.documentElement.style.removeProperty('--lg-sheet-progress');
     };
-  }, []);
+  }, [placement]);
 
   useLayoutEffect(() => {
     const sheet = dialog.current!;
@@ -72,10 +86,12 @@ export function MobileSheet({ title, close, children, showClose = true, closeDis
       const inBody = Boolean(bodyRef.current?.contains(target));
       if (inBody && (bodyRef.current?.scrollTop ?? 0) > 2) return;
       velocity.current.reset();
+      const sheetHeight = Math.max(120, event.currentTarget.getBoundingClientRect().height);
+      dragHeight.current = sheetHeight;
       drag.current = {
         pointer: event.pointerId,
         startY: event.clientY,
-        height: Math.max(120, event.currentTarget.getBoundingClientRect().height),
+        height: sheetHeight,
         offset: springRef.current?.value() ?? 0,
         active: false,
       };

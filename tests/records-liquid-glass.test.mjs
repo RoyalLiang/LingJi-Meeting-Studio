@@ -99,11 +99,14 @@ test('Apple Liquid Glass v2 enforces de-boxed hairlines, specular rims, spatial 
   const mobileSheet = await readFile(new URL('../apps/web/src/components/MobileSheet.tsx', import.meta.url), 'utf8');
   const appTsx = await readFile(new URL('../apps/web/src/App.tsx', import.meta.url), 'utf8');
   assert.match(glassCss, /mask-composite:\s*exclude/);
+  assert.match(glassCss, /--lg-lens-lifted/);
+  assert.match(glassCss, /--lg-sheet-progress/);
   assert.match(glassCss, /body:has\(dialog\.modal\[open\]:not\(\.is-closing\)\)/);
   assert.match(glassCss, /body:has\(\.mobile-source-sheet\[open\]\)/);
   assert.match(glassCss, /\.workspace\[data-scrolled="true"\]/);
   assert.match(glassCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.match(mobileSheet, /mobile-sheet-grabber/);
   assert.match(mobileSheet, /rubberBand/);
+  assert.match(mobileSheet, /--lg-sheet-progress/);
   assert.match(appTsx, /data-scrolled/);
 });

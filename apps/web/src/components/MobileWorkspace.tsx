@@ -724,6 +724,7 @@ function MobileNavDock({ page, navigate }: { page: MobilePage; navigate: (next: 
     if (!point || point.pointer !== event.pointerId) return;
     drag.current = undefined;
     delete event.currentTarget.dataset.dragging;
+    delete event.currentTarget.dataset.lifting;
     if (point.active && event.type === 'pointerup') {
       suppressClick.current = true;
       const velPerSec = velocity.current.get() * 1000;
@@ -742,6 +743,7 @@ function MobileNavDock({ page, navigate }: { page: MobilePage; navigate: (next: 
       if (!event.isPrimary || event.button !== 0 || !(event.target as Element).closest('button')) return;
       suppressClick.current = false;
       velocity.current.reset();
+      event.currentTarget.dataset.lifting = 'true';
       const startIndex = springRef.current?.value() ?? index;
       drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, startIndex, index: startIndex, width: event.currentTarget.getBoundingClientRect().width, active: false };
     }}
@@ -763,11 +765,11 @@ function MobileNavDock({ page, navigate }: { page: MobilePage; navigate: (next: 
       springRef.current?.jump(damped);
       const lens = lensRef.current;
       if (lens) {
-        const stretch = Math.min(0.08, Math.abs(raw - damped) * 0.22);
-        lens.style.transform = `translate3d(${(damped * 100).toFixed(2)}%, 0, 0) scale(${(1.035 - stretch).toFixed(4)}, ${(1.035 + stretch * 0.4).toFixed(4)})`;
+        const stretch = Math.min(0.09, Math.abs(raw - damped) * 0.24);
+        lens.style.transform = `translate3d(${(damped * 100).toFixed(2)}%, 0, 0) scale(${(1.07 - stretch).toFixed(4)}, ${(1.07 + stretch * 0.35).toFixed(4)})`;
       }
     }}
-    onPointerUp={finishDrag} onPointerCancel={finishDrag}>
+    onPointerUp={finishDrag} onPointerCancel={finishDrag} onPointerLeave={event => { if (!drag.current?.active) finishDrag(event); }}>
     <span ref={lensRef} className="mobile-nav-lens" aria-hidden="true"/>
     {pages.map(([id, label, Icon]) => <button type="button" key={id} aria-current={page === id ? 'page' : undefined}
       onClick={event => {
