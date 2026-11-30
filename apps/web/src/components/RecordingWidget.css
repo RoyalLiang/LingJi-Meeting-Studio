@@ -1,6 +1,6 @@
 html.recording-capsule-mode,html.recording-capsule-mode body{background:transparent;min-width:0;overflow:hidden;}
 .recording-capsule-mode #root{padding:2px;}
-.recording-capsule{height:38px;display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;border:1px solid var(--lg-edge,var(--border));border-radius:999px;background:var(--lg-surface-strong,var(--glass-strong));box-shadow:var(--lg-rim,none),0 6px 18px -8px rgb(20 52 40 / .28);user-select:none;box-sizing:border-box;}
+.recording-capsule{position:relative;isolation:isolate;height:38px;display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;border:1px solid var(--lg-edge,var(--border));border-radius:999px;background:var(--lg-surface-strong,var(--glass-strong));box-shadow:var(--lg-rim,none),0 10px 26px -10px rgb(18 46 36 / .28);user-select:none;box-sizing:border-box;}
 .capsule-status{display:flex;align-items:center;gap:6px;min-width:0;flex:1;}
 .capsule-status>div{display:flex;align-items:center;gap:6px;min-width:0;font-size:.75rem;color:var(--ink-2);max-width:175px;}
 .capsule-status>div>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:66px;}

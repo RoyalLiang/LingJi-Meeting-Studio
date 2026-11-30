@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
 import { detectGlassTier } from '../apps/web/src/glass-tier.ts';
+import { createVelocityTracker, rubberBand, stepSpring } from '../apps/web/src/fluid-physics.ts';
 
 test('detectGlassTier maps Apple, Windows, Android, Linux and accessibility preferences accurately', () => {
   assert.equal(detectGlassTier({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15', desktop: true }), 'full');
@@ -66,4 +67,43 @@ test('RecordingWidget uses compositor-only scaleY bars and Liquid Glass CSS cove
   assert.match(glassCss, /@media\s*\(prefers-reduced-transparency:\s*reduce\)/);
   assert.match(glassCss, /@media\s*\(prefers-contrast:\s*more\)/);
   assert.match(glassCss, /@media\s*\(forced-colors:\s*active\)/);
+});
+
+test('fluid-physics velocity tracker, rubber-band damping and damped harmonic spring behave accurately', () => {
+  const tracker = createVelocityTracker(100);
+  tracker.push(0, 100);
+  tracker.push(1.5, 150);
+  tracker.push(3.0, 200);
+  assert.ok(Math.abs(tracker.get() - 0.03) < 1e-6);
+  tracker.reset();
+  assert.equal(tracker.get(), 0);
+
+  // Rubber-band passes interior values untouched and damps past bounds
+  assert.equal(rubberBand(1, 0, 2, 0.28), 1);
+  const under = rubberBand(-1, 0, 2, 0.28);
+  assert.ok(under < 0 && under > -0.28);
+  const over = rubberBand(4, 0, 2, 0.28);
+  assert.ok(over > 2 && over < 2.28);
+
+  // Spring converges cleanly to target with initial velocity handoff
+  let state = { value: 0, velocity: 4 };
+  for (let i = 0; i < 180; i += 1) {
+    state = stepSpring(state, 2, 360, 28, 1 / 60);
+  }
+  assert.equal(state.value, 2);
+  assert.equal(state.velocity, 0);
+});
+
+test('Apple Liquid Glass v2 enforces de-boxed hairlines, specular rims, spatial recession and draggable mobile sheet', async () => {
+  const glassCss = await readFile(new URL('../apps/web/src/liquid-glass.css', import.meta.url), 'utf8');
+  const mobileSheet = await readFile(new URL('../apps/web/src/components/MobileSheet.tsx', import.meta.url), 'utf8');
+  const appTsx = await readFile(new URL('../apps/web/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(glassCss, /mask-composite:\s*exclude/);
+  assert.match(glassCss, /body:has\(dialog\.modal\[open\]:not\(\.is-closing\)\)/);
+  assert.match(glassCss, /body:has\(\.mobile-source-sheet\[open\]\)/);
+  assert.match(glassCss, /\.workspace\[data-scrolled="true"\]/);
+  assert.match(glassCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(mobileSheet, /mobile-sheet-grabber/);
+  assert.match(mobileSheet, /rubberBand/);
+  assert.match(appTsx, /data-scrolled/);
 });

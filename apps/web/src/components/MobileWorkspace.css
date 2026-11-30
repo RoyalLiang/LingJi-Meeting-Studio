@@ -491,14 +491,15 @@
   --phone-tab: 0; --phone-nav-inset: 4px;
   bottom: var(--phone-dock-offset); min-height: var(--phone-dock); padding: var(--phone-nav-inset);
   border-radius: 999px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  touch-action: pan-y; user-select: none;
 }
 .mobile-nav[data-page=meetings] { --phone-tab: 1; }
 .mobile-nav[data-page=account] { --phone-tab: 2; }
 .mobile-nav-lens {
   position: absolute; inset: var(--phone-nav-inset) auto var(--phone-nav-inset) var(--phone-nav-inset);
   width: calc((100% - 2 * var(--phone-nav-inset)) / 3);
-  transform: translateX(calc(var(--phone-tab) * 100%));
-  transition: transform 340ms cubic-bezier(.2,.75,.25,1);
+  transform: translate3d(calc(var(--phone-tab) * 100%), 0, 0);
+  will-change: transform;
   border-radius: 999px; background: var(--phone-selection); pointer-events: none;
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {

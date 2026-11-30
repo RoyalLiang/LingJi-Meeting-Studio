@@ -70,10 +70,29 @@
   border-radius: inherit;
   pointer-events: none;
   background: var(--accent-soft);
-  transform: translateX(calc(var(--account-nav-drag, var(--account-nav-index)) * 100%)) scaleX(var(--account-nav-compression, 1));
-  transition: transform .36s cubic-bezier(.21,.78,.27,1.08);
+  transform: translate3d(calc(var(--account-nav-index) * 100%), 0, 0);
+  will-change: transform;
+  transition: box-shadow 180ms ease;
 }
-.account-navigation[data-dragging] .account-navigation-lens { transition: none; }
+.account-navigation[data-dragging] .account-navigation-lens {
+  box-shadow: inset 0 1.5px 2px var(--account-nav-rim), 0 8px 22px -6px #183d315e;
+}
+@supports (mask-composite: exclude) or (-webkit-mask-composite: xor) {
+  :root:not([data-glass-tier="opaque"]) .account-navigation::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: var(--lg-rim-gradient);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+  }
+}
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   :root[data-glass-tier="full"] .account-navigation { --account-nav-filter: var(--account-optics, var(--lg-blur)); }
   :root:not([data-glass-tier="opaque"]) .account-navigation {
