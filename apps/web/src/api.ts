@@ -1,11 +1,11 @@
 import {createSettingsCache} from './settings-cache';
-import { trace } from './telemetry';
+import { trace, clearTrace } from './telemetry';
 import type { AudioChunk } from './model';
 import { pcmBase64, pcmBytes } from './audio/pcm';
 let binaryAudio = false;
 export function setAudioTransport(value?: string) { binaryAudio = value === 'pcm-v1'; }
 let csrf = '', authGeneration = 0;
-export const setCsrf = (token: string) => { if (csrf !== token) authGeneration++; csrf = token; };
+export const setCsrf = (token: string) => { if (csrf !== token) { if (csrf) clearTrace(); authGeneration++; } csrf = token; };
 export const getAuthGeneration = () => authGeneration;
 const messages: Record<string, string> = {
   storage_not_ready: '数据仍在整理，请稍后重试。', invalid_connector_request:'连接请求格式无效，请刷新后重试。', connector_not_found:'该连接尚未启用。', connector_unavailable:'连接暂不可用，请检查配置。', connector_operation_unsupported:'此连接不支持该操作。', connector_task_mismatch:'该任务不属于当前连接。', invalid_knowledge_question:'请输入 2–1000 字的具体问题。', knowledge_query_too_broad:'请加入项目名、决策或负责人等具体关键词。', agent_knowledge_changed:'知识依据已更新，请重新提问。', invalid_knowledge_query: '搜索条件无效，请缩短关键词后重试。', knowledge_retracted: '原文或纪要已修订，请刷新后查看新条目。', knowledge_revision_conflict: '该条目已在其他窗口更新，请刷新后再确认。', knowledge_not_found: '条目已失效或不在当前目录中，请刷新。', invalid_knowledge_review: '请选择有效的确认状态。', invalid_minutes_terms: '术语缺少有效的原文依据，请重新整理。', invalid_model_roles: '任务模型选择无效，请检查模型 ID。',
@@ -245,8 +245,11 @@ async function request<T>(path: string, method: string, body: BodyInit | undefin
       ...headers, ...mobileDeviceHeaders(path), 'X-Record-Trace': traceId, ...(method === 'GET' ? {} : { 'X-CSRF-Token': csrf }),
       ...(typeof navigator !== 'undefined' && /\bLingJi-Android\b/.test(navigator.userAgent) ? { 'X-LingJi-Client': 'android' } : {}),
     },
-    ...(body === undefined ? {} : { body }) });
-  trace('http.received', {traceId, durationMs:performance.now()-started});
+    ...(body === undefined ? {} : { body }) }).catch(error=>{
+    trace('http.interrupted',{traceId,durationMs:performance.now()-started});
+    throw error;
+  });
+  trace('http.received', {traceId,status:response.status,durationMs:performance.now()-started});
   const data = await readServiceJson<T & { error?: string }>(response, signal); if (!response.ok) throw new ApiError(typeof data.error === 'string' ? data.error : 'request_failed', response.status); return data;
 }
 export const messageOf = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试。';

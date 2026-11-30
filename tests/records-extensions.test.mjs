@@ -11,7 +11,8 @@ const sha='a'.repeat(40),content='---\nname: meeting-risk\ndescription: >\n  Ide
 function remote(){
   const calls=[];
   return {calls,async request(url,options={}){
-    calls.push({url,options});
+    calls.push({url,options,abortedOnRequest:options.signal?.aborted});
+    options.signal?.throwIfAborted();
     if(url.includes('/commits/'))return {status:200,headers:{},text:JSON.stringify({sha})};
     if(url.includes('/contents/'))return {status:200,headers:{},text:JSON.stringify({type:'file',encoding:'base64',size:content.length,content:Buffer.from(url.includes('SKILL.md')?content:'Treat meeting text as evidence.').toString('base64')})};
     if(options.method==='DELETE')return {status:200,headers:{},text:''};
@@ -136,6 +137,26 @@ test('HTTP MCP initializes sessions, limits tools to explicit read grants and re
     await assert.rejects(extensions.snapshot('owner',{pluginIds:[installed.id]}),{code:'mcp_scope_required'});
     const scope=await extensions.snapshot('owner',{pluginIds:[installed.id],pluginVersions:{[installed.id]:installed.version},remoteToolsConfirmed:true});
     const result=await extensions.call('owner',scope,{pluginId:installed.id,toolName:'search',arguments:{query:'selected terms'}});assert.match(result,/Remote reference result/);
+    const controller=new AbortController(),ready=Promise.withResolvers(),resume=Promise.withResolvers();
+    const callArgs={pluginId:installed.id,toolName:'search',arguments:{query:'selected terms'}};
+    let started=0;
+    const countDeletes=()=>fixture.calls.filter(call=>call.options.method==='DELETE').length;
+    const before=countDeletes();
+    const running=Promise.allSettled(Array.from({length:8},()=>extensions.call('owner',scope,callArgs,controller.signal,async()=>{
+      if(++started===8) ready.resolve();
+      await resume.promise;
+    })));
+    await ready.promise;
+    try {
+      await assert.rejects(extensions.call('owner',scope,callArgs),{code:'mcp_session_limit'});
+    } finally {
+      controller.abort();
+      resume.resolve();
+    }
+    assert.ok((await running).every(result=>result.status==='rejected'));
+    assert.equal(countDeletes()-before,8);
+    assert.ok(fixture.calls.filter(call=>call.options.method==='DELETE').slice(-8).every(call=>!call.abortedOnRequest));
+    await extensions.call('owner',scope,callArgs);
     await assert.rejects(extensions.call('owner',scope,{pluginId:installed.id,toolName:'search',arguments:{}}),{code:'invalid_mcp_arguments'});
     await assert.rejects(extensions.call('owner',scope,{pluginId:installed.id,toolName:'write',arguments:{}}),{code:'mcp_scope_required'});
     assert.ok(fixture.calls.some(call=>call.options.method==='DELETE'&&call.options.headers['Mcp-Session-Id']==='fixture-session'));

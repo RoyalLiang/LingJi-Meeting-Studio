@@ -36,12 +36,13 @@ function syncError(error: unknown) {
   return messageOf(error);
 }
 
-export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut, sessionExpired, online = true, recording = false }: {
+export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut, sessionExpired, online = true, recording = false, lockedSave }: {
   email: string;
   accountLogin?: { email: string; material: Uint8Array<ArrayBuffer> };
   mobileActive?: (active: boolean) => void;
   online?: boolean;
   recording?: boolean;
+  lockedSave?: number;
   signOut: () => Promise<void>; sessionExpired: () => void;
 }) {
   const [legacyAccount, setLegacyAccount] = useState(false);
@@ -640,7 +641,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
   const directSupported = /\bLingJi-(?:Android|iOS)\b/.test(navigator.userAgent) && typeof RTCPeerConnection === 'function';
   const holdForDirect = directSupported && preferDirect;
   const iosShell = /\bLingJi-iOS\//.test(navigator.userAgent);
-  const recorder = vault && unlocked && !legacyAccount ? <QuickMobileRecording key={vault.id} vaultId={vault.id}
+  const recorder = vault && unlocked && !legacyAccount ? <QuickMobileRecording key={vault.id} vaultId={vault.id} lockedSave={lockedSave}
     visible={mobilePage === 'record'}
     showRecorder={() => { setMobilePage('record'); window.scrollTo(0, 0); }}
     status={holdForDirect ? '结束后可选择发送到电脑' : !online ? '离线保存，回网自动同步' : !liveAudio ? '录音保存在本机' : liveIssue || (activeLive.current.id ? liveStatus : '') || mobileStatus}

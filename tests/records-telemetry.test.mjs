@@ -30,3 +30,28 @@ test('frequent HTTP events preserve recent ASR timings within the stage limit', 
     tracer.close();
   }
 });
+
+
+test('opt-in client diagnostic export includes bounded correlation IDs and omits meeting and source data',async()=>{
+  const {transpileTypeScript}=await import('./helpers/typescript.mjs');
+  const {readFile}=await import('node:fs/promises');
+  const {runInNewContext}=await import('node:vm');
+  const source=transpileTypeScript(await readFile(new URL('../apps/web/src/telemetry.ts',import.meta.url),'utf8')).replace(/^export /gm,'');
+  const values=new Map(),sessionStorage={getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)};
+  const traceApi=runInNewContext(source+';({trace,setTraceEnabled,clearTrace,diagnosticTrace})',{sessionStorage,performance});
+  traceApi.trace('http.received',{traceId:'disabled'});
+  assert.equal(traceApi.diagnosticTrace().requests.length,0);
+  assert.equal(traceApi.setTraceEnabled(true),true);
+  for(let i=0;i<40;i++) traceApi.trace('http.received',{traceId:'http-'+i,durationMs:i,status:200,recordId:'private-record',sourceId:'private-source'});
+  traceApi.trace('http.interrupted',{traceId:'interrupted',durationMs:19});
+  const snapshot=traceApi.diagnosticTrace();
+  assert.equal(snapshot.requests.length,32);
+  assert.equal(snapshot.requests.at(-1).traceId,'interrupted');
+  assert.equal(snapshot.stages['http.received'].count,40);
+  assert.doesNotMatch(JSON.stringify(snapshot),/private-record|private-source|disabled/);
+  traceApi.clearTrace();
+  assert.equal(traceApi.diagnosticTrace().requests.length,0);
+  traceApi.trace('http.received',{traceId:'last'});
+  assert.equal(traceApi.setTraceEnabled(false),false);
+  assert.equal(traceApi.diagnosticTrace().requests.length,0);
+});

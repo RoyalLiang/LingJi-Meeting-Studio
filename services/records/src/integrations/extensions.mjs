@@ -139,6 +139,8 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
     await repo.saveExtensions(rows,expected);await remember(owner,requested,token);
     const items=rows.map(publicItem);return paths&&input.bundle!==true?{items}:items[0];
   }
+  const sessionsByOwner=new Map();
+  let openSessions=0;
   async function mcpSession(plugin,operation,signal){
     signal?.throwIfAborted();
     signal=AbortSignal.any([AbortSignal.timeout(20000),...(signal?[signal]:[])]);
@@ -146,16 +148,28 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
     let session,protocol='2025-11-25';
     const call=async(method,params,id=randomUUID())=>{
       const response=await mcpRequest(plugin.url,{method:'POST',headers:{...headers,...(session?{'Mcp-Session-Id':session}:{}),...(method==='initialize'?{}:{'MCP-Protocol-Version':protocol})},body:JSON.stringify({jsonrpc:'2.0',id,method,params}),signal,rpcId:id});
-      if(method==='initialize'){session=response.headers['mcp-session-id'];requireThat(!session||typeof session==='string'&&/^[\x21-\x7e]{1,512}$/.test(session),'invalid_mcp_response',502);}
+      if(method==='initialize'){const id=response.headers['mcp-session-id'];requireThat(!id||typeof id==='string'&&/^[\x21-\x7e]{1,512}$/.test(id),'invalid_mcp_response',502);session=id;}
       return rpcResult(response,id);
     };
+    const owned=sessionsByOwner.get(plugin.owner)||0;
+    requireThat(owned<8&&openSessions<32,'mcp_session_limit',429);
+    sessionsByOwner.set(plugin.owner,owned+1);
+    openSessions++;
     try{
       const initialized=await call('initialize',{protocolVersion:protocol,capabilities:{},clientInfo:{name:'lingji-meeting-studio',version:'1'}});
       requireThat(['2025-11-25','2025-06-18','2025-03-26'].includes(initialized.protocolVersion),'mcp_protocol_unsupported',400);protocol=initialized.protocolVersion;
       const notified=await mcpRequest(plugin.url,{method:'POST',headers:{...headers,'MCP-Protocol-Version':protocol,...(session?{'Mcp-Session-Id':session}:{})},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'}),signal});
       requireThat(notified.status>=200&&notified.status<300,'mcp_connection_failed',502);
       return await operation(call);
-    }finally{if(session)await mcpRequest(plugin.url,{method:'DELETE',headers:{...headers,'Mcp-Session-Id':session,'MCP-Protocol-Version':protocol},signal}).catch(()=>{});}
+    } finally {
+      try {
+        if(session) await mcpRequest(plugin.url,{method:'DELETE',headers:{...headers,'Mcp-Session-Id':session,'MCP-Protocol-Version':protocol},signal:AbortSignal.timeout(2000)});
+      } catch { /* The remote session may have expired already. */ }
+      openSessions--;
+      const remaining=sessionsByOwner.get(plugin.owner)-1;
+      if(remaining) sessionsByOwner.set(plugin.owner,remaining);
+      else sessionsByOwner.delete(plugin.owner);
+    }
   }
   async function discover(plugin){
     return mcpSession(plugin,async call=>{

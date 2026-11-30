@@ -1,6 +1,7 @@
 import { Brand } from './Brand';
 import { ModuleConnectionCheck } from './ModuleConnectionCheck';
 import { api } from '../api';
+import { traceEnabled, setTraceEnabled } from '../telemetry';
 import { lazy, Suspense, useCallback, useRef, useState } from 'react';
 import { ArrowLeft, Translate, WarningCircle } from '@phosphor-icons/react';
 import type { Bootstrap, RecordDetail } from '../model';
@@ -18,6 +19,7 @@ const tabs = [['models','模型与转录'], ['audio','音频与原音'], ['vocab
 export type SettingsTab = typeof tabs[number][0] | 'account';
 type Props={tab:SettingsTab;setTab:(tab:SettingsTab)=>void;voices?:()=>void;openContext:()=>void;close:()=>void;boot:Bootstrap;record:RecordDetail|null;recording:boolean;busy:boolean;updates:ReturnType<typeof useClientUpdates>;saved:(state:Pick<Bootstrap,'providers'|'meetingAutomation'|'audioMinutesDefault'>)=>void;language:(value:string)=>Promise<void>;translated:(value:string)=>void;diagnostics:()=>void;backup:()=>void};
 export function SettingsPage({tab,setTab,voices,openContext,close,boot,record,recording,busy,updates,saved,language,translated,diagnostics,backup}:Props) {
+  const [collectTrace,setCollectTrace]=useState(traceEnabled);
   const [actions,setActions]=useState<HTMLDivElement|null>(null);
   const vocabularySave=useRef<(()=>Promise<void>)|null>(null);
   const registerVocabulary=useCallback((save:(()=>Promise<void>)|null)=>{vocabularySave.current=save;},[]);
@@ -33,6 +35,6 @@ export function SettingsPage({tab,setTab,voices,openContext,close,boot,record,re
       <div hidden={tab!=='models'}>{boot.canConfigure&&<NetworkSettings registerSave={registerNetwork}/>}</div>
     <div hidden={tab!=='audio'}><DeviceSettings disabled={recording}/>{boot.canConfigure&&<Suspense fallback={<p role="status">正在加载音频设置…</p>}><AudioBackupSettings registerSave={registerBackup} actionsTarget={tab==='audio'?actions:null}/></Suspense>}{record&&<Button onClick={backup} disabled={busy}>备份待传音频</Button>}</div>
       <div hidden={tab!=='vocabulary'}><VocabularySettings registerSave={registerVocabulary} actionsTarget={!boot.canConfigure&&tab==='vocabulary'?actions:null}/>{record&&<><section className="settings-section settings-inline"><div className="section-title"><Translate size={19}/><h3>识别语言</h3></div><Select label="当前记录识别语言" readOnly={boot.providers.asrProvider==='sensevoice-local'||busy||['recording','sealed'].includes(record.capture)||record.pendingChunks>0} value={boot.providers.asrProvider==='sensevoice-local'?'auto':record.language} onChange={value=>void language(value)} options={boot.providers.asrProvider==='sensevoice-local'?[{value:'auto',label:'自动识别 · 中英日韩粤'}]:[{value:'auto',label:'自动识别'},{value:'zh',label:'中文'},{value:'en',label:'English'},{value:'ja',label:'日本語'},{value:'ko',label:'한국어'},{value:'yue',label:'粤语'}]}/></section><TranslationSettings key={record.id} recordId={record.id} value={record.translationTarget||''} saved={translated}/></>}</div>
-      <div hidden={tab!=='updates'}><section className="settings-section"><div className="section-title"><h3>客户端更新</h3><ClientVersion updates={updates}/></div><ClientUpdatesPanel updates={updates}/></section><section className="settings-section settings-diagnostics"><h3>诊断信息</h3><div className="diagnostic-check-actions"><ModuleConnectionCheck label="记录存储服务" revision="record-storage" check={async signal=>{await api('/health','GET',undefined,signal);return '记录服务与存储可访问。';}}/><Button onClick={diagnostics}>导出诊断信息</Button></div></section></div>
+      <div hidden={tab!=='updates'}><section className="settings-section"><div className="section-title"><h3>客户端更新</h3><ClientVersion updates={updates}/></div><ClientUpdatesPanel updates={updates}/></section><section className="settings-section settings-diagnostics"><h3>诊断信息</h3><label><input type="checkbox" checked={collectTrace} onChange={event=>setCollectTrace(setTraceEnabled(event.target.checked))}/> 记录本次会话的性能数据</label><div className="diagnostic-check-actions"><ModuleConnectionCheck label="记录存储服务" revision="record-storage" check={async signal=>{await api('/health','GET',undefined,signal);return '记录服务与存储可访问。';}}/><Button onClick={diagnostics}>导出诊断信息</Button></div></section></div>
     </div></section>;
 }

@@ -10,7 +10,7 @@ import { Button } from './ui';
 const waveSize = 28;
 const meterInterval = 80;
 
-export function QuickMobileRecording({ vaultId, append, commit, status, visible, showRecorder, onActive, onLiveRecording }: {
+export function QuickMobileRecording({ vaultId, append, commit, status, visible, showRecorder, onActive, onLiveRecording, lockedSave }: {
   vaultId: string;
   append: (entry: MobileRecording, sequence: number, offset: number, bytes: Uint8Array<ArrayBuffer>) => Promise<void>;
   commit: (entry: MobileRecording, sequence: number) => Promise<void>;
@@ -19,6 +19,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   status: string;
   onActive?: (active: boolean) => void;
   onLiveRecording?: (id: string) => void;
+  lockedSave?: number;
 }) {
   const [lastMark, setLastMark] = useState(-1);
   const wave = useRef<HTMLDivElement>(null);
@@ -70,6 +71,16 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
     }
   }
 
+  const lastLockedAttempt = useRef(-1);
+  useEffect(() => {
+    if (lockedSave === undefined) { lastLockedAttempt.current = -1; return; }
+    if (phase === 'recording' || phase === 'paused') finishCapture.current?.();
+    else if (phase === 'idle' && draft.current && lockedSave !== lastLockedAttempt.current) {
+      lastLockedAttempt.current = lockedSave;
+      void persist(draft.current);
+    }
+  }, [phase, lockedSave]);
+
   const detectSystemAudio = useRef<() => void>(() => {});
   useEffect(() => {
     const detect = (event: Event) => {
@@ -81,7 +92,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   }, []);
   useLayoutEffect(() => {
     detectSystemAudio.current = () => {
-      if (!recovery && phase === 'idle' && !draft.current && !closeCapture.current) void start(true);
+      if (lockedSave === undefined && !recovery && phase === 'idle' && !draft.current && !closeCapture.current) void start(true);
       else dispatchEvent(new Event('lingji:system-audio-disarm'));
     };
   });

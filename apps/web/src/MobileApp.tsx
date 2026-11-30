@@ -11,6 +11,7 @@ export function MobileApp() {
   const [email, setEmail] = useState<string | null>(() => {
     try { return localStorage.getItem(savedEmailKey); } catch { return null; }
   });
+  const currentEmail = useRef(email);
   const [error, setError] = useState('');
   const [online, setOnline] = useState(() => navigator.onLine);
   const [recording, setRecording] = useState(false);
@@ -18,14 +19,18 @@ export function MobileApp() {
   const boot = useRef<Promise<boolean> | null>(null);
   const captureActive = useRef(false);
   const loginExpired = useRef(false);
+  const authEpoch = useRef(0);
+  const [lockedSave, setLockedSave] = useState<number>();
   const signingOut = useRef(false);
 
   const rememberEmail = useCallback((value: string | null) => {
     if (!value) setCsrf('');
+    const previous = currentEmail.current;
+    currentEmail.current = value;
     setEmail(value);
     try {
       if (value) localStorage.setItem(savedEmailKey, value);
-      else localStorage.removeItem(savedEmailKey);
+      else if (localStorage.getItem(savedEmailKey) === previous) localStorage.removeItem(savedEmailKey);
     } catch {}
   }, []);
   const storeLogin = useCallback((value?: AccountLogin) => {
@@ -33,8 +38,11 @@ export function MobileApp() {
   }, []);
 
   const sessionExpired = useCallback(() => {
+    if (!loginExpired.current) authEpoch.current++;
     loginExpired.current = true;
-    try { localStorage.removeItem(savedEmailKey); } catch {}
+    setCsrf('');
+    if (captureActive.current) setLockedSave(current=>current ?? 0);
+    try { if (localStorage.getItem(savedEmailKey) === currentEmail.current) localStorage.removeItem(savedEmailKey); } catch {}
     if (!captureActive.current) {
       rememberEmail(null);
       storeLogin();
@@ -44,13 +52,17 @@ export function MobileApp() {
     if (signingOut.current) return Promise.resolve(false);
     // Skip redundant /mobile-session round-trip when login already returned email + csrf.
     if (direct?.email && direct.csrf) {
+      authEpoch.current++;
       loginExpired.current = false;
+      setLockedSave(undefined);
       setCsrf(direct.csrf);
       rememberEmail(direct.email);
       setError('');
       return Promise.resolve(true);
     }
+    if (loginExpired.current) return Promise.resolve(false);
     if (boot.current) return boot.current;
+    const epoch = authEpoch.current;
     const request = (async () => {
       try {
         if (!navigator.onLine) return false;
@@ -59,6 +71,7 @@ export function MobileApp() {
           if (failure instanceof ApiError && failure.status === 404) return api<Session>('/bootstrap');
           throw failure;
         });
+        if (epoch !== authEpoch.current) return false;
         setCsrf(session.csrf);
         rememberEmail(session.email);
         loginExpired.current = false;
@@ -68,6 +81,7 @@ export function MobileApp() {
         setError('');
         return true;
       } catch (failure) {
+        if (epoch !== authEpoch.current) return false;
         if (failure instanceof ApiError && failure.status === 401) {
           sessionExpired();
         } else if (navigator.onLine) {
@@ -102,6 +116,14 @@ export function MobileApp() {
       window.clearInterval(refresh);
     };
   }, [open]);
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (email && event.key === savedEmailKey && event.newValue !== email) sessionExpired();
+    };
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, [email, sessionExpired]);
+
   const mobileActive = useCallback((active: boolean) => {
     captureActive.current = active;
     setRecording(active);
@@ -131,12 +153,20 @@ export function MobileApp() {
     } finally { signingOut.current = false; }
   }, [rememberEmail, storeLogin]);
 
-  if (!email) return <Auth mobile ready={session => open(session)} accountLogin={storeLogin}/>;
+  if (!email) return <Auth mobile ready={session => {
+    loginExpired.current = false;
+    return open(session);
+  }} accountLogin={storeLogin}/>;
   return <main className="sync-companion quick-mobile-app">
     {error && <FeedbackNotice message={error} error/>}
+    {lockedSave !== undefined && <section role="status">
+      <h1>账号已锁定</h1><p>正在保存本机录音。重新登录原账号后可恢复。</p>
+      <button type="button" onClick={()=>setLockedSave(value=>(value ?? 0)+1)}>重试保存</button>
+    </section>}
+    <div hidden={lockedSave !== undefined} inert={lockedSave !== undefined}>
     <MobileEntryBoundary>
       <MobileSyncWorkspace key={email} email={email} accountLogin={login} signOut={signOut} sessionExpired={sessionExpired}
-        mobileActive={mobileActive} recording={recording} online={online}/>
-    </MobileEntryBoundary>
+        mobileActive={mobileActive} recording={recording} online={online && lockedSave === undefined} lockedSave={lockedSave}/>
+    </MobileEntryBoundary></div>
   </main>;
 }
