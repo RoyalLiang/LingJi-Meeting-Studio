@@ -22,7 +22,7 @@ export async function openMeetingHarness(repo, storage, options, context) {
 // validators; the kernel owns admission, identity, cancellation and diagnostics.
 export function meetingTasks(repo, {maxConcurrent=2, maxPerOwner=2, now=Date.now}={}) {
   if(kernels.has(repo))return kernels.get(repo);
-  const adapters=new Map(), handles=new Map(), adopted=new Map(), submissions=new Map(), queue=[], active=new Map();let closing=false,pumping=false;
+  const adapters=new Map(), handles=new Map(), adopted=new Map(), submissions=new Map(), queue=[], active=new Map();let closing=false,pumping=false,timer;
   const key=(kind,owner,requestId)=>`meeting-task:${digest([kind,owner,requestId])}`;
   async function guard(row){
     requireThat(row?.kind==='meeting-task','meeting_task_not_found',404);
@@ -43,9 +43,14 @@ export function meetingTasks(repo, {maxConcurrent=2, maxPerOwner=2, now=Date.now
         item.resolve(()=>{active.delete(token);void pump().catch(()=>{});});
       }
       for(const item of [...queue])await reportWait(item,'capacity');
-    }finally{pumping=false;}
+    } finally {
+      pumping=false;
+      if(queue.length && !closing && !timer){
+        timer=setTimeout(()=>{timer=undefined;void pump().catch(()=>{});},250);
+        timer.unref();
+      }
+    }
   }
-  const timer=setInterval(()=>void pump().catch(()=>{}),250);timer.unref();
   const kernel={
     own(handle,context){handles.set(handle,context);},
     disown(handle){handles.delete(handle);},
@@ -114,7 +119,7 @@ export function meetingTasks(repo, {maxConcurrent=2, maxPerOwner=2, now=Date.now
       // tool arguments/results, remote URLs or provider error bodies.
       return {schema:'lingji.task-diagnostic.v1',taskKind:task.taskKind,status:task.status,phase:task.phase,error:task.error,progress:task.progress,...(activity?{activity}:{}),ledger:task.ledger,timeline:(task.timeline||[]).map(({kind,startedAt,elapsedMs,usage,usageReported,pricingKnown,name})=>({kind,startedAt,elapsedMs,usage,usageReported,pricingKnown,name})),terminal:terminal.has(task.status),exportedAt:new Date(now()).toISOString()};
     },
-    async close(){closing=true;clearInterval(timer);for(const item of queue.splice(0))item.reject(new DomainError('agent_runtime_closed',503));await Promise.allSettled([...handles].map(async([handle,context])=>handle.close(context)));handles.clear();kernels.delete(repo);}
+    async close(){closing=true;clearTimeout(timer);for(const item of queue.splice(0))item.reject(new DomainError('agent_runtime_closed',503));await Promise.allSettled([...handles].map(async([handle,context])=>handle.close(context)));handles.clear();kernels.delete(repo);}
   };
   kernels.set(repo,kernel);return kernel;
 }

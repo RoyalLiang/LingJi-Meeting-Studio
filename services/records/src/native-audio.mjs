@@ -11,7 +11,7 @@ export function decodeNativeAudioPacket(bytes, expectedSequence) {
   return { pcm, metadata: { sequence, sampleOffset, sampleCount, sampleRate: 16000, digest: createHash('sha256').update(pcm).digest('hex') } };
 }
 
-import { mkdir, lstat, open, readdir, rename, unlink, rm } from 'node:fs/promises';
+import { mkdir, lstat, open, readdir, rename, unlink, rm, rmdir } from 'node:fs/promises';
 import { watch } from 'node:fs';
 import { join } from 'node:path';
 import { addSource, stopSource, pause, seal, publicSources, digest } from '../../../packages/records/src/record.mjs';
@@ -136,9 +136,35 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
     }
     return lease;
   }
+  async function forgetPurgedLease(lease) {
+    const directory = directoryFor(lease);
+    try {
+      if (!(await lstat(directory)).isDirectory()) return;
+      const files = await readdir(directory, { withFileTypes: true });
+      // Only terminal protocol markers belong to this collector. Unknown entries may need recovery.
+      const markers = ['stop.json', 'control.json', 'receipt.json', 'producer.lock'];
+      if (files.some(file => !file.isFile() || !markers.includes(file.name))) return;
+      for (const file of files) await rm(join(directory, file.name), { force: true });
+      await rmdir(directory);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await repo.forgetPurgedNativeLease(lease.id, lease.instanceId);
+    const tokens = recordsToLeases.get(lease.recordId);
+    tokens?.delete(lease.token);
+    if (!tokens?.size) recordsToLeases.delete(lease.recordId);
+    prepared.delete(lease.token);
+    publishedReceipts.delete(lease.token);
+  }
   async function processLease(token) {
     let lease = await repo.get(idFor(token)); if (!lease || lease.kind !== 'native-capture' || !lease.sourceId) { active.delete(token); return; }
     try {
+      if (lease.state === 'purged' && lease.instanceId !== instanceId) {
+        active.delete(token);
+        const [parent] = await repo.getRecordAccess([lease.recordId]);
+        if (!parent || parent.deleted || Date.parse(parent.deleteAt) <= Date.now()) await forgetPurgedLease(lease);
+        return;
+      }
       lease = await applyControl(lease);
       const [access] = await repo.getRecordAccess([lease.recordId]);
       if (['purging','purged'].includes(lease.state) || !access || access.deleted || Date.parse(access.deleteAt) <= Date.now()) {
@@ -210,6 +236,7 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
     }
   }
   function pump() {
+    scheduleRecovery();
     if (closing) return;
     while (working.size < 4 && pending.size) {
       const token = pending.values().next().value; pending.delete(token);
@@ -218,13 +245,19 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
     }
   }
   function wake(token) { if (closing || !/^[a-f0-9]{64}$/.test(token)) return; if (working.has(token)) again.add(token); else pending.add(token); pump(); }
-  for (const lease of await repo.list('native-capture')) { const tokens = recordsToLeases.get(lease.recordId) || new Set(); tokens.add(lease.token); recordsToLeases.set(lease.recordId, tokens); active.add(lease.token); wake(lease.token); }
   let recoveryAt = Date.now() + recoveryIntervalMs;
-  timer = setInterval(() => {
-    const recovery = Date.now() >= recoveryAt;
-    for (const token of active) if (recovery || !leaseWatchers.has(token)) wake(token);
-    if (recovery) recoveryAt = Date.now() + recoveryIntervalMs;
-  }, Math.min(500, recoveryIntervalMs)); timer.unref();
+  function scheduleRecovery() {
+    if (timer || closing || !active.size) return;
+    timer = setTimeout(() => {
+      const recovery = Date.now() >= recoveryAt;
+      for (const token of active) if (recovery || !leaseWatchers.has(token)) wake(token);
+      if (recovery) recoveryAt = Date.now() + recoveryIntervalMs;
+      timer = undefined;
+      scheduleRecovery();
+    }, Math.min(500, recoveryIntervalMs));
+    timer.unref();
+  }
+  for (const lease of await repo.list('native-capture')) { const tokens = recordsToLeases.get(lease.recordId) || new Set(); tokens.add(lease.token); recordsToLeases.set(lease.recordId, tokens); active.add(lease.token); wake(lease.token); }
   const unsubscribe = repo.subscribeChanges(ids => {
     if (!ids.length) { for (const tokens of recordsToLeases.values()) for (const token of tokens) wake(token); }
     else for (const id of ids) for (const token of recordsToLeases.get(id) || []) wake(token);
@@ -279,6 +312,6 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
       await completeAction(lease); return { cancelled: true };
     },
     async idle() { while (working.size || pending.size) { await Promise.allSettled([...working.values()]); } },
-    async close() { unsubscribe(); closing = true; for (const handle of leaseWatchers.values()) handle.close(); leaseWatchers.clear(); clearInterval(timer); pending.clear(); await Promise.allSettled([...working.values()]); },
+    async close() { unsubscribe(); closing = true; for (const handle of leaseWatchers.values()) handle.close(); leaseWatchers.clear(); clearTimeout(timer); pending.clear(); await Promise.allSettled([...working.values()]); },
   };
 }

@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Condvar, Mutex, OnceLock};
 use super::native_spool::{NativeSpool, Manifest, Receipt};
 
 const MAX_PACKET_BYTES: usize = 12 + 16_000 * 2;
@@ -9,7 +9,7 @@ const MAX_PACKET_BYTES: usize = 12 + 16_000 * 2;
 // automatically removed temporary file rather than stopping capture or growing RAM.
 pub(super) struct PacketQueue {
     state: Mutex<State>,
-    native: Mutex<Option<Arc<NativeSpool>>>,
+    native: OnceLock<NativeSpool>,
     native_action: Mutex<String>,
     close_error: Mutex<Option<String>>,
     close_action: Mutex<Option<String>>,
@@ -45,7 +45,7 @@ impl PacketQueue {
 
     fn with_file(file: File) -> Self {
         Self {
-            native: Mutex::new(None), native_action: Mutex::new("source".into()), close_error: Mutex::new(None), close_action: Mutex::new(None),
+            native: OnceLock::new(), native_action: Mutex::new("source".into()), close_error: Mutex::new(None), close_action: Mutex::new(None),
             state: Mutex::new(State {
                 file,
                 read: 0,
@@ -61,15 +61,15 @@ impl PacketQueue {
 
     pub fn bind_native(&self, spool: NativeSpool) -> Result<(), String> {
         let state = self.state.lock().unwrap();
-        if state.closed || state.written != 0 || self.native.lock().unwrap().is_some() { return Err("此采集连接已经开始".into()); }
-        *self.native.lock().unwrap() = Some(Arc::new(spool)); Ok(())
+        if state.closed || state.written != 0 { return Err("此采集连接已经开始".into()); }
+        self.native.set(spool).map_err(|_| "此采集连接已经开始".to_owned())
     }
-    pub fn direct(&self) -> bool { self.native.lock().unwrap().is_some() }
+    pub fn direct(&self) -> bool { self.native.get().is_some() }
     pub fn native_manifest(&self) -> Result<Manifest, String> {
-        Ok(self.native.lock().unwrap().as_ref().ok_or("此采集不是本机直传")?.manifest())
+        Ok(self.native.get().ok_or("此采集不是本机直传")?.manifest())
     }
     pub fn native_progress(&self) -> Result<(Manifest, Receipt, f32, f64), String> {
-        self.native.lock().unwrap().as_ref().ok_or("此采集不是本机直传")?.progress()
+        self.native.get().ok_or("此采集不是本机直传")?.progress()
     }
     pub fn native_action(&self, action: &str) -> Result<(), String> {
         if !["source", "pause", "seal"].contains(&action) { return Err("停止方式无效".into()); }
@@ -77,7 +77,7 @@ impl PacketQueue {
           if *current != "seal" && (*current != "pause" || action == "seal") { *current = action.into(); }
         }
         if action != "source" && self.state.lock().unwrap().closed {
-            if let Some(spool) = self.native.lock().unwrap().as_ref() { spool.control(action)?; }
+            if let Some(spool) = self.native.get() { spool.control(action)?; }
         }
         Ok(())
     }
@@ -88,7 +88,7 @@ impl PacketQueue {
         if !state.closed { return Err("录音尾部正在保存，请稍后重试".into()); }
         let error = self.close_error.lock().unwrap().clone();
         if error.is_some() {
-            if let Some(spool) = self.native.lock().unwrap().as_ref() {
+            if let Some(spool) = self.native.get() {
                 let action = self.close_action.lock().unwrap().clone().ok_or("录音停止方式无效")?;
                 spool.close(&action)?;
                 let desired = self.action(); if desired != "source" { spool.control(&desired)?; }
@@ -109,10 +109,10 @@ impl PacketQueue {
         if state.closed {
             return Err("本地音频采集已停止".into());
         }
-        if let Some(spool) = self.native.lock().unwrap().as_ref() {
-            spool.push(packet)?;
-            state.produced_samples = u32::from_le_bytes(packet[4..8].try_into().unwrap()) as u64 + u32::from_le_bytes(packet[8..12].try_into().unwrap()) as u64;
-            return Ok(());
+        if let Some(spool) = self.native.get() {
+            // The spool serializes packet writes, stop and cancellation with its own lock.
+            drop(state);
+            return spool.push(packet);
         }
         let written = state.written;
         state
@@ -187,7 +187,8 @@ impl PacketQueue {
 
     pub fn progress(&self) -> (u64, u64, u64) {
         let state = self.state.lock().unwrap();
-        if let Some(spool) = self.native.lock().unwrap().as_ref() {
+        if let Some(spool) = self.native.get() {
+            drop(state);
             let end = spool.manifest().sample_end;
             let acknowledged = spool.progress().map(|(_, receipt, _, _)| if receipt.purged {end} else {receipt.sample_end}).unwrap_or(0);
             return (end, acknowledged, end.saturating_sub(acknowledged) * 2);
@@ -207,7 +208,7 @@ impl PacketQueue {
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap();
         if state.closed { return; }
-        if let Some(spool) = self.native.lock().unwrap().as_ref() {
+        if let Some(spool) = self.native.get() {
             let action = self.action(); *self.close_action.lock().unwrap() = Some(action.clone());
             if let Err(error) = spool.close(&action) { *self.close_error.lock().unwrap() = Some(error); }
         }
@@ -220,6 +221,7 @@ impl PacketQueue {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         state.discarded = true;
+        if let Some(spool) = self.native.get() { spool.cancel_writes(); }
         self.available.notify_all();
     }
 }
@@ -315,6 +317,22 @@ mod tests {
         super::super::native_spool::fail_next_directory_sync();assert!(queue.wait_closed().is_err());
         queue.wait_closed().unwrap();assert!(queue.close_error.lock().unwrap().is_none());
         assert_eq!(queue.native_progress().unwrap().0.sample_end,79);assert!(root.path().join(&lease).join("000000.pcm").exists());
+    }
+
+    #[test]
+    fn cancelling_direct_capture_fences_the_writer_without_publishing_a_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = "c".repeat(64);
+        let directory = root.path().join(&lease);
+        std::fs::create_dir(&directory).unwrap();
+        let queue = PacketQueue::new().unwrap();
+        queue.bind_native(NativeSpool::bind(root.path(), &lease).unwrap()).unwrap();
+        queue.push(&packet(0, 1)).unwrap();
+        queue.cancel();
+        assert!(queue.push(&packet(1, 1)).is_err());
+        assert!(queue.native.get().unwrap().push(&packet(1, 1)).is_err());
+        assert!(!directory.join("000001.pcm").exists());
+        assert!(!directory.join("stop.json").exists());
     }
 
 }

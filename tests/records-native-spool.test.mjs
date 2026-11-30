@@ -175,12 +175,22 @@ test('abandoned empty native bind is reclaimed after its producer never attaches
 }));
 
 
-test('deleted native audio becomes terminal only after producer stop and physical raw cleanup',async()=>nativeFixture(async({repo,record,bind,publish,service})=>{
-  const {writeFile,readFile,stat}=await import('node:fs/promises'),{join}=await import('node:path');const binding=await bind('display'),directory=join(service.root,binding.leaseId);
+test('deleted native audio becomes terminal only after producer stop and physical raw cleanup',async()=>nativeFixture(async({repo,record,bind,publish,service,restart})=>{
+  const {writeFile,readFile,stat,unlink}=await import('node:fs/promises'),{join}=await import('node:path');const binding=await bind('display'),directory=join(service.root,binding.leaseId);
   await writeFile(join(directory,'producer.lock'),'native-pcm-v1');
   await repo.change(record.id,current=>{current.deleted=true;return{deleted:true};});await new Promise(resolve=>setImmediate(resolve));await service.idle();
   let receipt=JSON.parse(await readFile(join(directory,'receipt.json')));assert.equal(receipt.purged,undefined);assert.equal((await repo.get('native-capture:'+binding.leaseId)).state,'purging');
   await publish(binding,'000000.pcm',packet(0));await service.idle();await assert.rejects(stat(join(directory,'000000.pcm')),{code:'ENOENT'});
   await publish(binding,'stop.json',JSON.stringify({schema:1,lastSequence:0,sampleEnd:16000,action:'source'}));await service.idle();
   receipt=JSON.parse(await readFile(join(directory,'receipt.json')));assert.equal(receipt.purged,true);assert.equal(receipt.finished,false);assert.equal(receipt.error,'record_expired');assert.equal((await repo.get('native-capture:'+binding.leaseId)).state,'purged');
+  const unknown=join(directory,'recovery-note');
+  await writeFile(unknown,'retain');
+  const next=await restart();
+  await next.idle();
+  assert.equal(await readFile(unknown,'utf8'),'retain');
+  assert.equal((await repo.get('native-capture:'+binding.leaseId)).state,'purged');
+  await unlink(unknown);
+  next.wake(binding.leaseId);await next.idle();
+  assert.equal(await repo.get('native-capture:'+binding.leaseId),null);
+  await assert.rejects(stat(directory),{code:'ENOENT'});
 }));

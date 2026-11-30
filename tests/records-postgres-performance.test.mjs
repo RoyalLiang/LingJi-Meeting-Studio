@@ -40,6 +40,21 @@ test('Postgres CJK and mixed-case knowledge search share indexed grams and warm 
   const databaseUrl=process.env.RECORD_TEST_DATABASE_URL;assert.match(new URL(databaseUrl).pathname,/test/i);
  const root=await mkdtemp(join(tmpdir(),'postgres-performance-')),repo=await createRepository({root,databaseUrl,compressAudio:true});
   const pg=await import('pg'),pool=new pg.Pool({connectionString:databaseUrl});t.after(async()=>{await pool.end();await repo.close();await rm(root,{recursive:true,force:true});});
+  const lease={id:'native-capture:'+randomUUID(),kind:'native-capture',instanceId:'fixture',state:'purged'};
+  await repo.insert(lease);
+  await repo.forgetPurgedNativeLease(lease.id,'another-instance');
+  assert.ok(await repo.get(lease.id));
+  await repo.forgetPurgedNativeLease(lease.id,lease.instanceId);
+  assert.equal(await repo.get(lease.id),null);
+  for(const body of ['', '一', 'a\nA', '甲🚢乙ß甲', '港口🌏'.repeat(2000)]) {
+    const chars=Array.from(body), expected=new Set();
+    for(let i=0;i+1<chars.length;i++){
+      expected.add(chars[i]+chars[i+1]);
+      if(i+2<chars.length)expected.add(chars[i]+chars[i+1]+chars[i+2]);
+    }
+    const {rows}=await pool.query('SELECT lingji_record_search_grams_v1($1) AS grams',[body]);
+    assert.deepEqual(new Set(rows[0].grams),expected);
+  }
   const owner='index-test-'+randomUUID(),record=createRecord(owner,{title:'Project 上海会议'}),source=addSource(record,{kind:'microphone'});source.asr={state:'running',fence:'current',lastFedSequence:-1};record.gcAt=Date.now();record.jobs=[{id:'frozen',status:'running',snapshot:{text:'x'.repeat(100000)}}];await repo.insert(record);
   assert.deepEqual((await repo.list('record',owner)).map(row=>row.id),[record.id]);
   assert.deepEqual(await repo.list('record',owner+'-missing'),[]);

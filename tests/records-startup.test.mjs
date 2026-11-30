@@ -26,8 +26,10 @@ async function fixture(t, env = {}, args = []) {
     import { createServer } from 'node:http';
     import { writeFileSync } from 'node:fs';
     writeFileSync('api.pid', String(process.pid));
-    createServer((_req, res) => res.end('ok')).listen(Number(process.env.RECORD_API_PORT), '127.0.0.1');
-    if (process.env.FAIL_API) setTimeout(() => process.exit(7), 1500);
+    createServer((req, res) => {
+      if (process.env.FAIL_API && req.url === '/fail') res.end('exiting', () => process.exit(7));
+      else res.end('ok');
+    }).listen(Number(process.env.RECORD_API_PORT), '127.0.0.1');
   `);
   await writeFile(join(root, 'services/records/src/worker.mjs'), `
     import { writeFileSync } from 'node:fs';
@@ -119,6 +121,7 @@ test('custom ports bind the frontend host and point its proxy at the selected AP
 test('a failed child produces a nonzero launcher exit and stops the other services', async t => {
   const f = await fixture(t, { FAIL_API: '1' });
   await until(() => f.read('web-ready'));
+  assert.equal(await (await fetch('http://127.0.0.1:' + f.apiPort + '/fail')).text(), 'exiting');
   const result = await f.done;
   assert.equal(result.code, 7);
   for (const port of [f.apiPort, f.webPort]) { const probe = await listen('0.0.0.0', Number(port)); await new Promise(resolve => probe.close(resolve)); }

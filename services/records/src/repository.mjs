@@ -279,6 +279,10 @@ export async function createRepository(options = {}) {
       if(kind==='record')values.unshift(owner);
       return db.prepare(`SELECT json_object(${json}) AS data FROM ${source} WHERE ${where.join(' AND ')} ORDER BY json_extract(data,'$.createdAt') DESC,id DESC LIMIT ?`).all(...values).map(row=>JSON.parse(row.data));
     },
+    async forgetPurgedNativeLease(id, instanceId) {
+      if (pool) await pool.query("DELETE FROM record_aggregates WHERE id=$1 AND data->>'kind'='native-capture' AND data->>'state'='purged' AND data->>'instanceId'=$2",[id,instanceId]);
+      else db.prepare("DELETE FROM aggregates WHERE id=? AND json_extract(data,'$.kind')='native-capture' AND json_extract(data,'$.state')='purged' AND json_extract(data,'$.instanceId')=?").run(id,instanceId);
+    },
     async get(id) { return postgresStore?postgresStore.read(id):decode(db.prepare('SELECT data FROM aggregates WHERE id=?').get(id)); },
     // Access checks never decode/inflate transcript or minutes bodies. The projection
     // token changes in the same transaction on every write, even without an event.

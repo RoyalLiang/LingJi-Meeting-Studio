@@ -98,7 +98,18 @@ pub fn bind_with_lock(directory: &Path, api_url: &str, lock: ClientLock) -> Resu
     };
     let hash = Sha256::digest(api_url.as_bytes());
     let listener = if let Some(port) = profiles.get(api_url) {
-        TcpListener::bind(("127.0.0.1", *port)).map_err(|_| format!("本机端口 {port} 被占用；请释放此端口后重试。为保留离线队列，客户端不会自动更换来源地址。"))?
+        // A terminating helper can briefly inherit the listener on a profile restart.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        loop {
+            match TcpListener::bind(("127.0.0.1", *port)) {
+                Ok(listener) => break listener,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(format!("本机端口 {port} 被占用；请释放此端口后重试。为保留离线队列，客户端不会自动更换来源地址。")),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
     } else {
         let start = 49_152 + u16::from_le_bytes([hash[0], hash[1]]) % 16_384;
         let mut available = None;
@@ -174,8 +185,14 @@ mod tests {
         assert!(bind(&root, "https://b.test").is_err());
         #[cfg(unix)]
         let _inherited_handle = first._lock.0.try_clone().unwrap();
+        let retained_listener = first.listener.try_clone().unwrap();
         drop(first);
+        let releasing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(retained_listener);
+        });
         let second = bind(&root, "https://a.test").unwrap();
+        releasing.join().unwrap();
         assert_eq!(origin, second.origin);
         drop(second);
         let third = bind(&root, "https://b.test").unwrap();

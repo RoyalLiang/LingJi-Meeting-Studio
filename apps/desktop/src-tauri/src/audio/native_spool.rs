@@ -128,6 +128,8 @@ impl NativeSpool {
             }),
         })
     }
+    pub fn cancel_writes(&self) { self.state.lock().unwrap().closed = true; }
+
     pub fn push(&self, packet: &[u8]) -> Result<(), String> {
         if packet.len() < 14 || packet.len() > MAX_PACKET {
             return Err("原生音频包长度无效".into());
