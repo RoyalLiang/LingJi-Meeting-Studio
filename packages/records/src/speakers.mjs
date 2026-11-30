@@ -77,3 +77,7 @@ export function updateTranscriptPreview(record,sourceId,fence,preview,runtime,ge
   source.asr.runtime=nextRuntime;
   emit(record,'transcript.preview',{sourceId});return true;
 }
+
+export const cleanVoiceClip=segment=>segment.sourceId!=='text-import'&&!segment.overlappingSpeech&&segment.endMs-segment.startMs>=2000&&segment.endMs-segment.startMs<=30000;
+export const speakerCluster=segment=>segment.speakerAnchorId||segment.speakerId||segment.speakerHash;
+export const matchableSpeakerCluster = segment => !segment.edited && !segment.speakerConfirmed && cleanVoiceClip(segment) && speakerCluster(segment);

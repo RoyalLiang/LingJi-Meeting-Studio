@@ -16,12 +16,11 @@ import { meteredMinutesCall } from './minutes-usage.mjs';
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const size = value => Buffer.byteLength(JSON.stringify(value));
 const minutesBudget=config=>modelProfile(config).source==='conservative-fallback'?24000:contextPolicy(modelProfile(config)).minutesBytes;
-const inputBudget=config=>Math.max(4096,Math.min(Math.max(96000,minutesBudget(config)),Number(config.RECORD_MINUTES_INPUT_BYTES)||minutesBudget(config)));
-const synthesisBudget=config=>{
-  const value=Number(config.RECORD_MINUTES_SYNTHESIS_INPUT_BYTES);
-  return Math.max(4096,Math.min(Math.max(96000,minutesBudget(config)),Number.isFinite(value)&&value>0?Math.floor(value):Math.max(96000,minutesBudget(config))));
-};
-const roleInputBudget=(job,config,role)=>{const selected=minutesRoleConfig(job,config,role);return job.modelRouting?Math.min(inputBudget(selected),minutesBudget(selected)):inputBudget(selected);};
+function stageBudget(config, setting) {
+  const maximum = minutesBudget(config), requested = Number(config[setting]);
+  return Number.isFinite(requested) && requested > 0 ? Math.min(maximum, Math.max(4096, Math.floor(requested))) : maximum;
+}
+const roleInputBudget=(job,config,role)=>stageBudget(minutesRoleConfig(job,config,role),'RECORD_MINUTES_INPUT_BYTES');
 // A source window can finalize directly, so it must fit both selected models.
 const windowInputBudget=(job,config)=>{
   const limit=Math.min(96000,roleInputBudget(job,config,'minutesMap'),roleInputBudget(job,config,job.scope==='live'?'minutesMap':'minutesFinal'));
@@ -30,7 +29,7 @@ const windowInputBudget=(job,config)=>{
   const duration=Number.isFinite(start)?end-start:0;
   return transcriptBytes+overhead<=24000||duration<=900000?limit:Math.min(limit,Math.max(4096,overhead+Math.ceil(transcriptBytes*1.5/Math.ceil(duration/900000))));
 };
-const finalInputBudget=(job,config)=>{const selected=minutesRoleConfig(job,config,'minutesFinal');return job.modelRouting?Math.min(synthesisBudget(selected),minutesBudget(selected)):synthesisBudget(selected);};
+const finalInputBudget=(job,config)=>stageBudget(minutesRoleConfig(job,config,'minutesFinal'),'RECORD_MINUTES_SYNTHESIS_INPUT_BYTES');
 const windowConcurrency=config=>{
   const value=Number(config.RECORD_MINUTES_WINDOW_CONCURRENCY);
   return Number.isFinite(value)&&value>=1?Math.min(4,Math.floor(value)):2;
@@ -140,6 +139,8 @@ async function runMinutesAttempt(repo,recordId,claim,config,generate,options={})
   if(repo.root&&claim.mode!=='extractive'){const models=[...new Set(['minutesMap','minutesFinal'].map(role=>minutesRoleConfig(claim,config,role).LLM_MODEL))];config={...config,LLM_ROLE_FACTS:{...config.LLM_ROLE_FACTS,...Object.fromEntries(await Promise.all(models.map(async model=>[model,await readModelFacts(repo.root,{...config,LLM_MODEL:model})])))}};}
   const minutesSkill=audioMinutesEnabled(config)||claim.mode==='extractive'?null:builtinSkill('minutes-runtime');
   const manifest=buildMinutesManifest(claim,config,windowInputBudget(claim,config),minutesSkill?.contractDigest||null),cache=new Map(),inFlight=new Map(), completedWindows=new Map();let tokens=0,calls=0,reused=0,previewKey;
+  const siblings = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, siblings.signal]) : siblings.signal;
   async function mapWindows(items,execute){
     const results=new Array(items.length);let next=0,failure,failed=false;
     // Keep input order, stop scheduling on failure, and drain every in-flight call
@@ -147,7 +148,7 @@ async function runMinutesAttempt(repo,recordId,claim,config,generate,options={})
     await Promise.all(Array.from({length:Math.min(windowConcurrency(config),items.length)},async()=>{
       while(next<items.length && !failed){
         const index=next++;
-        try{results[index]=await execute(items[index]);}catch(error){if(!failed){failure=error;failed=true;}}
+        try{signal.throwIfAborted();results[index]=await execute(items[index]);}catch(error){if(!failed){failure=error;failed=true;siblings.abort(error);}}
       }
     }));
     if(failed)throw failure;
@@ -172,8 +173,9 @@ async function runMinutesAttempt(repo,recordId,claim,config,generate,options={})
       let first=false;
       const allowed = new Map(input.snapshot.map(segment=>[`${segment.id}:${segment.revision}`,segment]));
       const validationSnapshot=claim.snapshot.filter(segment=>allowed.has(`${segment.id}:${segment.revision}`)).map(segment=>({...segment,contextOnly:allowed.get(`${segment.id}:${segment.revision}`).contextOnly}));
-      const callOptions={...options,minutesSkill};
-      const result=await telemetry.measure('minutes.window',{recordId,jobId:claim.id},()=>meteredMinutesCall(repo,recordId,claim,generate,{...claim,...input,stage,validationSnapshot},minutesRoleConfig({...claim,stage},config),stage==='single'||preview?callOptions:{minutesSkill,onDelta:(delta,runtime)=>{if(!first){first=true;telemetry.event('minutes.first-text',{recordId,jobId:claim.id,durationMs:runtime?.firstTokenMs});}if(claim.scope==='live' && stage==='window' && (previewKey===undefined || previewKey===key)){previewKey=key;return options.onDelta?.(delta,runtime,key);}}}));
+        signal.throwIfAborted();
+        const callOptions={...options,minutesSkill,signal};
+      const result=await telemetry.measure('minutes.window',{recordId,jobId:claim.id},()=>meteredMinutesCall(repo,recordId,claim,generate,{...claim,...input,stage,validationSnapshot},minutesRoleConfig({...claim,stage},config),stage==='single'||preview?callOptions:{...callOptions,onDelta:(delta,runtime)=>{if(!first){first=true;telemetry.event('minutes.first-text',{recordId,jobId:claim.id,durationMs:runtime?.firstTokenMs});}if(claim.scope==='live' && stage==='window' && (previewKey===undefined || previewKey===key)){previewKey=key;return options.onDelta?.(delta,runtime,key);}}}));
       telemetry.event('minutes.window-usage',{recordId,jobId:claim.id,tokens:result.usageTokens,firstTextMs:result.runtime?.firstTokenMs});
       validateMinutes(result,validationSnapshot,claim.liveContext,{newEvidenceOnly:true});validateMinutes(result,claim.snapshot,claim.liveContext,{newEvidenceOnly:true});
       tokens+=Number.isSafeInteger(result.usageTokens)&&result.usageTokens>=0?result.usageTokens:0;calls++;

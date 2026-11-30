@@ -1,3 +1,4 @@
+import { matchableSpeakerCluster } from './speakers.mjs';
 import { emit, requestMinutes, requireThat } from './record.mjs';
 
 export function setAutomation(record, input, now = Date.now()) {
@@ -25,6 +26,9 @@ export function automaticMinutesAt(record, now = Date.now()) {
   const minutes = scope === 'final' ? record.minutes : record.liveMinutes;
   if (minutes?.transcriptRevision === record.transcriptRevision && (minutes.notesRevision ?? 0) === record.notesRevision) return Infinity;
   if (record.jobs.some(job => ['queued', 'running'].includes(job.status))) return Infinity;
+  const match = record.voiceMatch;
+  if (scope === 'final' && match?.expiresAt > now && !match.learningOnly && ['queued','running'].includes(match.status)
+      && record.segments.some(matchableSpeakerCluster)) return match.expiresAt;
   const paused = record.capture === 'paused';
   // A pause remains resumable; catch up only after the saved audio tail has drained.
   if (paused && (record.sources.some(source => !source.stopped || source.watermark !== source.lastSequence) || record.chunks.some(chunk => chunk.state !== 'done'))) return Infinity;
@@ -66,6 +70,13 @@ export function minutesPreview(json) {
 export function updateMinutesPreview(record, jobId, fence, json, runtime) {
  const job = record.jobs.find(j => j.id === jobId);
  if (!job || record.deleted || job.generation !== record.generation || job.fence !== fence || job.status !== 'running') return;
+  if (minutesInputChanged(record, job)) return;
  job.preview = minutesPreview(json); job.runtime = runtime;
  emit(record, 'minutes.delta', { jobId });
+}
+
+export function minutesInputChanged(record, job) {
+  return record.deleted || job.generation !== record.generation || (job.notesRevision ?? 0) !== (record.notesRevision ?? 0)
+    || (job.baseMinutesRevision ?? 0) !== (record.minutesRevision ?? 0)
+    || (job.scope === 'final' && (job.transcriptRevision ?? 0) !== (record.transcriptRevision ?? 0));
 }

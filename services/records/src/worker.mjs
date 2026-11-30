@@ -18,10 +18,10 @@ import { meteredMinutesCall } from './minutes-usage.mjs';
 import { telemetry } from './telemetry.mjs';
 import { processWorkspaceAnalysis } from './workspace-worker.mjs';
 import { processSpeakerSources, closeSpeakerStreams } from './speaker-streams.mjs';
-import { automaticMinutesAt, queueAutomaticMinutes, updateMinutesPreview } from '../../../packages/records/src/automation.mjs';
+import { automaticMinutesAt, minutesInputChanged, queueAutomaticMinutes, updateMinutesPreview } from '../../../packages/records/src/automation.mjs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { commitMinutes, commitTranscript, preserveMinutesProgress, emit, digest, audioPurgeReady } from '../../../packages/records/src/record.mjs';
+import { DomainError, commitMinutes, commitTranscript, preserveMinutesProgress, emit, digest, audioPurgeReady } from '../../../packages/records/src/record.mjs';
 import { createRepository } from './repository.mjs';
 import { readConfig } from './config.mjs';
 import { recordAsrConfig, loadVocabulary } from './vocabulary.mjs';
@@ -205,16 +205,35 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
       }
       const generate=providers.minutes || (realtimeEnabled(minutesConfig) && jobClaim.mode !== 'extractive' ? (job,env,opts)=>generateRealtimeMinutes(repo,candidate.id,job,env,opts,providers.realtimeFactory) : doubaoAudioEnabled(minutesConfig) && jobClaim.mode !== 'extractive' ? (job,env,opts)=>generateDoubaoAudioMinutes(repo,candidate.id,job,env,opts) : generateMinutes);
         const processMinutes=config.RECORD_MINUTES_PIPELINE_ENABLED==='false' ? async(job,env,opts)=>({...await meteredMinutesCall(repo,candidate.id,job,generate,job,env,opts),usageRecorded:true}) : (job,env,opts)=>runMinutesPipeline(repo,candidate.id,job,env,generate,opts);
-        let result;
+          let result, revisionTimer, checking;
+          const controller = new AbortController();
+          const checkInput = async () => {
+            const input = await repo.getAnalysisInput(candidate.id);
+            if (!input || minutesInputChanged(input, jobClaim)) controller.abort(new DomainError('minutes_snapshot_changed',409));
+          };
+          const unsubscribe = repo.subscribeChanges(ids => {
+            if (revisionTimer || controller.signal.aborted || (ids.length && !ids.includes(candidate.id))) return;
+            revisionTimer = setTimeout(() => {
+              revisionTimer = undefined;
+              checking = Promise.resolve(checking).then(checkInput).catch(error=>telemetry.event('minutes.revision-check-failed',{recordId:candidate.id,error:error.code||'read_failed'}));
+            }, 100);
+          }, {all:true});
       try {
+            await checkInput();
+            controller.signal.throwIfAborted();
         result=await telemetry.measure('minutes.complete',{recordId:candidate.id,jobId:jobClaim.id,revision:jobClaim.transcriptRevision,queueMs:Date.now()-Date.parse(jobClaim.createdAt)},()=>processMinutes(jobClaim,minutesConfig,{
-          onDelta:(delta,runtime,stream)=>{
+              signal:controller.signal,
+              onDelta:(delta,runtime,stream)=>{
+                if (controller.signal.aborted) return;
             if(stream!==previewStream){clearTimeout(previewTimer);previewTimer=undefined;json='';lastPublished=0;previewStream=stream;}
             if(!json)telemetry.event('minutes.first-text',{recordId:candidate.id,jobId:jobClaim.id,durationMs:runtime?.firstTokenMs});
             json+=delta;previewRuntime=runtime;previewDirty=true;schedulePreview();
           }
         }));
-      } finally {previewClosed=true;clearTimeout(previewTimer);await publishing;}
+            controller.signal.throwIfAborted();
+          } catch (error) {
+            throw controller.signal.aborted ? controller.signal.reason : error;
+          } finally {unsubscribe();clearTimeout(revisionTimer);previewClosed=true;clearTimeout(previewTimer);await checking;await publishing;}
       if (screenshotInput) result = {...result,screenshotInput:{used:screenshotInput.used}};
       telemetry.event('minutes.usage', {recordId:candidate.id, jobId:jobClaim.id, tokens:result.usageTokens, firstTextMs:result.runtime?.firstTokenMs});
         const committed=await telemetry.measure('minutes.commit',{recordId:candidate.id,jobId:jobClaim.id},()=>repo.change(candidate.id,r=>{commitMinutes(r,jobClaim.id,result,jobClaim.fence);return r.jobs.find(j=>j.id===jobClaim.id).status==='completed';}, {returnRecord:false}));

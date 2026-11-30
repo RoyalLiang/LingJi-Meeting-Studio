@@ -23,11 +23,12 @@ export async function benchmarkMinutesEfficiency(){
  // shortcut: the old orchestration uses current domain guards; use archived builds for historical runtime comparisons.
  const baselineSource=execFileSync('git',['show','7b8e6c4dc7552a78678726f76bc91fe6be3dd6aa:services/records/src/minutes-pipeline.mjs'],{encoding:'utf8'}).replace(/from ['"]([^'"]+)['"]/g,(_match,specifier)=>'from '+JSON.stringify(new URL(specifier,new URL('../services/records/src/minutes-pipeline.mjs',import.meta.url)).href));
  const baseline=await import('data:text/javascript;base64,'+Buffer.from(baselineSource).toString('base64'));
- async function replay(run,compact){
+ const fixtureModel={LLM_MODEL:'fixture-model',RECORD_MINUTES_INPUT_BYTES:24000,RECORD_MINUTES_SYNTHESIS_INPUT_BYTES:96000,LLM_MODEL_PROFILES:JSON.stringify({'fixture-model':{contextWindow:262144}})};
+ async function replay(run,compact,config){
   const record=createRecord('synthetic-owner');record.capture='completed';record.transcription='completed';record.transcriptRevision=1;record.segments=structuredClone(snapshot);
   const claim=requestMinutes(record,{scope:'final',modelVersion:'fixture-model'});claim.status='running';claim.fence='benchmark';claim.lease=Date.now()+300000;
   const repo={async change(_id,change){return change(record);}};let calls=0,payloadBytes=0;
-  let result;try{result=await run(repo,record.id,structuredClone(claim),{},async job=>{
+  let result;try{result=await run(repo,record.id,structuredClone(claim),config,async job=>{
    calls++;const payload=compact?compactMinutesPayload(job).payload:{transcript:job.snapshot,notes:job.notes,context:job.liveContext,summaries:job.summaries,stage:job.stage,omittedEvidence:job.omittedEvidence};
    payloadBytes+=bytes(payload);
    const facts=job.summaries?job.summaries.flatMap(summary=>summary.sections.flatMap(section=>section.items)):job.snapshot.filter(segment=>!segment.contextOnly).map(segment=>({text:segment.text,evidence:[{segmentId:segment.id,revision:segment.revision}]}));
@@ -40,7 +41,8 @@ export async function benchmarkMinutesEfficiency(){
   const byId=new Map(facts.map(item=>[item.evidence[0].segmentId,item]));for(const segment of snapshot){assert.equal(byId.get(segment.id).text,segment.text);assert.equal(byId.get(segment.id).evidence[0].revision,segment.revision);}
   return {ok:true,stubbedModelCalls:calls,windows:result.coverage.windows,payloadBytes,all300FactsPreserved:true};
  }
- const pipeline={baseline:await replay(baseline.runMinutesPipeline,false),current:await replay(runMinutesPipeline,true)};assert.equal(pipeline.current.ok,true,JSON.stringify(pipeline.current));
+ const pipeline={baseline:await replay(baseline.runMinutesPipeline,false,fixtureModel),current:await replay(runMinutesPipeline,true,fixtureModel),unknownModel:await replay(runMinutesPipeline,true,{})};assert.equal(pipeline.current.ok,true,JSON.stringify(pipeline.current));
+ assert.ok(pipeline.unknownModel.ok || pipeline.unknownModel.error==='minutes_intermediate_too_large',JSON.stringify(pipeline.unknownModel));
  return {fixture:'synthetic-50-minutes-300-segments',segments:300,durationMinutes:50,allSourceTextPreserved:true,allCitationsRestored:true,inputBytes:input,outputBytes,inputReduction:1-input.after/input.before,outputReduction:1-outputBytes.after/outputBytes.before,providerTokensMeasured:false,pipeline,textWindows:{before:oldBuckets.size,after:currentWindows,audioWindowMs:120000,textWindowMs:300000}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

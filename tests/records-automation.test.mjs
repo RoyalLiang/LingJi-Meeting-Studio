@@ -120,6 +120,46 @@ test('first live minutes starts within ten seconds while later refreshes keep th
  const job=queueAutomaticMinutes(r,'fixture',11000);assert.ok(job);job.status='completed';r.transcriptRevision++;
  assert.equal(automaticMinutesAt(r,31001),131000);assert.equal(r.autoMinutes.intervalSeconds,120);
 });
+test('automatic final minutes wait for speaker attribution up to its deadline', () => {
+  const r = record(); r.capture = 'completed'; setAutomation(r, {enabled: true}, 100);
+  Object.assign(r.segments[0], {sourceId:'mic',endMs:3000,speakerAnchorId:'speaker-1'});
+  r.voiceMatch = {status: 'running', expiresAt: 500};
+  assert.equal(automaticMinutesAt(r, 200), 500);
+  assert.equal(queueAutomaticMinutes(r, 'fixture', 200), undefined);
+  assert.equal(automaticMinutesAt(r, 501), 501);
+  r.voiceMatch.status = 'ready';
+  r.transcriptRevision++;
+  const job = queueAutomaticMinutes(r, 'fixture', 300);
+  assert.equal(job.transcriptRevision, r.transcriptRevision);
+});
+
+test('manual minutes edits cancel an active model request and fence late preview', {timeout:10000}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'minutes-edit-cancel-'));
+  const repo = await createRepository({root, databaseUrl:''});
+  const r = record(); r.capture = 'completed';
+  const job = requestMinutes(r, {scope:'final'}); await repo.insert(r);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let work;
+  try {
+    work = runCycle(repo, {minutes: async (_job, _env, {signal}) => {
+      entered.resolve();
+      await Promise.race([release.promise, new Promise(resolve=>signal.addEventListener('abort', resolve, {once:true}))]);
+      signal.throwIfAborted();
+      return result;
+    }}, {lane:'minutes'});
+    await entered.promise;
+    await repo.change(r.id, current=>{current.minutesRevision++;current.minutes={edited:true,title:'人工版'};});
+    const current = await repo.get(r.id);
+    await repo.changeMinutesPreview(r.id, job.id, current.jobs[0].fence, '{"title":"旧预览"}', {});
+    await work;
+    const saved = await repo.get(r.id);
+    assert.equal(saved.jobs[0].error, 'minutes_snapshot_changed');
+    assert.equal(saved.jobs[0].preview, undefined);
+    assert.equal(saved.minutes.title, '人工版');
+  } finally {release.resolve();await work;await repo.close();await rm(root,{recursive:true,force:true});}
+});
+
 test('automatic minutes debounce live updates, deduplicate and finalize after drain', () => {
  const r=record();setAutomation(r,{enabled:true,intervalSeconds:30},1000);
  assert.equal(automaticMinutesAt(r,1001),11000);assert.equal(queueAutomaticMinutes(r,'fixture',10999),undefined);

@@ -40,6 +40,7 @@ async function completeModelJsonRaw(messages, input = process.env, { onDelta, on
     if(changed && onUsage)await onUsage({...usage});
   };
   let response;
+  signal?.throwIfAborted();
   if(onRequest)await onRequest();
   try { response = await fetch(modelEndpoint(env.LLM_API_URL,env.LLM_PROTOCOL), { method: 'POST', signal: requestSignal, headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
   catch { throw new DomainError(requestSignal.reason?.name === 'TimeoutError' ? 'llm_timeout' : 'llm_connection_failed', 502); }

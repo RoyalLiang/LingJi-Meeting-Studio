@@ -348,19 +348,20 @@ test('window failure stops new work and drains successful in-flight usage before
   const failure=new Promise(resolve=>{fail=resolve;});
   const held=new Promise(resolve=>{release=resolve;});
   const initialStarted=new Promise(resolve=>{started=resolve;});
-  let calls=0,settled=false;
+  let calls=0,settled=false,peerSignal;
   try {
     const claim=await f.claim();
-    run=runMinutesPipeline(f.repo,f.record.id,claim,config,async job=>{
+    run=runMinutesPipeline(f.repo,f.record.id,claim,config,async (job,_env,{signal})=>{
       calls++;
       if(calls===1){await failure;throw new Error('window-disconnected');}
-      if(calls===2){started();await held;return summarize(job);}
+      if(calls===2){peerSignal=signal;started();await held;return summarize(job);}
       assert.fail('no new window should start after failure');
     });
     const verdict=assert.rejects(run,/window-disconnected/).then(()=>{settled=true;});
     await initialStarted;fail();await new Promise(resolve=>setImmediate(resolve));
     assert.equal(settled,false,'the failed job must retain its fence until the other provider result is drained');
     assert.equal(calls,2);
+    assert.equal(peerSignal.aborted,true);
     release();await verdict;
     const record=await f.repo.get(f.record.id);
     assert.equal(record.jobs[0].windowCache.length,1);
@@ -540,9 +541,10 @@ test('legal rich summaries larger than the transcript window budget synthesize w
   const f=await fixture(2);
   try {
     await f.repo.change(f.record.id,r=>{r.segments.forEach(segment=>{segment.text='x'.repeat(16000);});});
-    const claim=await f.claim(),manifest=buildMinutesManifest(claim,config),leaves=[];let synthesis=0;
+    const env={...config,RECORD_MINUTES_INPUT_BYTES:24000,RECORD_MINUTES_SYNTHESIS_INPUT_BYTES:96000,LLM_MODEL_PROFILES:JSON.stringify({'fixture-model':{contextWindow:262144}})};
+    const claim=await f.claim(),manifest=buildMinutesManifest(claim,env),leaves=[];let synthesis=0;
     assert.equal(manifest.windows.length,2);
-    const result=await runMinutesPipeline(f.repo,f.record.id,claim,config,async job=>{
+    const result=await runMinutesPipeline(f.repo,f.record.id,claim,env,async job=>{
       if(job.stage==='synthesis'){
         synthesis++;
         const bytes=Buffer.byteLength(JSON.stringify({transcript:job.snapshot,notes:job.notes,summaries:job.summaries,stage:job.stage}));
@@ -565,8 +567,8 @@ test('synthesis budget is independently bounded without invalidating reusable tr
   const f=await fixture(32);
   try {
     const claim=await f.claim(),baseline=buildMinutesManifest(claim,config);
-    assert.equal(baseline.budget,24000);assert.equal(baseline.synthesisBudget,96000);
-    for(const [setting,expected] of [['32000',32000],['1',4096],['1000000',96000],['invalid',96000],['Infinity',96000]]){
+    assert.equal(baseline.budget,24000);assert.equal(baseline.synthesisBudget,24000);
+    for(const [setting,expected] of [['32000',24000],['1',4096],['1000000',24000],['invalid',24000],['Infinity',24000]]){
       const manifest=buildMinutesManifest(claim,{...config,RECORD_MINUTES_SYNTHESIS_INPUT_BYTES:setting});
       assert.equal(manifest.synthesisBudget,expected);
       assert.equal(manifest.policy,baseline.policy);assert.deepEqual(manifest.windows,baseline.windows);
@@ -579,7 +581,7 @@ test('summaries beyond the synthesis hard cap fail finitely without truncation o
   try {
     await f.repo.change(f.record.id,r=>{r.segments.forEach(segment=>{segment.text='x'.repeat(16000);});});
     const claim=await f.claim(),env={...config,RECORD_MINUTES_SYNTHESIS_INPUT_BYTES:'1000000'};
-    assert.equal(buildMinutesManifest(claim,env).synthesisBudget,96000);
+    assert.equal(buildMinutesManifest(claim,env).synthesisBudget,24000);
     await assert.rejects(runMinutesPipeline(f.repo,f.record.id,claim,env,async job=>{
       calls++;assert.notEqual(job.stage,'synthesis','a pair that exceeds the hard cap must never be sent or endlessly compacted');
       const evidence=[{segmentId:job.snapshot[0].id,revision:1}];

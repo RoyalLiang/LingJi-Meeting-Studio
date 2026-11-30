@@ -125,7 +125,7 @@ export async function createRecordServer(options = {}) {
     requireThat((await learningService.check()).available, 'learning_service_unavailable', 503);
   };
   const deltaEnabled=options.deltaEnabled ?? (process.env.RECORD_DELTA_ENABLED!=='false');
-  const streams = new Set(); const attempts = new Map(); const feeds = new Map();
+  const streams = new Map(); const attempts = new Map(); const feeds = new Map();
   const overflow = new Map(), rateKey = randomBytes(32);
   let nextSweep = 0;
   const proxySecret = options.proxySecret ?? process.env.RECORD_PROXY_SECRET;
@@ -400,7 +400,9 @@ export async function createRecordServer(options = {}) {
         const record = deltaEnabled ? await readableRecordAccess(id, user) : await owned(id, user);
         let cursor = String(req.headers['last-event-id'] || url.searchParams.get('after') || record.cursor);
         requireThat(/^\d{1,20}$/.test(cursor), 'invalid_cursor', 400);
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+        const userStreams = [...streams.values()].filter(owner => owner === user.id).length;
+      requireThat(streams.size < 512 && userStreams < (options.maxEventStreamsPerUser ?? 16), 'event_stream_limit', 429);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         let busy = false, closed = false, draining = false, timer, unsubscribe, lastHeartbeat = Date.now();
         const cleanup = () => { closed = true; clearInterval(timer); unsubscribe?.(); res.off('drain', drained); streams.delete(res); };
         const ended = () => closed || res.destroyed || res.writableEnded;
@@ -413,7 +415,7 @@ export async function createRecordServer(options = {}) {
         res.once('close', cleanup);
         res.once('error', () => { cleanup(); res.destroy(); });
         req.once('close', cleanup);
-        streams.add(res);
+        streams.set(res,user.id);
         const flush = async () => {
           if (busy || draining || ended()) return; busy = true;
           try {
@@ -675,7 +677,7 @@ export async function createRecordServer(options = {}) {
   });
   server.requestTimeout = 30000; server.headersTimeout = 15000;
   return { repo, server, nativeAudio, localSession: () => auth.localSession?.(), start: () => new Promise(resolve => server.listen(options.port ?? Number(process.env.RECORD_API_PORT || 3030), options.host || '127.0.0.1', () => resolve(server.address()))),
-    stop: async () => { for (const stream of streams) stream.end(); await new Promise(resolve => server.close(resolve)); stopTaskEvents(); taskProducers.close(); await nativeAudio?.close(); await feishu.close(); await gitSync?.close(); await agent?.close(); await meetingTasks(repo).close(); await repo.close(); } };
+    stop: async () => { for (const stream of streams.keys()) stream.end(); await new Promise(resolve => server.close(resolve)); stopTaskEvents(); taskProducers.close(); await nativeAudio?.close(); await feishu.close(); await gitSync?.close(); await agent?.close(); await meetingTasks(repo).close(); await repo.close(); } };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const repo = await createRepository(), network = installNetworkProxy(repo.root);

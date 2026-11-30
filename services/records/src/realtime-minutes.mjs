@@ -43,9 +43,10 @@ function sharedEntry(repo, record, config, factory) {
   if (!entry) { entry = newEntry(record, config, factory); entries(repo).set(record.id, entry); }
   return entry;
 }
-async function feed(repo, record, entry, chunks) {
+async function feed(repo, record, entry, chunks, signal) {
   // At most 15s per committed item; reconnects replay local bytes into a fresh session.
   for (const chunk of chunks) {
+    signal?.throwIfAborted();
     if (entry.audio.has(chunk.key)) continue;
     requireThat(!chunk.expired && chunk.object, 'realtime_audio_unavailable', 409);
     const bytes = await repo.readAudio(chunk.object);
@@ -110,7 +111,7 @@ export async function generateRealtimeMinutes(repo, recordId, job, input, option
   try {
     return await serial(entry, async () => {
       await entry.client.ready;
-      await feed(repo, record, entry, chunks.sort((a,b) => sourceTime(record,a) - sourceTime(record,b) || a.sequence - b.sequence));
+      await feed(repo, record, entry, chunks.sort((a,b) => sourceTime(record,a) - sourceTime(record,b) || a.sequence - b.sequence), options.signal);
       const audio = chunks.map(chunk => ({ ...entry.audio.get(chunk.key), chunkKey: chunk.key }));
       const data = await withMinutesVocabulary({ transcript: refs, audio, notes: job.notes, context: job.liveContext, summaries: job.summaries, scope: job.scope, template: job.template, stage: job.stage, omittedEvidence:job.omittedEvidence },job);
       const inputItems = [...new Set(audio.map(item => item.itemId))].map(id => ({ type: 'item_reference', id }));

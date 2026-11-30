@@ -282,6 +282,14 @@ export async function createRepository(options = {}) {
     async get(id) { return postgresStore?postgresStore.read(id):decode(db.prepare('SELECT data FROM aggregates WHERE id=?').get(id)); },
     // Access checks never decode/inflate transcript or minutes bodies. The projection
     // token changes in the same transaction on every write, even without an event.
+    async getAnalysisInput(id) {
+      const value = pool
+        ? (await pool.query("SELECT data->'analysisInput' AS input FROM record_feed_meta WHERE id=$1", [id])).rows[0]?.input
+        : db.prepare("SELECT json_extract(data,'$.analysisInput') AS input FROM record_feed_meta WHERE id=?").get(id)?.input;
+      if (value) return pool ? value : JSON.parse(value);
+      const record = await repository.get(id);
+      return record && analysisInput(record);
+    },
     async getRecordAccess(ids) {
       const unique=[...new Set(ids)], rows=[];
       for(let offset=0;offset<unique.length;offset+=500){

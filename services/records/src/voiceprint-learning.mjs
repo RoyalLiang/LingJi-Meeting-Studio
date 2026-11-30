@@ -4,9 +4,8 @@ import {voiceprints,voiceprintEntryId} from './voiceprints.mjs';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const validName=name=>typeof name==='string'&&name.trim().length>0&&name.trim().length<=80&&!/[\u0000-\u001f\u007f]/u.test(name);
-const cleanClip=segment=>segment.sourceId!=='text-import'&&!segment.overlappingSpeech&&segment.endMs-segment.startMs>=2000&&segment.endMs-segment.startMs<=30000;
+import {cleanVoiceClip as cleanClip, speakerCluster as cluster, matchableSpeakerCluster} from '../../../packages/records/src/speakers.mjs';
 const originActive=(job,record)=>{const origin=job.origin||job.source;return record?.owner===job.owner&&!record.deleted&&Date.parse(record.deleteAt)>Date.now()&&record.segments.some(segment=>segment.id===origin.segmentId&&segment.revision===origin.revision&&segment.personId===job.personId&&segment.speakerConfirmed);};
-const cluster=segment=>segment.speakerAnchorId||segment.speakerId||segment.speakerHash;
 const retained=record=>record.retainAudio&&!record.audioPurged&&!record.audioCleanup;
 const automaticJobId=(source,person)=>{
   const hash=digest(JSON.stringify(['voiceprint-automatic',source,person.id,person.autoLearnKey]));
@@ -204,7 +203,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     try{
       const bank=await people(record.owner),groups=new Map(),matches=[];
       await queueAutomaticSamples(record,bank);
-      if(!record.voiceMatch.learningOnly)for(const segment of record.segments){const key=cluster(segment);if(key&&!segment.edited&&!segment.speakerConfirmed&&cleanClip(segment)&&!groups.has(key))groups.set(key,segment);}
+      if(!record.voiceMatch.learningOnly)for(const segment of record.segments){const key=matchableSpeakerCluster(segment);if(key&&!groups.has(key))groups.set(key,segment);}
       if(bank.people.length)for(const [key,segment] of groups){
         const found=await library.match(record.owner,'all',{recordId:record.id,segmentId:segment.id,revision:segment.revision}),byPerson=new Map();
         for(const entry of found.matches){const id=entry.personId||entry.id,old=byPerson.get(id);if(!old||old.similarity<entry.similarity)byPerson.set(id,entry);}

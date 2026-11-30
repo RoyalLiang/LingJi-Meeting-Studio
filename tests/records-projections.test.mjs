@@ -64,7 +64,7 @@ test('transactional projection deltas, rollback, lightweight listing and derived
 
 for(const deltaEnabled of [true,false])test(`SSE ${deltaEnabled?'delta':'rollback'} resets cursors and revokes logged-out access`,async()=>{
   const {createRecordServer}=await import('../services/records/src/server.mjs');
-  const root=await mkdtemp(join(tmpdir(),'record-feed-http-'));const repo=await createRepository({root});const app=await createRecordServer({repo,port:0,deltaEnabled});const address=await app.start(),base=`http://127.0.0.1:${address.port}`;
+  const root=await mkdtemp(join(tmpdir(),'record-feed-http-'));const repo=await createRepository({root});const app=await createRecordServer({repo,port:0,deltaEnabled,maxEventStreamsPerUser:1});const address=await app.start(),base=`http://127.0.0.1:${address.port}`;
   const abort=new AbortController();let reader;
   try{
     const response=await fetch(base+'/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'feed@example.com',password:'long-password'})});const user=await response.json(),headers={Cookie:response.headers.get('set-cookie').split(';')[0],'X-CSRF-Token':user.csrf};
@@ -73,6 +73,16 @@ for(const deltaEnabled of [true,false])test(`SSE ${deltaEnabled?'delta':'rollbac
     async function until(pattern){const deadline=Date.now()+3000;while(!pattern.test(text)){assert.ok(Date.now()<deadline,'stream timeout');const part=await reader.read();assert.equal(part.done,false);text+=new TextDecoder().decode(part.value);}text='';}
     await until(/event: reset/);const initialReads=reads;
     await repo.change(record.id,r=>{r.title='Delta title';emit(r,'record.updated',{});});await until(deltaEnabled ? /"delta"/ : /"type":"record.updated"/);if(deltaEnabled)assert.equal(reads,initialReads,'SSE polling must not decode aggregate');else assert.ok(reads>initialReads);
+    const url=base+'/api/records/'+record.id+'/events';
+    const limited=await fetch(url,{headers});
+    assert.equal(limited.status,429);assert.equal((await limited.json()).error,'event_stream_limit');
+    await reader.cancel();const deadline=Date.now()+2000;
+    for(;;){
+      const next=await fetch(url,{headers,signal:abort.signal});
+      if(next.status===200){reader=next.body.getReader();break;}
+      await next.body.cancel();assert.ok(next.status===429&&Date.now()<deadline,'closed stream must release its slot');
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
     await fetch(base+'/api/auth/logout',{method:'POST',headers});await until(/event: revoked/);
   }finally{abort.abort();await reader?.cancel().catch(()=>{});await app.stop();await rm(root,{recursive:true,force:true});}
 });

@@ -22,7 +22,7 @@ export function pcmWave(bytes) {
 
 // Compact each bounded source/epoch into one WAV. Silence preserves gaps and the
 // local timestamp mapping; audio from different sources is never spliced together.
-async function audioClips(repo, record, chunks) {
+async function audioClips(repo, record, chunks, signal) {
   const groups = new Map();
   for (const chunk of chunks) {
     const key = JSON.stringify([chunk.sourceId, chunk.epoch]);
@@ -39,6 +39,7 @@ async function audioClips(repo, record, chunks) {
     const bytes = Buffer.alloc((end - start) * 2);
     const mapping = [];
     for (const chunk of group) {
+      signal?.throwIfAborted();
       const pcm = await repo.readAudio(chunk.object);
       requireThat(pcm.length === chunk.sampleCount * 2, 'audio_minutes_invalid_pcm', 422);
       pcm.copy(bytes, (chunk.sampleOffset - start) * 2);
@@ -60,7 +61,7 @@ export async function generateDoubaoAudioMinutes(repo, recordId, job, input, opt
   const refs = job.snapshot || [];
   const chunks = job.stage === 'synthesis' ? [] : record.chunks.filter(chunk => !chunk.expired && chunk.sequence <= (record.sources.find(source => source.id === chunk.sourceId && source.epoch === chunk.epoch)?.watermark ?? -1) && refs.some(segment => segment.sourceId === chunk.sourceId && segment.startMs < sourceTime(record, chunk) + chunk.sampleCount / 16 && segment.endMs > sourceTime(record, chunk)));
   requireThat(job.stage === 'synthesis' || chunks.length > 0, 'audio_minutes_audio_unavailable', 409);
-  const clips = await audioClips(repo, record, chunks);
+  const clips = await audioClips(repo, record, chunks, options.signal);
   const data = await withMinutesVocabulary({ transcript: refs, audio: clips.map(({ audio: _audio, ...mapping }) => mapping), notes: job.notes, context: job.liveContext, summaries: job.summaries, scope: job.scope, template: job.template, stage: job.stage, omittedEvidence:job.omittedEvidence },job);
   const result = await completeModelJson([
     { role: 'system', content: minutesInstructions(job,true) },

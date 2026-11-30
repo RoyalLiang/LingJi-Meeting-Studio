@@ -84,6 +84,7 @@ export function openRealtime(config) {
       return meterModelCall({...config,LLM_MODEL:config.OPENAI_REALTIME_MODEL},options,async options=>{
       await ready;
       const started = Date.now(); let text = '', firstTokenMs = null, preview = Promise.resolve();
+      options.signal?.throwIfAborted();
       await options.onRequest?.();
       const done = await exchange({ type: 'response.create', response: { conversation: 'none', metadata: { requestId: randomUUID() }, output_modalities: ['text'], instructions, input } }, event => event.type === 'response.done', {
         ...options,

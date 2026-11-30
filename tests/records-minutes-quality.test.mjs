@@ -123,10 +123,10 @@ test('hierarchical synthesis validates charts against frozen raw evidence and bo
     let syntheses=0;
     const result=await runMinutesPipeline(repo,record.id,claim,{LLM_MODEL:'fixture',LLM_API_URL:'http://fixture.invalid'},async job=>{
       if(job.stage==='synthesis'){
-        syntheses++;assert.ok(job.snapshot.some(s=>typeof s.text==='string'));assert.ok(Buffer.byteLength(JSON.stringify(job.snapshot))<=96000);assert.ok(job.validationSnapshot.every(s=>typeof s.text==='string'));
+        syntheses++;assert.ok(job.snapshot.some(s=>typeof s.text==='string'));assert.ok(Buffer.byteLength(JSON.stringify({transcript:job.snapshot,summaries:job.summaries}))<=24000);assert.ok(job.validationSnapshot.every(s=>typeof s.text==='string'));
         return {...fixture(),usageTokens:1};
       }
-      return {title:'窗口',sections:[{heading:'讨论',items:job.snapshot.filter(s=>!s.contextOnly).map(s=>({text:s.text,evidence:[{segmentId:s.id,revision:s.revision}]}))}],actions:[],usageTokens:1};
+      return {title:'窗口',sections:[{heading:'讨论',items:job.snapshot.filter(s=>!s.contextOnly).map(s=>({text:s.text.slice(0,150),evidence:[{segmentId:s.id,revision:s.revision}]}))}],actions:[],usageTokens:1};
     });
     assert.ok(syntheses>0);await repo.change(record.id,r=>commitMinutes(r,claim.id,result,claim.fence));
     assert.equal((await repo.get(record.id)).minutes.visuals.length,2);
