@@ -185,15 +185,20 @@ test('topic coverage preserves exact revisions and merges overlapping cited inte
   assert.deepEqual(Array.from(helpers.topicDurations(value)), [4000, 3000]);
 });
 
-test('large citation groups keep their evidence without adding source controls to tree cards', () => {
+test('tree citations match transcript revisions and collapse extra sources', () => {
   const value = minutes();
   value.topics[0].evidence = Array.from({ length: 20 }, (_, i) => ref(`extra${i}`));
-  const html = render({ liveMinutes: value });
-  const first = html.split('class="minutes-branch"')[1];
-  assert.equal((first.match(/class="citation-entry"/g) || []).length, 0);
-  assert.doesNotMatch(first, /aria-label="查看 20 处引用原文"/);
-  assert.equal(value.topics[0].evidence.length,20);
-  assert.doesNotMatch(first, />原文 · 20/);
+  value.evidenceSnapshot = [
+    { id:'extra0', revision:2, startMs:7000, endMs:8000 },
+    { id:'extra0', revision:1, startMs:18000, endMs:19000 },
+  ];
+  const first = render({ liveMinutes:value }).split('class="minutes-branch"')[1];
+  assert.match(first, /查看引用原文 00:18/);
+  assert.doesNotMatch(first, /00:07/);
+  assert.match(first, /查看引用原文 来源 2/);
+  assert.match(first, /查看引用原文 来源 3/);
+  assert.doesNotMatch(first, /查看引用原文 来源 4/);
+  assert.match(first, /\+17 条来源/);
 });
 
 
@@ -253,7 +258,7 @@ test('topic details are grouped while tables and charts stay outside connector n
  assert.match(html,/class="branch-content"/);
  assert.match(html,/class="minutes-visual is-bar"/);
   assert.doesNotMatch(html,/minutes-summary-cards|data-kind="comparison"/);
- assert.doesNotMatch(html.slice(html.indexOf('class="minutes-tree')),/branch-node branch-table|citation-entry|查看.*引用原文|scope="col">来源/);
+ assert.doesNotMatch(html.slice(html.indexOf('class="minutes-tree')),/branch-node branch-table|scope="col">来源/);
  for(let i=0;i<5;i++)assert.match(html,new RegExp(`规格参数${i}`));
  assert.match(html,/规格表/);assert.match(html,/功耗/);
 });

@@ -6,19 +6,19 @@ import type { WorkspaceOverview } from '../workspace-model';
 import { Button } from './ui';
 import { CitationSources } from './CitationSources';
 
-export function WorkbenchContext({record,records,overview,account,mode,open,close,cite,selectRecord,children,tasksRef,translation=false}:{record:RecordDetail|null;records:RecordListItem[];overview:WorkspaceOverview|null;account?:AccountOverview;name:string;mode:'meeting'|'workspace'|'settings'|'account'|'extensions'|'automation';open:boolean;close:()=>void;cite:(ref:Evidence,snapshot?:Segment[],revision?:number)=>void;selectRecord:(id:string)=>void;children?:ReactNode;tasksRef?:(node:HTMLDivElement|null)=>void;translation?:boolean}) {
+export function WorkbenchContext({record,records,overview,account,mode,open,close,cite,selectRecord,children,tasksRef,sheet=false,translation=false}:{record:RecordDetail|null;records:RecordListItem[];overview:WorkspaceOverview|null;account?:AccountOverview;name:string;mode:'meeting'|'workspace'|'settings'|'account'|'extensions'|'automation';open:boolean;sheet?:boolean;close:()=>void;cite:(ref:Evidence,snapshot?:Segment[],revision?:number)=>void;selectRecord:(id:string)=>void;children?:ReactNode;tasksRef?:(node:HTMLDivElement|null)=>void;translation?:boolean}) {
   const [tab,setTab]=useState('重点');
   const ref=useRef<HTMLElement>(null);
   useEffect(()=>setTab('重点'),[record?.id,mode]);
   useEffect(()=>{
-    if(!open||!matchMedia('(max-width: 1179px)').matches)return;
+    if(!open||(!sheet&&!matchMedia('(max-width: 1179px)').matches))return;
     const opener=document.activeElement instanceof HTMLElement?document.activeElement:null;
     const surfaces=[...document.querySelectorAll<HTMLElement>('.app-shell>.workspace,.app-shell>.v10-sidebar')];
     const previous=surfaces.map(node=>node.inert);surfaces.forEach(node=>{node.inert=true;});
     ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
     const key=(event:KeyboardEvent)=>{
       if(document.querySelector('dialog[open],[role=listbox]:popover-open,[role=menu]:popover-open'))return;
-      if(event.key==='Escape'){event.preventDefault();close();}
+      if(!event.isComposing&&event.key==='Escape'){event.preventDefault();close();}
       if(event.key==='Tab'){
         const items=[...ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],[tabindex="0"]')||[]].filter(node=>node.getClientRects().length);
         const first=items[0],last=items.at(-1);
@@ -26,10 +26,10 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
       }
     };
-    const resize=()=>{if(innerWidth>=1180)close();};
+    const resize=()=>{if(!sheet&&innerWidth>=1180)close();};
     addEventListener('resize',resize);document.addEventListener('keydown',key);
     return()=>{removeEventListener('resize',resize);document.removeEventListener('keydown',key);surfaces.forEach((node,index)=>{node.inert=previous[index];});if(opener?.isConnected)opener.focus();};
-  },[open,close]);
+  },[open,close,sheet]);
   const minutes=record?.minutes?.edited?record.minutes:record?.capture==='completed'?record.minutes||record.liveMinutes:record?.liveMinutes||record?.minutes;
   const citeSelected=(ref:Evidence)=>cite(ref,minutes?.evidenceSnapshot,minutes?.transcriptRevision);
   const points=minutes?.highlights?.length?minutes.highlights:minutes?.decisions?.length?minutes.decisions:minutes?.sections.flatMap(section=>section.items).slice(0,3)||[];
@@ -40,7 +40,7 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
   const accountHeading = localSpace ? '本地空间' : '同步概览';
   const accountStatus = account?.status === 'offline' ? '离线' : account?.status === 'local' ? '未登录'
     : account?.status === 'locked' ? '同步已锁定' : account?.status === 'unlocked' ? '资料库已解锁' : '正在连接';
-  return <><button className="context-backdrop" hidden={!open} aria-label="收起上下文" onClick={close}/><aside ref={ref} data-mode={mode} className={`workbench-context ${open?'is-open':''}`} aria-label={mode==='meeting'?'本场会议上下文':mode==='automation'?'自动化任务':mode==='account'?accountHeading:'项目上下文'}>
+  return <><button className="context-backdrop" hidden={!open} aria-label="收起上下文" onClick={close}/><aside id="workbench-context" ref={ref} role={sheet?'dialog':undefined} aria-modal={sheet&&open?true:undefined} data-mode={mode} className={`workbench-context ${open?'is-open':''}`} aria-label={mode==='meeting'?'本场会议上下文':mode==='automation'?'自动化任务':mode==='account'?accountHeading:'项目上下文'}>
     <header><div><h2>{mode==='meeting'?'本场会议':mode==='settings'?'配置与使用':mode==='account'?accountHeading:mode==='automation'?'自动化任务':mode==='extensions'?'运行与授权':'项目动态'}</h2></div><Button className="context-close" aria-label="收起上下文" onClick={close}><X size={16}/></Button></header>
     <div className="context-scroll" tabIndex={0} role="region" aria-label="上下文内容">
       {translation?children:mode==='meeting'?<><nav className="context-tabs" aria-label="会议上下文分类">{['重点','行动','来源'].map(label=><button key={label} aria-current={tab===label?'page':undefined} onClick={()=>setTab(label)}>{label}</button>)}</nav>{tab==='重点'?<>{children}{items(points)}</>:tab==='行动'?items(actions):sourceItems.some(item=>item.evidence.length)?sourceItems.filter(item=>item.evidence.length).map((item,index)=><article className="context-item" key={index}><p>{item.text}</p><CitationSources evidence={item.evidence} cite={citeSelected} compact/></article>):<p className="context-empty">暂无引用来源，可在转录中核对原文。</p>}</>:mode==='workspace'?<>

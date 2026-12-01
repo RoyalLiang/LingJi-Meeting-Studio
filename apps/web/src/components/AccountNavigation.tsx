@@ -1,6 +1,6 @@
 import { useId, useRef, type CSSProperties, type PointerEvent } from 'react';
 import { Desktop, HardDrive, SquaresFour } from '@phosphor-icons/react';
-import rim from './account-navigation-rim.png?inline';
+import rim from './account-navigation-rim.png?url';
 import './AccountNavigation.css';
 
 const tabs = [
@@ -12,6 +12,18 @@ const tabs = [
 export type AccountTab = typeof tabs[number]['id'];
 
 export function AccountNavigation({ value, change }: { value: AccountTab; change: (tab: AccountTab) => void }) {
+  return <GlassNavigation tabs={tabs} value={value} change={change} label="个人中心分类"/>;
+}
+
+type GlassTab<T extends string> = { id: T; label: string; Icon: typeof Desktop };
+
+export function GlassNavigation<T extends string>({ tabs, value, change, label, className = '' }: {
+  tabs: readonly [GlassTab<T>, GlassTab<T>, GlassTab<T>];
+  value: T;
+  change: (tab: T) => void;
+  label: string;
+  className?: string;
+}) {
   const id = useId();
   const blink = /\b(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent);
   const drag = useRef<{ pointer: number; x: number; y: number; index: number; width: number; active: boolean } | undefined>(undefined);
@@ -34,7 +46,7 @@ export function AccountNavigation({ value, change }: { value: AccountTab; change
     }
   }
 
-  return <nav className="account-navigation" aria-label="个人中心分类"
+  return <nav className={`account-navigation ${className}`.trim()} aria-label={label}
     style={{ '--account-nav-index': index, '--account-nav-filter': blink ? `url("#${id}")` : undefined } as CSSProperties}
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0 || !(event.target as Element).closest('button')) return;

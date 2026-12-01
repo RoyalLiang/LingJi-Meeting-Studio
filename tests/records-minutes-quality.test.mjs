@@ -27,7 +27,7 @@ const fixture = () => ({title:'方案评审',sections:[{heading:'发布安排',i
 const compiled = await build({entryPoints:['apps/web/src/components/MinutesViews.tsx'],bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',loader:{'.css':'empty'},external:['react','react/jsx-runtime','react-dom']});
 const module = {exports:{}};
 vm.runInNewContext(compiled.outputFiles[0].text,{module,exports:module.exports,require:createRequire(resolve('package.json')),console});
-const render = minutes => renderToStaticMarkup(React.createElement(module.exports.MinutesTree,{minutes,cite:()=>{}}));
+const render = minutes => renderToStaticMarkup(React.createElement(module.exports.MinutesTree,{minutes}));
 test('streamed draft is hidden by default while validated partial minutes remain visible',async()=>{
  const compiledPanel=await build({entryPoints:['apps/web/src/components/Minutes.tsx'],bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',loader:{'.css':'empty'},external:['react','react/jsx-runtime','react-dom']});
  const panel={exports:{}};
