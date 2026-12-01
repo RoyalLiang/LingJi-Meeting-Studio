@@ -26,7 +26,7 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
 }) {
   const id = useId();
   const blink = /\b(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent);
-  const drag = useRef<{ pointer: number; x: number; y: number; index: number; width: number; active: boolean } | undefined>(undefined);
+  const drag = useRef<{ pointer: number; x: number; y: number; start: number; index: number; width: number; active: boolean } | undefined>(undefined);
   const suppressClick = useRef(false);
   const index = tabs.findIndex(tab => tab.id === value);
 
@@ -46,12 +46,16 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
     }
   }
 
-  return <nav className={`account-navigation ${className}`.trim()} aria-label={label}
+  return <nav className={`account-navigation liquid-material ${className}`.trim()} aria-label={label}
     style={{ '--account-nav-index': index, '--account-nav-count': tabs.length, '--account-nav-filter': blink ? `url("#${id}")` : undefined } as CSSProperties}
     onPointerDown={event => {
-      if (!event.isPrimary || event.button !== 0 || !(event.target as Element).closest('button')) return;
-      suppressClick.current = false;
-      drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, index, width: event.currentTarget.getBoundingClientRect().width, active: false };
+      if (!event.isPrimary || event.button !== 0) return;
+        const pressed = (event.target as Element).closest('button');
+        if (!pressed) return;
+        const start = Array.from(event.currentTarget.querySelectorAll('button')).indexOf(pressed);
+        suppressClick.current = false;
+        drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, start, index: start,
+          width: event.currentTarget.getBoundingClientRect().width, active: false };
     }}
     onPointerMove={event => {
       const element = event.currentTarget;
@@ -65,7 +69,7 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
         point.active = true;
       }
       const trackWidth = Math.max(1, point.width - 8);
-      const raw = index + dx * tabs.length / trackWidth;
+      const raw = point.start + dx * tabs.length / trackWidth;
       point.index = Math.max(0, Math.min(tabs.length - 1, raw));
       element.style.setProperty('--account-nav-drag', String(point.index));
       element.style.setProperty('--account-nav-compression', String(1.04 - Math.min(.10, Math.abs(raw - point.index) * .17)));
@@ -97,7 +101,7 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
       </filter>
     </svg>
     <span className="account-navigation-lens" aria-hidden="true"/>
-    {tabs.map(({ id: tab, label, Icon }) => <button type="button" key={tab} aria-current={value === tab ? 'page' : undefined}
+    {tabs.map(({ id: tab, label, Icon }) => <button type="button" key={tab} tabIndex={value===tab?0:-1} aria-current={value === tab ? 'page' : undefined}
       onClick={event => {
         if (!suppressClick.current || event.detail === 0) change(tab);
         suppressClick.current = false;

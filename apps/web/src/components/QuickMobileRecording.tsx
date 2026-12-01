@@ -457,7 +457,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   const paused = phase === 'paused';
   const capturing = phase === 'recording' || paused;
   const feedback = paused ? '已暂停' : phase === 'idle' && recovery ? '点按恢复上次录音' : status;
-  if (!visible) return (capturing || phase === 'saving' || draft.current) && <aside className="quick-mobile-mini" aria-label="录音状态">
+  if (!visible) return (capturing || phase === 'saving' || draft.current) && <aside className="quick-mobile-mini liquid-material liquid-dock" aria-label="录音状态">
     <span><i aria-hidden="true"/>{capturing ? time : label}</span>
     <Button variant="ghost" onClick={showRecorder}>返回记录</Button>
   </aside>;

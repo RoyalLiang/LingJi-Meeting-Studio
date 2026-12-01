@@ -1,11 +1,13 @@
 import { createRoot } from 'react-dom/client';
 import { isTauri } from '@tauri-apps/api/core';
-import { initializeTheme } from './native-theme';
+import { initializeTheme, readReducedTransparency } from './native-theme';
 import { guardCompositionSubmit } from './composition-submit';
 import './styles.css';
 import './workbench.css';
+import './studio-material.css';
 guardCompositionSubmit(document);
 initializeTheme();
+document.documentElement.toggleAttribute('data-studio-opaque', readReducedTransparency());
 const desktop = isTauri();
 const widgetMode = desktop && location.hash === '#recording-widget';
 if (desktop) document.addEventListener('contextmenu', event => event.preventDefault());

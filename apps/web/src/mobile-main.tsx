@@ -1,10 +1,12 @@
 import { createRoot } from 'react-dom/client';
 import { MobileApp } from './MobileApp';
-import { initializeTheme } from './native-theme';
+import { initializeTheme, readReducedTransparency } from './native-theme';
 import { guardCompositionSubmit } from './composition-submit';
+import './studio-material.css';
 
 guardCompositionSubmit(document);
 initializeTheme(matchMedia('(prefers-color-scheme: dark)'));
+document.documentElement.toggleAttribute('data-studio-opaque', readReducedTransparency());
 createRoot(document.getElementById('root')!).render(<MobileApp/>);
 
 // The Android wrapper passes a document-scoped port for releasing its microphone service.

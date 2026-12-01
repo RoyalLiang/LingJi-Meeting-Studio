@@ -1,3 +1,16 @@
+const transparencyKey = 'lingji:reduce-transparency';
+
+export function readReducedTransparency() {
+  try { return localStorage.getItem(transparencyKey) === '1'; }
+  catch { return false; }
+}
+
+export function setReducedTransparency(enabled: boolean) {
+  document.documentElement.toggleAttribute('data-studio-opaque', enabled);
+  try { localStorage.setItem(transparencyKey, enabled ? '1' : '0'); }
+  catch { /* The current window can still apply the preference. */ }
+}
+
 export function initializeTheme(defaultTheme: 'dark' | 'light' | MediaQueryList = 'light'){
   const apply=(value:string|null)=>{
     const fallback = typeof defaultTheme === 'string' ? defaultTheme : defaultTheme.matches ? 'dark' : 'light';

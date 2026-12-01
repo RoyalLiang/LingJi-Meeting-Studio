@@ -23,7 +23,7 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
       if(document.querySelector('dialog[open],[role=listbox]:popover-open,[role=menu]:popover-open'))return;
       if(!event.isComposing&&event.key==='Escape'){event.preventDefault();close();}
       if(event.key==='Tab'){
-        const items=[...ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],[tabindex="0"]')||[]].filter(node=>node.getClientRects().length);
+        const items=[...ref.current?.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],[tabindex]')||[]].filter(node=>node.tabIndex>=0&&!node.matches(':disabled,[aria-hidden=true]')&&node.getClientRects().length);
         const first=items[0],last=items.at(-1);
         if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
@@ -47,7 +47,7 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
   const accountHeading = localSpace ? '本地空间' : '同步概览';
   const accountStatus = account?.status === 'offline' ? '离线' : account?.status === 'local' ? '未登录'
     : account?.status === 'locked' ? '同步已锁定' : account?.status === 'unlocked' ? '资料库已解锁' : '正在连接';
-  return <><button className="context-backdrop" hidden={!open} aria-label="收起上下文" onClick={close}/><aside id="workbench-context" ref={ref} role={sheet?'dialog':undefined} aria-modal={sheet&&open?true:undefined} data-mode={mode} className={`workbench-context ${open?'is-open':''}`} aria-label={mode==='meeting'?'本场会议上下文':mode==='automation'?'自动化任务':mode==='account'?accountHeading:'项目上下文'}>
+  return <><button className="context-backdrop" tabIndex={-1} hidden={!open} aria-label="收起上下文" onClick={close}/><aside id="workbench-context" ref={ref} role={sheet?'dialog':undefined} aria-modal={sheet&&open?true:undefined} data-mode={mode} className={`workbench-context ${open?'is-open liquid-material liquid-sheet':''}`} aria-label={mode==='meeting'?'本场会议上下文':mode==='automation'?'自动化任务':mode==='account'?accountHeading:'项目上下文'}>
     <header><div><h2>{mode==='meeting'?'本场会议':mode==='settings'?'配置与使用':mode==='account'?accountHeading:mode==='automation'?'自动化任务':mode==='extensions'?'运行与授权':'项目动态'}</h2></div><Button className="context-close" aria-label="收起上下文" onClick={close}><X size={16}/></Button></header>
     <div className="context-scroll" tabIndex={0} role="region" aria-label="上下文内容">
       {translation?children:mode==='meeting'?<><GlassNavigation tabs={meetingContextTabs} value={tab} change={setTab} className="context-tabs" label="会议上下文分类"/>{tab==='重点'?<>{children}{items(points)}</>:tab==='行动'?(actions.length?actions.map((action,index)=>{

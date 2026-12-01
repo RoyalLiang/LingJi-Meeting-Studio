@@ -20,7 +20,7 @@ export function MobileSheet({ title, close, children, showClose = true, closeDis
       document.dispatchEvent(new Event('meeting:chrome'));
     };
   }, []);
-  return <dialog ref={dialog} className="mobile-source-sheet" data-placement={placement} aria-labelledby={heading}
+  return <dialog ref={dialog} className="mobile-source-sheet liquid-material liquid-sheet" data-placement={placement} aria-labelledby={heading}
     onCancel={event => {
       event.preventDefault();
       event.stopPropagation();

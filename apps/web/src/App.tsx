@@ -1,3 +1,5 @@
+import { setReducedTransparency } from './native-theme';
+import { MeetingActionsPopover } from './components/MeetingActionsPopover';
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { CopySummary } from './sync/journal';
 import type { AccountOverview } from './components/PrivateSyncSettings';
@@ -34,7 +36,7 @@ import { ClientVersion } from './components/ClientUpdates';
 import { useNativeMenuBar } from './useNativeMenuBar';
 import { trace, traceCommit, diagnosticTrace } from './telemetry';
 import { Archive, ArrowDown, ArrowSquareOut, Folder, FolderPlus, House, Check, FileText, GearSix, Microphone, Moon,
-  DotsThree, Plus, SidebarSimple, Translate, MagnifyingGlass, ShareNetwork, SignOut, Sparkle, Sun, Trash, TreeStructure, WarningCircle, Waveform, X } from '@phosphor-icons/react';
+  Plus, SidebarSimple, Translate, MagnifyingGlass, ShareNetwork, SignOut, Sparkle, Sun, Trash, TreeStructure, WarningCircle, Waveform, X } from '@phosphor-icons/react';
 import { api, messageOf, setCsrf, setAudioTransport, ApiError } from './api';
 import { applyRecordDelta, subscribeToRecord, type ConnectionState } from './record-subscription';
 import type { Bootstrap, RecordDetail, RecordListItem, Segment, Evidence } from './model';
@@ -114,13 +116,8 @@ function Workspace() {
   const closeSidebar=useCallback(()=>setSidebarOpen(false),[]);
   const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
   const [quickPage,setQuickPage]=useState(false);
-  const [reduceTransparency,setReduceTransparency]=useState(()=>{
-    try{return localStorage.getItem('lingji:reduce-transparency')==='1';}catch{return false;}
-  });
-  useEffect(()=>{
-    document.documentElement.toggleAttribute('data-studio-opaque',reduceTransparency);
-    try {localStorage.setItem('lingji:reduce-transparency',reduceTransparency?'1':'0');} catch { /* Accessibility stays active for this session. */ }
-  },[reduceTransparency]);
+  const [reduceTransparency,setReduceTransparency]=useState(()=>{try{return document.documentElement.hasAttribute('data-studio-opaque');}catch{return false;}});
+  useEffect(()=>setReducedTransparency(reduceTransparency),[reduceTransparency]);
   const [transcriptTarget,setTranscriptTarget]=useState<{recordId:string;segmentId:string}|null>(null);
   const [searchMatch,setSearchMatch]=useState<{recordId:string;query:string}|null>(null);
   const [playbackSeek,setPlaybackSeek]=useState<{recordId:string;ms:number;play:boolean}|null>(null);
@@ -583,7 +580,7 @@ function Workspace() {
         <div className="workbench-page-identity"><Brand markOnly/><div><button onClick={()=>modal==='settings'?setModal(null):chooseScope(scope)}>{modal==='settings'?(accountOpen?'本地空间':'设置'):agentOpen?'扩展与助手':quickPage?'快速记录':workspacePage==='workspaces'?'工作空间':workspacePage==='meetings'?'会议记录':directoryName}</button></div></div>
       </div>
       <div className="topbar-end">
-        <div className="studio-page-tools">
+        <div className="studio-page-tools liquid-material">
           <Button aria-label="快速搜索" disabled={recording||busy} onClick={()=>setModal('search')}><MagnifyingGlass size={17}/></Button>
           <Button className="context-toggle" aria-label="项目速览" aria-controls="workbench-context" aria-expanded={contextOpen} onClick={()=>{setSidebarOpen(false);setContextOpen(!contextOpen);}}><SidebarSimple size={17}/><span>速览</span></Button>
         </div>
@@ -619,15 +616,12 @@ function Workspace() {
                <div className="meeting-project-identity" title={directories.find(w=>w.id===record.workspaceId)?.name||directoryName}><Brand markOnly/><span><strong>{directories.find(w=>w.id===record.workspaceId)?.name||directoryName}</strong></span></div>
              </div>
              <GlassNavigation className="meeting-navigation" label="会议内容" tabs={meetingTabs} value={meetingPage} change={switchMeetingPage}/>
-             <div className="meeting-glass-actions">
+             <div className="meeting-glass-actions liquid-material">
                <div className="meeting-views-slot" ref={setMeetingViewsTarget} aria-hidden={meetingPage!=='minutes'}/>
                <Button className="meeting-icon" aria-label="分享" title="分享" disabled={busy} onClick={()=>setModal('share')}><ShareNetwork size={17}/></Button>
-               <Button className="meeting-icon" aria-label="更多操作" popoverTarget="meeting-more-actions"><DotsThree size={20}/></Button>
-               <div id="meeting-more-actions" className="meeting-more-actions" popover="auto" role="group" aria-label="更多会议操作" onClick={event=>{
-                 if ((event.target as HTMLElement).closest('button:not(:disabled)')) event.currentTarget.hidePopover();
-               }}>
+               <MeetingActionsPopover>
                  <Button className="meeting-icon" aria-label="导出" title="导出" disabled={busy} onClick={()=>setModal('export')}><ArrowDown size={17}/><span>导出</span></Button>{boot.learning?.enabled && <Button className="meeting-icon" aria-label="学习评审" title={!learningService.available ? learningService.status==='checking' ? '正在检测学习评审服务' : '学习评审服务未连接，恢复后自动启用' : record.learning?.status==='ready' ? `学习评审 · ${record.learning.groups}` : record.learning?.status==='running' || record.learning?.status==='queued' ? '待标注准备中' : '学习评审'} disabled={busy || !learningService.available || record.capture!=='completed'} onClick={()=>setModal('learning')}><Sparkle size={17}/><span>学习评审</span></Button>}<Button className="meeting-icon" aria-label="实时翻译" title="实时翻译" aria-expanded={translationOpen} onClick={()=>{closeContext();setTranslationOpen(!translationOpen);}}><Translate size={17}/>{record.translationTarget && <span className="live-dot"/>}<span>实时翻译</span></Button><Button className="meeting-icon" aria-label="归档" title={recording ? '录音结束后可归档' : '归档'} disabled={recording||busy} onClick={()=>openArchive([id])}><Archive size={17}/><span>归档</span></Button><Button className="meeting-icon" aria-label="整理设置" title="整理设置" aria-expanded={minutesSettingsOpen} aria-controls="minutes-settings" onClick={()=>setMinutesSettingsOpen(!minutesSettingsOpen)}><GearSix size={17}/><span>整理设置</span></Button><Button className="meeting-icon" variant="danger" aria-label="删除本次记录" disabled={recording||busy} onClick={() => setModal('delete')}><Trash size={18}/><span>删除本次记录</span></Button>
-               </div>
+               </MeetingActionsPopover>
                <Button className="meeting-icon context-toggle" aria-label="本场会议速览" aria-controls="workbench-context" aria-expanded={contextOpen} onClick={()=>{setSidebarOpen(false);setContextOpen(!contextOpen);}}><SidebarSimple size={17} style={{transform:'scaleX(-1)'}}/><span>速览</span></Button>
              </div>
            </div>
@@ -656,7 +650,7 @@ function Workspace() {
           </div><div hidden={meetingPage!=='notes'}><Notes getPlaybackTime={()=>playbackTime.current} key={`notes:${record.id}`} active={meetingPage==='notes'} record={record} save={async (notes, notesRevision) => { return mutate(`/records/${id}`, 'PATCH', { notes, notesRevision }); }}/>
 
       </div></div></>}
-      </div>{showingMeeting&&record&&<><div className="meeting-playback-dock"><RecordingPlayback key={record.id} record={record} dock={{
+      </div>{showingMeeting&&record&&<><div className={`meeting-playback-dock${expandedPlayback?'':' liquid-material liquid-dock'}`}><RecordingPlayback key={record.id} record={record} dock={{
           title:record.title, seek:playbackSeek?.recordId===record.id?playbackSeek:undefined, expanded:expandedPlayback,
           toggleExpanded:()=>setExpandedPlayback(!expandedPlayback), reportTime:reportPlaybackTime,
         }}/></div><MinutesUsage record={record} job={currentMinutesJob(record)}/></>}</div><div className="content-follow-actions" data-content-follow-actions/></div>

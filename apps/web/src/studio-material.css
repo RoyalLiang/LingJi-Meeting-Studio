@@ -1,0 +1,107 @@
+/* Product controls, sheets and navigation use material above the reading surface. */
+:root {
+  --liquid-solid: #f9faf8;
+  --liquid-tone: #f9faf8;
+  --liquid-line: #293c3024;
+  --liquid-contrast-line: #67736d;
+  --liquid-highlight: #ffffffdf;
+  --liquid-shadow: 0 4px 8px #152c1712;
+  --liquid-lift: 0 12px 38px #17291c2b;
+}
+
+:root[data-theme=dark] {
+  --liquid-solid: #25272b;
+  --liquid-tone: #27292d;
+  --liquid-line: #e5ebe729;
+  --liquid-contrast-line: #909895;
+  --liquid-highlight: #ffffff28;
+  --liquid-shadow: 0 6px 13px #0004;
+  --liquid-lift: 0 18px 44px #0008;
+}
+
+:root .liquid-material {
+  --material-opacity: 88%;
+  --material-filter: blur(20px) saturate(1.34);
+  --material-shadow: var(--liquid-shadow);
+  background: var(--liquid-solid);
+  border: 1px solid var(--liquid-line);
+  box-shadow: inset 0 1px 0 var(--liquid-highlight), var(--material-shadow);
+}
+
+:root .liquid-material.liquid-sheet {
+  --material-opacity: 95%;
+  --material-shadow: var(--liquid-lift);
+}
+
+:root .liquid-material.liquid-dock {
+  --material-opacity: 74%;
+  --material-filter: blur(24px) saturate(1.42);
+  --material-shadow: var(--liquid-lift);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root .liquid-material {
+    background: color-mix(in srgb, var(--liquid-tone) var(--material-opacity), transparent);
+    -webkit-backdrop-filter: var(--material-filter);
+    backdrop-filter: var(--material-filter);
+  }
+  :root .liquid-material.account-navigation {
+    backdrop-filter: var(--account-nav-filter, var(--material-filter));
+  }
+  :is(.liquid-sheet, .workbench-context) .liquid-material.account-navigation {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.liquid-material :is(button, [role=option]):focus-visible {
+  outline: 2px solid var(--focus-ring, var(--phone-accent, currentColor));
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root .liquid-material {
+    background: var(--liquid-solid) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    border-color: var(--liquid-contrast-line);
+    box-shadow: none;
+  }
+}
+:root[data-studio-opaque] .liquid-material {
+  background: var(--liquid-solid) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none;
+}
+:root[data-studio-opaque] .account-navigation::before { display: none; }
+:root[data-studio-opaque] .account-navigation-lens { background: var(--accent-soft, var(--phone-selection)); box-shadow: none; }
+
+@media (forced-colors: active) {
+  :root .liquid-material {
+    background: Canvas !important;
+    border-color: CanvasText;
+    box-shadow: none;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  :root .liquid-material [aria-current=page] { outline: 2px solid Highlight; outline-offset: -3px; }
+}
+
+
+:root .modal.liquid-sheet > .modal-header {
+  background: transparent;
+  border-color: var(--liquid-line);
+}
+:root .modal.liquid-sheet .modal-close {
+  border-radius: 50%;
+  color: var(--ink-2);
+}
+:root .modal.liquid-sheet .modal-close .close-gear { display: none; }
+:root .modal.liquid-sheet .modal-close:is(:hover,:focus-visible) { background: var(--panel-2); }
+@media (pointer: coarse) {
+  :root .modal.liquid-sheet .modal-close { width: 44px; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .liquid-material, .liquid-material .account-navigation-lens { animation: none !important; transition: none !important; }
+}

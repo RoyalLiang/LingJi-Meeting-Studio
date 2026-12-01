@@ -37,7 +37,7 @@ export function Button({ children, variant = 'secondary', className = '', title,
       el.style.top=`${Math.max(8,Math.min(innerHeight-p.height-8,top>=8?top:a.bottom+8))}px`;
       addEventListener('scroll',hide,true);addEventListener('resize',hide);document.addEventListener('keydown',key,true);
     };
-    const enter=()=>{timer=window.setTimeout(show,300);},key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&popup?.matches(':popover-open')){hide();if(anchor.closest('[role=menu]'))return;e.preventDefault();e.stopPropagation();}};
+    const enter=()=>{timer=window.setTimeout(show,300);},key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&popup?.matches(':popover-open')){hide();if(document.querySelector('dialog[open],.workbench-context.is-open,[popover]:popover-open:not([role=tooltip])'))return;e.preventDefault();e.stopPropagation();}};
     const focus=()=>{if(anchor.matches(':focus-visible'))show();};
     const toggled=()=>{if(popup&&!popup.matches(':popover-open'))hide();};
     anchor.addEventListener('pointerenter',enter);anchor.addEventListener('pointerleave',hide);
@@ -72,7 +72,7 @@ export function Modal({ title, children, onClose, wide = false, explicitCloseOnl
       if (target?.isConnected && !target.closest('[inert]')) target.focus({ preventScroll: true });
     };
   }, [initialFocus]);
-  return <dialog className={`modal glass ${wide ? 'wide' : ''} ${className}`} ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!explicitCloseOnly) requestClose(); }} onPointerDown={event => { backdropDown.current = event.target === event.currentTarget; }} onClick={event => {
+  return <dialog className={`modal glass liquid-material liquid-sheet ${wide ? 'wide' : ''} ${className}`} ref={ref} onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!explicitCloseOnly) requestClose(); }} onPointerDown={event => { backdropDown.current = event.target === event.currentTarget; }} onClick={event => {
       const startedOnBackdrop = backdropDown.current; backdropDown.current = false;
       if (!explicitCloseOnly && startedOnBackdrop && event.target === event.currentTarget) requestClose();
     }} aria-labelledby={titleId}>

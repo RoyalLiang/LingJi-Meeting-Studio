@@ -1,6 +1,7 @@
+import { readReducedTransparency, setReducedTransparency } from '../native-theme';
 import type { ReadPlayback } from '../sync/mobile-library';
 import { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowClockwise, CircleNotch, FileText, Headphones, Keyhole, Link, MagnifyingGlass, Microphone, Moon, Pause, Play, Trash, User, WifiSlash, CaretRight } from '@phosphor-icons/react';
+import { ArrowLeft, ArrowClockwise, CircleNotch, FileText, Headphones, Keyhole, Link, MagnifyingGlass, Microphone, Moon, Pause, Play, SquaresFour, Trash, User, WifiSlash, CaretRight } from '@phosphor-icons/react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import type { Minutes, MinutesItem } from '../model';
 import type { CopySummary, MeetingAnnotations, MeetingCopy } from '../sync/journal';
@@ -515,6 +516,7 @@ export function MobileWorkspace({
     return () => controller.abort();
   }, [native, page, online, unlocked, copies.length, saved.length, usageRefresh]);
   const [matches, setMatches] = useState<CopySummary[] | null>(null);
+  const [opaque, setOpaque] = useState(readReducedTransparency);
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === 'dark');
   useEffect(() => {
     const syncTheme = () => setDark(document.documentElement.dataset.theme === 'dark');
@@ -623,6 +625,9 @@ export function MobileWorkspace({
           try { localStorage.setItem('meeting-theme', value); } catch {}
           document.dispatchEvent(new Event('meeting:theme'));
         }}/></div>
+        <div><SquaresFour size={17} aria-hidden="true"/><span id="mobile-transparency-preference">降低透明度</span>
+          <MobileSwitch labelId="mobile-transparency-preference" checked={opaque} change={checked=>{setOpaque(checked);setReducedTransparency(checked);}}/>
+        </div>
         </div>
       </section>
       {native && <section className="mobile-account-section" aria-labelledby="mobile-security">
@@ -685,7 +690,7 @@ export function MobileWorkspace({
         }}>{removeBusy ? '正在移除…' : '移除'}</Button>
       </div>
     </MobileSheet>}
-    <nav className="mobile-nav" aria-label="底部菜单" data-page={page}>
+    <nav className="mobile-nav liquid-material liquid-dock" aria-label="底部菜单" data-page={page}>
       <span className="mobile-nav-lens" aria-hidden="true"/>
       {pages.map(([id, label, Icon]) => <button type="button" key={id} aria-current={page === id ? 'page' : undefined} onClick={() => navigate(id)}>
         <Icon size={20} aria-hidden="true"/><span>{label}</span></button>)}

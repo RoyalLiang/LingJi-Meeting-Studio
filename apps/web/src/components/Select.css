@@ -115,3 +115,7 @@
 .select-options.select-portal.select-menu.select-single-line [role=option]>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
 
 .select-options.select-single-line [role=option]>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+
+.select-options.select-portal.select-menu:not(.liquid-material) {
+  background: var(--bg);
+}

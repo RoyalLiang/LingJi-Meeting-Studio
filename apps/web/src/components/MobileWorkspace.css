@@ -481,6 +481,9 @@
 .mobile-form-error { color: var(--phone-live); }
 
 .mobile-nav, .quick-mobile-mini {
+  --liquid-tone: var(--phone-dock-solid);
+  --liquid-solid: var(--phone-dock-solid);
+  --liquid-line: var(--phone-dock-edge);
   position: fixed; z-index: 12; left: 50%; transform: translateX(-50%);
   width: min(444px, calc(100% - 2 * max(16px, var(--phone-side-safe))));
   border: 1px solid var(--phone-dock-edge);
@@ -500,13 +503,6 @@
   transform: translateX(calc(var(--phone-tab) * 100%));
   transition: transform 340ms cubic-bezier(.2,.75,.25,1);
   border-radius: 999px; background: var(--phone-selection); pointer-events: none;
-}
-@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  .mobile-nav, .quick-mobile-mini {
-    background: color-mix(in srgb, var(--phone-dock-solid) 88%, transparent);
-    -webkit-backdrop-filter: blur(12px) saturate(1.12);
-    backdrop-filter: blur(12px) saturate(1.12);
-  }
 }
 .mobile-nav button {
   position: relative; display: grid; justify-items: center; align-content: center; gap: 3px;
