@@ -41,7 +41,7 @@ const MinutesDocumentSection=memo(function MinutesDocumentSection({section,secti
 const minutesViews = [{id:'ai',label:'树视图'},{id:'tables',label:'表格与图表'},{id:'speakers',label:'发言人总结'},{id:'decisions',label:'关键决策'},{id:'document',label:'正文'}];
 const minutesViewOptions = minutesViews.map(({id,label})=>({value:id,label}));
 
-export function MinutesPanel({ contextVisible = false, viewTarget, record, busy, onClose, generate, edit, cite, automate, historyActionsRef, focusTarget, visible = true, focusSuspended = false, inline = false, modelReady = false, realtimeMode = false, audioOnly = false, settingsOpen = false, closeSettings = () => {} }: { contextVisible?:boolean; viewTarget?:HTMLElement|null; record: RecordDetail; busy: boolean; inline?: boolean; focusTarget?: HTMLElement | null; focusSuspended?: boolean; visible?: boolean; historyActionsRef?:(node:HTMLDivElement|null)=>void; modelReady?: boolean; realtimeMode?: boolean; audioOnly?: boolean; settingsOpen?: boolean; closeSettings?: () => void; onClose: () => void;
+export function MinutesPanel({ contextVisible = false, viewTarget, openTranscript, seekSource, record, busy, onClose, generate, edit, cite, automate, historyActionsRef, focusTarget, visible = true, focusSuspended = false, inline = false, modelReady = false, realtimeMode = false, audioOnly = false, settingsOpen = false, closeSettings = () => {} }: { contextVisible?:boolean; viewTarget?:HTMLElement|null; openTranscript?:(segment:Segment)=>void; seekSource?:(segment:Segment)=>void; record: RecordDetail; busy: boolean; inline?: boolean; focusTarget?: HTMLElement | null; focusSuspended?: boolean; visible?: boolean; historyActionsRef?:(node:HTMLDivElement|null)=>void; modelReady?: boolean; realtimeMode?: boolean; audioOnly?: boolean; settingsOpen?: boolean; closeSettings?: () => void; onClose: () => void;
   automate: (enabled: boolean, intervalSeconds: number) => Promise<void>;
   generate: (template: string, mode: string) => Promise<void>; edit: (minutes: MinutesModel) => Promise<boolean>; cite: (evidence: Evidence, snapshot?: Segment[], transcriptRevision?: number) => void }) {
   const panel = useRef<HTMLElement>(null);
@@ -136,7 +136,7 @@ export function MinutesPanel({ contextVisible = false, viewTarget, record, busy,
           {running && <div className="minutes-refresh-state" role="status"><ArrowClockwise size={14} aria-hidden="true"/>正在整理新版本</div>}
           {viewTarget?createPortal(viewSwitch,viewTarget):viewSwitch}
           <div id="minutes-view" className="minutes-view" role={inline&&viewTarget?'region':'tabpanel'} aria-label={inline&&viewTarget?minutesViews.find(option=>option.id===view)?.label:undefined} aria-labelledby={inline&&viewTarget?undefined:`minutes-tab-${view==='topics'?'ai':view}`}>
-          {view==='ai' && <MinutesTree speakerMap={speakers} minutes={minutes} cite={citeMinutes} frames={frames} showHighlights={false}/>}
+          {view==='ai' && <MinutesTree speakerMap={speakers} minutes={minutes} cite={citeMinutes} openTranscript={openTranscript} seekSource={seekSource} frames={frames} showHighlights={false}/>}
           {view==='tables' && <><SummaryTables minutes={minutes} speakerMap={speakers} cite={citeMinutes}/><SummaryCharts minutes={minutes} cite={citeMinutes}/></>}
           {view==='speakers' && <SpeakerMinutes minutes={minutes} speakerMap={speakers} cite={citeMinutes}/>}
           {view==='decisions' && <DecisionMinutes speakerMap={speakers} minutes={minutes} cite={citeMinutes}/>}

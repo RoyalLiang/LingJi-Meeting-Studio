@@ -677,6 +677,12 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   </dl>;
   if (!ready) return <div className="sync-settings"><p role="status" className="account-muted">正在加载账号…</p></div>;
   if (desktop && !session?.email) return <div className="sync-settings account-access" aria-label="本地空间">
+    <AccountNavigation value={tab==='space'?'storage':tab==='devices'?'devices':'overview'} change={next=>{setTab(next==='storage'?'space':next);setShowLogin(false);}}/>
+    {tab==='devices'?<AccountSection title="设备">
+      <div className="account-scope"><div><strong>当前设备</strong><span>本地记录</span></div><div><strong>手机录音</strong><span>{online?'登录后配对':'离线'}</span></div></div>
+      {online&&<Button onClick={()=>{setTab('overview');setShowLogin(true);}}>登录在线账号</Button>}
+    </AccountSection>:tab==='space'?localSpace:<>
+
     <AccountSection title={online && showLogin ? (register ? '注册账号' : '账号登录') : '本地空间'}>
       {online && showLogin ?
         <form onSubmit={signIn} className="sync-form">
@@ -694,7 +700,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         {online && <div className="sync-actions"><Button variant="primary" onClick={() => setShowLogin(true)}>登录在线账号</Button></div>}
       </>}
     </AccountSection>
-    {localSpace}
+    {localSpace}</>}
   </div>;
 
   const upgradingHere = legacyAccount && (unlocked || emptyUpgrade);

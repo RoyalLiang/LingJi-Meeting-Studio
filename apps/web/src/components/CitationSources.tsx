@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { FileText } from '@phosphor-icons/react';
 import { timecode, type Evidence } from '../model';
 
-export function CitationSources({ evidence, cite, label, timestamps, compact = false }: { evidence: Evidence[]; cite: (ref: Evidence) => void; label?: (index: number) => string; timestamps?: ReadonlyMap<string, number>; compact?: boolean }) {
+export function CitationSources({ evidence, cite, label, timestamps, active, compact = false }: { evidence: Evidence[]; cite: (ref: Evidence) => void; label?: (index: number) => string; timestamps?: ReadonlyMap<string, number>; active?: Evidence | null; compact?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const unique = useMemo(() => {
     const refs = new Map<string, Evidence>();
@@ -15,6 +15,6 @@ export function CitationSources({ evidence, cite, label, timestamps, compact = f
     const key = `${ref.segmentId}:${ref.revision}`;
     const start = timestamps?.get(key);
     const text = start === undefined ? `来源 ${index + 1}` : timecode(start);
-    return <button key={key} onClick={event => { event.currentTarget.focus({ preventScroll: true }); cite(ref); }} aria-label={label?.(index) || `查看引用原文 ${text}`}>{text}</button>;
+    return <button key={key} aria-pressed={active===undefined?undefined:active?.segmentId===ref.segmentId&&active.revision===ref.revision} onClick={event => { event.currentTarget.focus({ preventScroll: true }); cite(ref); }} aria-label={label?.(index) || `查看引用原文 ${text}`}>{text}</button>;
   })}{unique.length > 3 && <button className="citation-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起来源' : `+${unique.length - 3} 条来源`}</button>}</div>;
 }

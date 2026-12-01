@@ -1,3 +1,4 @@
+import { GlassNavigation } from './AccountNavigation';
 import {KnowledgeAnswer} from './KnowledgeQuestion';
 import type {KnowledgeReference} from '../model';
 import {TaskTimeline,type TaskMetric,type TaskLedger} from './TaskTimeline';
@@ -200,8 +201,8 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
   const drawerTitle=drawer?.kind==='skill'?'会议复盘':drawer?.kind==='plugin'?'会议资料':drawer?.kind==='sources'?'选择会议':drawer?.kind==='confirm'?'确认运行':'任务详情';
   const pendingTitles=pending?.body.recordIds.map(id=>({id,title:records.find(record=>record.id===id)?.title||'所选会议'}))||[];
   return <section className="meeting-agent-center" aria-label="扩展中心">
-    <header className="ma-heading">
-      <nav className="ma-navigation surface-tabs" aria-label="扩展中心导航">{navigation.map(item=><button type="button" key={item.id} aria-current={view===item.id?'page':undefined} onClick={()=>navigate(item.id)}>{item.label}</button>)}</nav>
+    <h1 className="studio-page-title">扩展与助手</h1><header className="ma-heading">
+      <GlassNavigation tabs={navigation} value={view} change={navigate} className="ma-navigation surface-tabs studio-section-tabs" label="扩展中心导航"/>
       {view==='runs'&&<Button onClick={()=>navigate('assistant')}><Plus size={16}/>新建任务</Button>}
     </header>
     {extensionError&&<FeedbackNotice key={extensionError} message={extensionError} error action={{label:'重试',run:()=>setExtensionRefresh(value=>value+1)}}/>}

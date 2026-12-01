@@ -15,10 +15,10 @@ export function AccountNavigation({ value, change }: { value: AccountTab; change
   return <GlassNavigation tabs={tabs} value={value} change={change} label="个人中心分类"/>;
 }
 
-type GlassTab<T extends string> = { id: T; label: string; Icon: typeof Desktop };
+type GlassTab<T extends string> = { id: T; label: string; Icon?: typeof Desktop };
 
 export function GlassNavigation<T extends string>({ tabs, value, change, label, className = '' }: {
-  tabs: readonly [GlassTab<T>, GlassTab<T>, GlassTab<T>];
+  tabs: readonly GlassTab<T>[];
   value: T;
   change: (tab: T) => void;
   label: string;
@@ -47,7 +47,7 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
   }
 
   return <nav className={`account-navigation ${className}`.trim()} aria-label={label}
-    style={{ '--account-nav-index': index, '--account-nav-filter': blink ? `url("#${id}")` : undefined } as CSSProperties}
+    style={{ '--account-nav-index': index, '--account-nav-count': tabs.length, '--account-nav-filter': blink ? `url("#${id}")` : undefined } as CSSProperties}
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0 || !(event.target as Element).closest('button')) return;
       suppressClick.current = false;
@@ -101,6 +101,6 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
       onClick={event => {
         if (!suppressClick.current || event.detail === 0) change(tab);
         suppressClick.current = false;
-      }}><Icon size={17} aria-hidden="true"/><span>{label}</span></button>)}
+      }}>{Icon&&<Icon size={17} aria-hidden="true"/>}<span>{label}</span></button>)}
   </nav>;
 }

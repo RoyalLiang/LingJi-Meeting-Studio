@@ -114,7 +114,7 @@ test('meeting context uses the displayed formal or live minutes and the same cit
  const {transform}=await import('esbuild');
  const source=await readFile(new URL('../apps/web/src/components/WorkbenchContext.tsx',import.meta.url),'utf8');
  const code=(await transform(source.replace(/^import .*$/gm,'').replace('export function','function')+'\nexports.render=WorkbenchContext;',{loader:'tsx'})).code;
- const box={exports:{},React:{createElement:(type,props,...children)=>({type,props,children})},useState:value=>[value,()=>{}],useEffect(){},useRef:value=>({current:value}),Button(){},CitationSources(){},ArrowUpRight(){},LinkSimple(){},ShieldCheck(){},X(){}};
+ const box={exports:{},React:{createElement:(type,props,...children)=>({type,props,children})},useState:value=>[value,()=>{}],useEffect(){},useRef:value=>({current:value}),Button(){},CitationSources(){},GlassNavigation(){},ArrowUpRight(){},LinkSimple(){},ShieldCheck(){},X(){}};
  vm.runInNewContext(code,box);
  const nodes=node=>node&&typeof node==='object'?[node,...(node.children||[]).flat(Infinity).flatMap(nodes)]:[];
  const formal={title:'正式',edited:false,sections:[],highlights:[{text:'正式共识',evidence:[{segmentId:'formal',revision:2}]}],actions:[],evidenceSnapshot:[{id:'formal',revision:2,text:'正式原文'}],transcriptRevision:2};

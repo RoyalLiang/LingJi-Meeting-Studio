@@ -31,7 +31,7 @@
   --account-nav-accent: var(--phone-accent, var(--accent));
   --account-nav-rim: color-mix(in srgb, var(--account-nav-base) 82%, white);
   display: inline-grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--account-nav-count, 3), minmax(0, 1fr));
   width: min(294px, 100%);
   padding: 4px;
   box-sizing: border-box;
@@ -66,7 +66,7 @@
   z-index: -1;
   inset-block: 4px;
   inset-inline-start: 4px;
-  width: calc((100% - 8px) / 3);
+  width: calc((100% - 8px) / var(--account-nav-count, 3));
   border-radius: inherit;
   pointer-events: none;
   background: var(--accent-soft);

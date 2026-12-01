@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type RefObject, type PointerEvent as ReactPointerEvent } from 'react';
-import { Play, Pause, ArrowCounterClockwise, ArrowClockwise, Gauge } from '@phosphor-icons/react';
+import { Play, Pause, ArrowCounterClockwise, ArrowClockwise, ArrowsOutSimple, ArrowsInSimple, Gauge } from '@phosphor-icons/react';
 import { Button } from './ui';
 import { Select } from './Select';
 import { Toast } from './Toast';
@@ -9,7 +9,14 @@ import { mergeWaveforms, waveformSeekTime, waveformTicks, type RecordingWaveform
 import './AudioPlayer.css';
 
 type Track = { id: string; src: string; label: string; startMs?: number };
-type Props = { sources: Track[]; durationMs?: number; onError?: () => void };
+export type DockControls = {
+  title: string;
+  seek?: { ms:number; play:boolean };
+  expanded: boolean;
+  toggleExpanded: () => void;
+  reportTime: (ms:number) => void;
+};
+type Props = { dock?:DockControls; sources: Track[]; durationMs?: number; onError?: () => void };
 const rates = [0.75, 1, 1.25, 1.5, 2];
 const seekKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 function clock(value: number) {
@@ -29,7 +36,7 @@ export function AudioPlayer(props: Props) {
   return <PlaybackControls key={props.sources.map(source => source.src).join('|')} {...props}/>;
 }
 
-function PlaybackControls({ sources, durationMs = 0, onError }: Props) {
+function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
   const audio = useRef<(HTMLAudioElement | null)[]>([]), operation = useRef(0);
   const [transport] = useState(() => new PlaybackTransport(() => audio.current.filter((media): media is HTMLAudioElement => Boolean(media)), durationMs / 1000,
     media => (sources[audio.current.findIndex(element => element === media)]?.startMs || 0) / 1000));
@@ -113,7 +120,16 @@ function PlaybackControls({ sources, durationMs = 0, onError }: Props) {
     scrub.move(waveformSeekTime(event.clientX, rect.left, rect.width, duration)); sync();
   };
 
-  return <div className="audio-player" data-animating={playing && progressing || scrubbing} role="group" aria-label="原音播放">
+  const request=dock?.seek;
+  useEffect(()=>{
+    if(!request)return;
+    transport.seek(request.ms/1000);
+    if(request.play&&!transport.playing)void run(()=>transport.play());
+    else sync();
+  },[request,transport]);
+  useEffect(()=>{dock?.reportTime(time*1000);},[dock?.reportTime,time]);
+
+  return <div className="audio-player" data-dock={dock?dock.expanded?'expanded':'compact':undefined} data-animating={playing && progressing || scrubbing} role="group" aria-label="原音播放">
     {sources.map((source, index) => <audio key={source.id} ref={element => { audio.current[index] = element; }}
       preload="none" src={source.src} aria-label={source.label}
       onLoadedMetadata={() => { sync(); setError(''); }} onDurationChange={sync}
@@ -137,6 +153,7 @@ function PlaybackControls({ sources, durationMs = 0, onError }: Props) {
       </div>
       <div className="player-wave-ticks" aria-hidden="true">{waveformTicks(duration).map((tick, index) => <span key={index}>{clock(tick)}</span>)}</div>
     </div>
+    {dock&&<div className="studio-player-readout"><strong title={dock.title}>{dock.title}</strong><small>{clock(time)} / {clock(duration)}</small></div>}
     <div className="player-bottomline">
     <div className="player-buttons">
       <Button className="player-control player-jump" disabled={!duration} aria-label="后退 15 秒" title="后退 15 秒" onClick={() => void run(() => transport.skip(-15))}>
@@ -153,6 +170,7 @@ function PlaybackControls({ sources, durationMs = 0, onError }: Props) {
     <div className="player-rate"><Select label={`播放速度，当前 ${rate} 倍`} triggerContent={<><Gauge size={17} aria-hidden="true"/><span className="player-rate-value">{rate}×</span></>} value={String(rate)} menuMinWidth={112}
       options={rates.map(value => ({ value: String(value), label: `${value}×` }))}
       onChange={next => { const value = Number(next); transport.setRate(value); setRate(value); }}/></div>
+      {dock&&<Button className="player-control studio-player-expand" aria-label={dock.expanded?'收起沉浸回听':'沉浸回听'} aria-expanded={dock.expanded} onClick={dock.toggleExpanded}>{dock.expanded?<ArrowsInSimple size={17}/>:<ArrowsOutSimple size={17}/>}</Button>}
     </div>
     {error && <Toast message={error} error dismiss={() => setError('')} action={{ label: '重试播放', run: () => void play(), disabled: starting }}/>}
   </div>;

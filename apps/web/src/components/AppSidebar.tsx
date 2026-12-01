@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { CaretRight, CloudArrowDown, FileText, Folder, FolderPlus, GearSix, House, MagnifyingGlass, Microphone, Plus, Sparkle, User, UsersThree, X } from '@phosphor-icons/react';
-import type { RecordListItem } from '../model';
+import { CaretRight, CloudArrowDown, FileText, GearSix, House, MagnifyingGlass, Plus, Sparkle, User, UsersThree, X } from '@phosphor-icons/react';
+import { timecode, type RecordListItem } from '../model';
 import type { CopySummary } from '../sync/journal';
 import { copyMeetingTime } from '../sync/meeting-time';
 import type { WorkspaceDirectory } from '../workspace-model';
@@ -17,7 +17,7 @@ type Props = {
   name: string; account: string; version: ReactNode; tools?: ReactNode; notice?: ReactNode;
   openAccount?: () => void; accountOpen?: boolean;
   chooseScope: (id: string) => void; navigate: (page: WorkspacePage) => void; selectRecord: (id: string) => void;
-  create: () => void; prepare: () => void; quick: () => void; extensions: () => void; settings: () => void;
+  prepare: () => void; quick: () => void; extensions: () => void; settings: () => void;
   voices: () => void; search: () => void; close: () => void;
 };
 export function AppSidebar(props: Props) {
@@ -51,12 +51,11 @@ export function AppSidebar(props: Props) {
   ].sort((left, right) => right.at - left.at).slice(0, 8);
   const active=!props.recordId&&!props.extensionOpen&&!props.settingsOpen&&!props.voiceOpen;
   return <><aside ref={ref} id="project-sidebar" className={`sidebar v10-sidebar ${props.open?'is-open':''}`} aria-label="项目与会议导航">
-    <div className="sidebar-head"><div className="rail-brand"><div className="rail-identity"><Brand/></div><div className="rail-top-actions"><Button variant="ghost" aria-label="搜索会议" disabled={props.disabled} onClick={props.search}><MagnifyingGlass size={17}/></Button><Button variant="ghost" aria-label="提前准备会议" disabled={props.disabled} onClick={props.prepare}><Plus size={19}/></Button><Button variant="ghost" aria-label="设置与诊断" aria-current={props.settingsOpen?'page':undefined} onClick={props.settings}><GearSix size={17}/></Button><ThemeToggle/><Button variant="ghost" className="sidebar-close" aria-label="关闭项目导航" onClick={props.close}><X size={18}/></Button></div></div>
-      <div className="rail-section-label"><Button variant="ghost" className="workspace-directory-entry" aria-label="管理工作空间" aria-current={active&&props.page==='workspaces'?'page':undefined} disabled={props.disabled} onClick={()=>props.navigate('workspaces')}><Folder size={13}/><span>工作空间</span><span className="workspace-directory-count">{props.directories.length}</span><CaretRight size={12}/></Button><Button variant="ghost" aria-label="新建工作目录" disabled={props.disabled} onClick={props.create}><FolderPlus size={15}/></Button></div>
-      <div className="workspace-picker-card"><Select label="选择工作目录" glass value={props.scope} onChange={props.chooseScope} disabled={props.disabled} options={[{value:'all',label:'所有会议'},...props.directories.map(w=>({value:w.id,label:w.name}))]} compact singleLine triggerContent={<><Brand markOnly/><span className="workspace-picker-name">{props.scope==='all'?'所有会议':props.directories.find(w=>w.id===props.scope)?.name||'工作空间'}</span></>}/></div>
-      <Button className="new-record" onClick={props.quick} disabled={props.disabled||!props.canRecord}><Microphone size={16}/>快速记录</Button>
+    <div className="sidebar-head"><div className="rail-brand"><div className="rail-identity"><Brand/></div><div className="rail-top-actions"><Button variant="ghost" aria-label="快速搜索" disabled={props.disabled} onClick={props.search}><MagnifyingGlass size={17}/></Button><Button variant="ghost" aria-label="提前准备会议" disabled={props.disabled} onClick={props.prepare}><Plus size={19}/></Button><Button variant="ghost" aria-label="设置与诊断" aria-current={props.settingsOpen?'page':undefined} onClick={props.settings}><GearSix size={17}/></Button><ThemeToggle/><Button variant="ghost" className="sidebar-close" aria-label="关闭项目导航" onClick={props.close}><X size={18}/></Button></div></div>
+      <div className="workspace-picker-card"><Select label="选择工作目录" glass value={props.scope} onChange={value=>value==='manage'?props.navigate('workspaces'):props.chooseScope(value)} disabled={props.disabled} options={[{value:'all',label:'所有会议'},...props.directories.map(w=>({value:w.id,label:w.name})),{value:'manage',label:'管理工作空间'}]} compact singleLine triggerContent={<><Brand markOnly/><span className="workspace-picker-name">{props.scope==='all'?'所有会议':props.directories.find(w=>w.id===props.scope)?.name||'工作空间'}</span></>}/></div>
+      <Button className="new-record" onClick={props.quick} disabled={props.disabled||!props.canRecord}><span className="studio-record-dot" aria-hidden="true"/>快速记录</Button>
     </div>
-    <nav className="project-navigation sidebar-projects" aria-label="当前项目"><div className="rail-section-label">项目</div>
+    <nav className="project-navigation sidebar-projects" aria-label="当前项目">
       <Button variant="ghost" aria-current={active&&props.page==='overview'?'page':undefined} disabled={props.disabled} onClick={()=>props.navigate('overview')}><House size={17}/>项目概览</Button>
       <Button variant="ghost" aria-current={!props.voiceOpen&&!props.extensionOpen&&!props.settingsOpen&&(props.recordId||active&&props.page==='meetings')?'page':undefined} disabled={props.disabled} onClick={()=>props.navigate('meetings')}><FileText size={17}/>会议记录<span className="rail-count" title="当前已载入的会议">{props.records.length}</span></Button>
       <Button variant="ghost" aria-current={!props.voiceOpen&&props.extensionOpen&&!props.settingsOpen?'page':undefined} disabled={props.disabled} onClick={props.extensions}><Sparkle size={17}/>扩展与助手</Button>
@@ -73,10 +72,10 @@ export function AppSidebar(props: Props) {
         const selected = r.id === props.recordId && !props.extensionOpen && !props.settingsOpen;
         return <button key={r.id} className={`record-row ${selected ? 'selected' : ''}`} aria-current={selected ? 'page' : undefined}
           title={r.title} disabled={props.disabled && r.id !== props.recordId} onClick={() => props.selectRecord(r.id)}>
-          <span className="record-icon">{r.hasMinutes ? <FileText size={16}/> : <Microphone size={16}/>}</span>
+          <span className="studio-recent-dot" data-tone={Math.max(0,props.directories.findIndex(directory=>directory.id===r.workspaceId))%3} aria-hidden="true"/>
           <span><b><SearchHighlights text={r.title} ranges={r.search?.titleHighlights}/></b>
             <small>{new Date(item.at).toLocaleDateString('zh-CN',{month:'short',day:'numeric'})}
-              <span className="record-duration-pill">{r.capture === 'recording' ? (r.syncRecording ? '同步中' : '录音中') : `${Math.ceil(r.seconds / 60)} 分钟`}</span>
+              <span className="record-duration-pill">{r.capture === 'recording' ? (r.syncRecording ? '同步中' : '录音中') : timecode(r.seconds*1000)}</span>
             </small>
           </span>
         </button>;
