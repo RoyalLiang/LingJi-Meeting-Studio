@@ -184,17 +184,18 @@
 .app-shell .minutes-tree.is-compact .minutes-branch > h4 > span {
   background: transparent;
   color: var(--ink-1);
-  padding: 4px 0;
+  padding: 4px 0 4px 34px;
 }
 .app-shell .minutes-tree.is-compact .minutes-branch > h4 > span::before {
   content: "";
-  display: inline-block;
+  position: absolute;
+  inset-inline-start: 15.5px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 7px;
   height: 7px;
-  margin-inline-end: 9px;
   border-radius: 50%;
   background: var(--branch-color);
-  vertical-align: .14em;
 }
 .app-shell .minutes-tree.is-compact .branch-node:not(.branch-table) {
   background: color-mix(in srgb, var(--panel-2) 74%, var(--bg));
@@ -334,9 +335,8 @@
 }
 .app-shell .minutes-tree.is-compact .branch-node .citations > button:hover { background: var(--accent-soft); }
 .app-shell .v10-sidebar .rail-system-tools .rail-version { margin-inline-start: 8px; }
-.app-shell .minutes-tree.is-compact > .minutes-branch::before,
-.app-shell .minutes-tree.is-compact > .minutes-branch > h4::before { display: none; }
-.app-shell .minutes-tree.is-compact .branch-children > :first-child::before { top: -8px; }
+.app-shell .minutes-tree.is-compact > .minutes-branch:first-child::before { top: 20px; }
+.app-shell .minutes-tree.is-compact .branch-children > :first-child::before { top: -20px; }
 .app-shell .workspace-scroll .meeting-document-heading { padding: 0 16px; }
 @media (max-width: 540px) {
   .app-shell .workspace-scroll .meeting-document-heading { padding-inline: 0; }

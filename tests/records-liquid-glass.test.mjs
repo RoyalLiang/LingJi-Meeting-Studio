@@ -48,3 +48,11 @@ test('light meeting and module status badges keep readable foreground contrast',
     assert.ok(ratio >= 4.5);
   }
 });
+
+test('studio styles keep the lines between minutes topics visible', async () => {
+  const style = name => readFile(new URL('../apps/web/src/' + name + '.css', import.meta.url), 'utf8');
+  const [tree, studio] = await Promise.all([style('components/minutes-tree'), style('studio')]);
+  assert.match(tree, /\.minutes-branch:not\(:last-child\)::before\s*\{[^}]*background:var\(--branch-line\)/);
+  assert.match(tree, /\.minutes-branch:not\(:first-child\)>h4::before\s*\{[^}]*background:var\(--branch-line\)/);
+  assert.doesNotMatch(studio, /\.minutes-branch[^{}]*::before[^{}]*\{[^}]*display:\s*none\b/);
+});
