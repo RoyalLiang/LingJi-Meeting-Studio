@@ -1,213 +1,85 @@
-name: Desktop preview release
-run-name: macOS PC TestFlight candidate · ${{ github.sha }}
-
+name: PC macOS TestFlight distribution
+run-name: "macOS TestFlight · native-verified candidate 46900589160"
 on:
   push:
-    branches: [dev_pc-macos-testflight-native-20261202-r2]
+    branches: [dev_pc-macos-testflight-publish-20261202]
     paths: ['.github/workflows/preview-release.yml']
-
 permissions:
   contents: read
   actions: read
-
 concurrency:
-  group: lingji-studio-macos-testflight
+  group: lingji-pc-macos-testflight-distribution
   cancel-in-progress: false
-
+env:
+  SOURCE_SHA: '99feebed7aff7ad9f1c5150382387c3ef055d222'
+  CANDIDATE_SHA: '0b25c2a7ac6404f2f6dc3634b7e5bc6a08e2de91'
+  CANDIDATE_RUN_ID: '46900589160'
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: lingji_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres -d lingji_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-    outputs:
-      sha: ${{ steps.source.outputs.sha }}
-      version: ${{ steps.source.outputs.version }}
-      controller_sha: ${{ steps.source.outputs.controller_sha }}
-      vocabulary_version: ${{ steps.source.outputs.vocabulary_version }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '26.12.1'
-      - name: Verify fixed studio source
-        id: source
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev_pc-macos-testflight-native-20261202-r2 ]]
-          SOURCE_SHA=$(git rev-parse --verify "$GITHUB_SHA^")
-          [[ "$SOURCE_SHA" == 99feebed7aff7ad9f1c5150382387c3ef055d222 ]]
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          git diff --name-only "$SOURCE_SHA" "$GITHUB_SHA" | grep -Fxq '.github/workflows/preview-release.yml'
-          while IFS= read -r file; do
-            [[ "$file" == .github/workflows/preview-release.yml || "$file" == .github/pc-native-smoke/* ]]
-          done < <(git diff --name-only "$SOURCE_SHA" "$GITHUB_SHA")
-          git merge-base --is-ancestor "$SOURCE_SHA" origin/dev_liquid-glass-studio
-          git merge-base --is-ancestor 202bd468802ffabd0d4796bccb22a0c826992181 "$SOURCE_SHA"
-          git checkout --detach "$SOURCE_SHA"
-          VERSION=$(node -p 'require("./package.json").releaseVersion')
-          VOCABULARY=$(node -p 'require("./services/records/src/data/builtin-vocabulary.manifest.json").version')
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$VOCABULARY" == 20261105.2 || "$VOCABULARY" == 20261105.3 || "$VOCABULARY" == 20261106.4 ]]
-          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "controller_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "vocabulary_version=$VOCABULARY" >> "$GITHUB_OUTPUT"
-          echo "Source $SOURCE_SHA · controller $GITHUB_SHA · product $VERSION"
-      - run: npm ci
-      - name: Verify PostgreSQL hot writes and CJK indexes
-        env:
-          RECORD_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/lingji_test
-        run: node --test --test-concurrency=1 tests/records-postgres-performance.test.mjs tests/records-storage-hot-fields.test.mjs tests/records-local-asr-store.test.mjs
-
-  build:
-    name: macOS build and native verification
-    needs: verify
+  publish_testflight:
+    name: Publish native-verified macOS build to TestFlight
     runs-on: macos-26
-    timeout-minutes: 90
-    env:
-      CARGO_BUILD_JOBS: '2'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ needs.verify.outputs.sha }}
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: .agent-runtime/publish-controller
+          sparse-checkout: .github/pc-testflight
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '26.12.1'
-          cache: npm
-      - name: Require Apple Silicon runner
-        run: test "$(uname -m)" = arm64 && node -e "if(process.arch!=='arm64')process.exit(1)"
-      - run: rustup toolchain install 1.92.0 --profile minimal && rustup default 1.92.0
-      - run: npm ci
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - name: Download the exact signed candidate
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
-          path: .agent-runtime/runtimes
-          key: lingji-public-runtimes-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-client-backend.mjs', 'services/records/src/local-asr-resources.json', 'scripts/asr-test-fixtures.mjs') }}
-          restore-keys: lingji-public-runtimes-${{ runner.os }}-${{ runner.arch }}-
-      - name: Prepare pinned public ASR samples before package verification
-        run: node scripts/asr-test-fixtures.mjs
-      - name: Materialize private built-in vocabulary
+          name: testflight-package-${{ env.SOURCE_SHA }}
+          path: testflight-artifacts
+          github-token: ${{ github.token }}
+          run-id: ${{ env.CANDIDATE_RUN_ID }}
+      - name: Download the actual Tauri and WebKit smoke evidence
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: macos-studio-native-${{ env.SOURCE_SHA }}
+          path: .agent-runtime/native-studio-receipt
+          github-token: ${{ github.token }}
+          run-id: ${{ env.CANDIDATE_RUN_ID }}
+      - name: Verify candidate identity, success, native smoke and signed package
         env:
-          TTS_BUILTIN_VOCABULARY_GZIP_BASE64_PART1: ${{ (needs.verify.outputs.vocabulary_version == '20261105.2' && secrets.TTS_BUILTIN_VOCABULARY_GZIP_BASE64_PART1) || (needs.verify.outputs.vocabulary_version == '20261105.3' && secrets.TTS_BUILTIN_VOCABULARY_20261105_3_PART1) || (needs.verify.outputs.vocabulary_version == '20261106.4' && secrets.TTS_BUILTIN_VOCABULARY_20261106_4_PART1) }}
-          TTS_BUILTIN_VOCABULARY_GZIP_BASE64_PART2: ${{ (needs.verify.outputs.vocabulary_version == '20261105.2' && secrets.TTS_BUILTIN_VOCABULARY_GZIP_BASE64_PART2) || (needs.verify.outputs.vocabulary_version == '20261105.3' && secrets.TTS_BUILTIN_VOCABULARY_20261105_3_PART2) || (needs.verify.outputs.vocabulary_version == '20261106.4' && secrets.TTS_BUILTIN_VOCABULARY_20261106_4_PART2) }}
-        run: node scripts/materialize-builtin-vocabulary.mjs
-      - name: Keep vocabulary payload outside Git
-        run: git check-ignore --quiet services/records/src/data/builtin-vocabulary.private.json
-      - run: npm run test:smoke
-      - run: npm run test:release-regression
-      - run: npm test
-      - run: npm run lint && npm run typecheck && npm run check:docs
-      - name: Prepare bundled runtime and Web assets for native checks
-        run: node scripts/prepare-client-backend.mjs && npm run build:web
-      - name: Native regression
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p .agent-runtime
-          set +e
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --features smoke-test -- --test-threads=1 2>&1 | tee .agent-runtime/native-ci-tests.log
-          native_status=${PIPESTATUS[0]}
-          set -e
-          if [[ "$native_status" -ne 0 ]]; then
-            node --input-type=module <<'NODE'
-          import { readFileSync } from 'node:fs';
-          const tail = readFileSync('.agent-runtime/native-ci-tests.log', 'utf8').slice(-6000);
-          const blocks = tail.match(/[\s\S]{1,1000}/g) || [];
-          for (const [index, block] of blocks.entries()) {
-            const message = block.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-            console.log(`::error title=Native regression ${index + 1}/${blocks.length}::${message}`);
-          }
-          NODE
-          fi
-          exit "$native_status"
-      - name: Native background recording and renderer recovery smoke
-        run: |
-          cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --features smoke-test
-          node scripts/test-native-evolution.mjs .agent-runtime/native-evolution-macos.json
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: always()
-        with:
-          name: macos-native-evolution-${{ needs.verify.outputs.sha }}
-          path: .agent-runtime/native-evolution-macos.json
-          if-no-files-found: ignore
-      - name: Load the macOS native checks from the pinned controller
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ needs.verify.outputs.controller_sha }}
-          path: .agent-runtime/studio-controller
-          sparse-checkout: .github/pc-native-smoke
-          persist-credentials: false
-      - name: Exercise glass, scroll and responsive columns in the real Tauri WKWebView
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(uname -m)" = arm64
+          node .agent-runtime/publish-controller/.github/pc-testflight/verify-candidate.mjs \
+            .agent-runtime/native-studio-receipt/native-studio.json testflight-artifacts/testflight-package.json
+      - name: Upload the tested package and wait for Apple acceptance
         env:
-          SOURCE_SHA: ${{ needs.verify.outputs.sha }}
+          WORKFLOW_SHA: ${{ env.CANDIDATE_SHA }}
+          APPLE_APP_ID: ${{ vars.APPLE_APP_ID }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: node scripts/upload-testflight.mjs testflight-artifacts
+      - name: Verify availability in the existing internal TestFlight group
+        env:
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: |
-          tools_dir="$PWD/.agent-runtime/studio-controller/.github/pc-native-smoke"
-          bash "$tools_dir/run-native.sh" "$tools_dir" "$SOURCE_SHA"
-      - name: Save the native PC smoke evidence
+          export PACKAGE_UPLOADER_URL=$(node --input-type=module -e 'import {pathToFileURL} from "node:url"; console.log(pathToFileURL(process.cwd()+"/scripts/upload-testflight.mjs").href)')
+          node .agent-runtime/publish-controller/.github/pc-testflight/assign-existing-group.mjs testflight-artifacts/testflight-publication.json
+      - name: Save the Apple processing and availability receipts
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: macos-studio-native-${{ needs.verify.outputs.sha }}
-          path: .agent-runtime/native-studio.json
+          name: testflight-publication-${{ env.SOURCE_SHA }}
+          path: |
+            testflight-artifacts/testflight-package.json
+            testflight-artifacts/testflight-publication.json
+            testflight-artifacts/testflight-upload-error.json
+            testflight-artifacts/testflight-internal.json
           if-no-files-found: warn
-          retention-days: 14
-      - name: Build and verify isolated preview package
-        env:
-          TTS_RELEASE_SOURCE_REF: ${{ needs.verify.outputs.sha }}
-          # Keep the configured Finder background/positions and their validation.
-          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
-        run: npm run release:macos:preview
-      - name: Run bundled backend and ASR inside the OS App Sandbox
-        run: node scripts/test-appstore-sandbox.mjs
-      - name: Configure isolated App Store signing
-        env:
-          APPLE_APP_STORE_P12_BASE64: ${{ secrets.APPLE_APP_STORE_P12_BASE64 }}
-          APPLE_APP_STORE_P12_PASSWORD: ${{ secrets.APPLE_APP_STORE_P12_PASSWORD }}
-          APPLE_INSTALLER_P12_BASE64: ${{ secrets.APPLE_INSTALLER_P12_BASE64 }}
-          APPLE_INSTALLER_P12_PASSWORD: ${{ secrets.APPLE_INSTALLER_P12_PASSWORD }}
-          APPLE_TESTFLIGHT_PROFILE_BASE64: ${{ secrets.APPLE_TESTFLIGHT_PROFILE_BASE64 }}
-        run: node scripts/prepare-apple-signing.mjs
-      - name: Build and verify App Store sandbox package
-        env:
-          TTS_RELEASE_SOURCE_REF: ${{ needs.verify.outputs.sha }}
-          WORKFLOW_SHA: ${{ needs.verify.outputs.controller_sha }}
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-          APPLE_APP_STORE_IDENTITY: ${{ vars.APPLE_APP_STORE_IDENTITY }}
-          APPLE_INSTALLER_IDENTITY: ${{ vars.APPLE_INSTALLER_IDENTITY }}
-        run: node scripts/build-testflight.mjs
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: testflight-package-${{ needs.verify.outputs.sha }}
-          path: testflight-artifacts/*
-          if-no-files-found: error
-          retention-days: 14
-      - name: Remove isolated App Store signing material
-        if: always()
-        run: node scripts/prepare-apple-signing.mjs cleanup
-
-      - name: Add CI provenance and collect macOS release files
-        env:
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-          SOURCE_SHA: ${{ needs.verify.outputs.sha }}
-          WORKFLOW_SHA: ${{ needs.verify.outputs.controller_sha }}
-        run: node scripts/collect-preview-artifacts.mjs macos
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: preview-macos-arm64-${{ needs.verify.outputs.sha }}
-          path: preview-artifacts/*
-          if-no-files-found: error
           retention-days: 14
