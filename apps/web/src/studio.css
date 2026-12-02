@@ -531,7 +531,8 @@
   .app-shell .workspace-scroll.record-reading {
     padding-inline: max(clamp(24px, 5vw, 72px), calc((100% - var(--studio-stage-w)) / 2));
   }
-  .meeting-glass-topbar .meeting-glass-actions { gap: 2px; }
+  .app-shell .record-header-host { container-type: inline-size; }
+  .meeting-glass-topbar .meeting-glass-actions { flex-wrap: nowrap; gap: 2px; }
   .app-shell .meeting-page-panels .minutes-panel.is-inline { animation: none; }
   .app-shell .settings-page .provider-form { gap: 16px; }
   .app-shell .settings-page .provider-module {
@@ -548,7 +549,8 @@
   }
 }
 
-@media (801px <= width < 1100px), (1240px <= width < 1360px) {
+@container (width < 690px) {
+  .app-shell .meeting-glass-topbar { grid-template-columns: minmax(0, 1fr) auto minmax(204px, 1fr); }
   .app-shell .meeting-glass-topbar .meeting-navigation { width: 188px; }
   .app-shell .meeting-glass-actions .context-toggle > span { display: none; }
   .meeting-glass-topbar .meeting-glass-actions :is(.meeting-icon, .minutes-document-actions > .button) {
@@ -557,6 +559,6 @@
   .meeting-glass-topbar .meeting-glass-actions .meeting-views-slot .select-trigger { padding-inline: 5px; }
 }
 
-@media (1240px <= width < 1490px) {
+@media (min-width: 1240px) and (max-width: 1489px) {
   .app-shell[data-context-open] .meeting-glass-actions .context-toggle > span { display: none; }
 }

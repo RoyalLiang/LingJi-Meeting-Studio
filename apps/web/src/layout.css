@@ -535,24 +535,23 @@ html:not(.recording-capsule-mode) body{background:var(--page)}
   }
 }
 
-@media (min-width: 1240px) {
-  .app-shell[data-context-open] { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--studio-inspector-w); }
-  .app-shell.is-sidebar-collapsed[data-context-open] { grid-template-columns: minmax(0, 1fr) var(--studio-inspector-w); }
+.app-shell:has(> .workbench-context.is-open:not([aria-modal=true])) {
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--studio-inspector-w);
 }
-
-@media (width < 1240px) {
-  .app-shell > .workbench-context.is-open {
-    position: fixed;
-    inset: 12px 12px 12px auto;
-    width: min(var(--studio-inspector-w), calc(100% - 24px));
-    z-index: 45;
-  }
-  .app-shell > .context-backdrop:not([hidden]) {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 44;
-    border: 0;
-    background: var(--overlay);
-  }
+.app-shell.is-sidebar-collapsed:has(> .workbench-context.is-open:not([aria-modal=true])) {
+  grid-template-columns: minmax(0, 1fr) var(--studio-inspector-w);
+}
+.app-shell > .workbench-context.is-open[aria-modal=true] {
+  position: fixed;
+  inset: 12px 12px 12px auto;
+  width: min(var(--studio-inspector-w), calc(100% - 24px));
+  z-index: 45;
+}
+.app-shell > .context-backdrop:not([hidden]) {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  border: 0;
+  background: var(--overlay);
 }
