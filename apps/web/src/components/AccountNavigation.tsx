@@ -46,7 +46,7 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
     }
   }
 
-  return <nav className={`account-navigation liquid-material ${className}`.trim()} aria-label={label}
+  return <nav className={`account-navigation liquid-material ${className}`.trim()} role="tablist" aria-label={label}
     style={{ '--account-nav-index': index, '--account-nav-count': tabs.length, '--account-nav-filter': blink ? `url("#${id}")` : undefined } as CSSProperties}
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0) return;
@@ -101,7 +101,7 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
       </filter>
     </svg>
     <span className="account-navigation-lens" aria-hidden="true"/>
-    {tabs.map(({ id: tab, label, Icon }) => <button type="button" key={tab} tabIndex={value===tab?0:-1} aria-current={value === tab ? 'page' : undefined}
+    {tabs.map(({ id: tab, label, Icon }) => <button type="button" role="tab" aria-selected={value===tab} key={tab} tabIndex={value===tab?0:-1} aria-current={value === tab ? 'page' : undefined}
       onClick={event => {
         if (!suppressClick.current || event.detail === 0) change(tab);
         suppressClick.current = false;

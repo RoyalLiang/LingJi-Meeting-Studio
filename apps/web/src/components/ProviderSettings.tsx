@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { CaretDown, CloudCheck, GearSix } from '@phosphor-icons/react';
+import { CaretDown, CloudCheck } from '@phosphor-icons/react';
 import { api, messageOf } from '../api';
 import { Button, Status } from './ui';
 import { Select } from './Select';
@@ -71,7 +71,7 @@ export function ProviderSettings({ saved, actionsTarget, beforeSave, section = '
   return <div className="settings-section provider-settings-surface">
     <Toast message={error || notice} error={Boolean(error)} dismiss={dismiss}/>
     <form id="provider-settings" onSubmit={submit} className="provider-form" aria-busy={busy || !values}>
-      <section className="provider-module" hidden={section!=='models'}><div className="provider-module-copy"><h3>语音转录</h3></div><div className="provider-module-fields"><div className="settings-heading-row"><div className="section-title"><GearSix size={19}/><h3>模型与转录服务</h3></div><Select label="转录服务" name="ASR_PROVIDER" disabled={!values} value={provider} onChange={setProvider} options={[...(values?.LOCAL_ASR_AVAILABLE || provider === 'sensevoice-local' ? [{value:'sensevoice-local',label:values?.LOCAL_ASR_AVAILABLE ? '本地转录 · SenseVoice（已内置）' : '本地转录 · SenseVoice（未安装）'}] : []),{value:'funasr',label:'FunASR · 外部服务（高级）'},{value:'doubao',label:'豆包语音识别 · API Key'},{value:'deepgram',label:'Deepgram'},{value:'openai-compatible',label:'兼容转录接口'}]}/>{!audioOnly&&probe('asr','语音转录')}</div>
+      <section className="provider-module provider-module-asr" hidden={section!=='models'}><div className="provider-module-fields"><div className="settings-heading-row"><div className="section-title"><h3>语音转录</h3></div>{!audioOnly&&probe('asr','语音转录')}</div><label><span>转录方式</span><Select label="转录方式" name="ASR_PROVIDER" disabled={!values} value={provider} onChange={setProvider} options={[...(values?.LOCAL_ASR_AVAILABLE || provider === 'sensevoice-local' ? [{value:'sensevoice-local',label:values?.LOCAL_ASR_AVAILABLE ? '本地转录 · SenseVoice（已内置）' : '本地转录 · SenseVoice（未安装）'}] : []),{value:'funasr',label:'FunASR · 外部服务（高级）'},{value:'doubao',label:'豆包语音识别 · API Key'},{value:'deepgram',label:'Deepgram'},{value:'openai-compatible',label:'兼容转录接口'}]}/></label>
       {!values && <p className="settings-mode-note" role="status">正在读取服务配置…</p>}
       {!audioOnly && <div className="settings-dependent-fields">
         {provider === 'doubao' && <>{field('DOUBAO_ASR_URL','WebSocket 地址')}{field('DOUBAO_ASR_RESOURCE_ID','语音资源 ID')}{field('DOUBAO_API_KEY','语音 API Key',true)}{field('DOUBAO_ASR_HOTWORDS','容易识别错误的词语',false,'例如：聆记，Redis Sentinel，产品名称')}{field('DOUBAO_ASR_CONTEXT','识别场景背景（可选）',false,'例如：港口调度周会，讨论集装箱车辆与路径规划')}</>}

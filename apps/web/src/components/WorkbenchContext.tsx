@@ -9,30 +9,37 @@ import { CitationSources } from './CitationSources';
 
 const meetingContextTabs = ['重点','行动','来源'].map(label=>({id:label,label}));
 
-export function WorkbenchContext({record,records,overview,account,mode,open,close,cite,selectRecord,children,tasksRef,playSource,sheet=false,translation=false}:{record:RecordDetail|null;records:RecordListItem[];overview:WorkspaceOverview|null;account?:AccountOverview;name:string;mode:'meeting'|'workspace'|'settings'|'account'|'extensions'|'automation';open:boolean;sheet?:boolean;playSource?:(segment:Segment)=>void;close:()=>void;cite:(ref:Evidence,snapshot?:Segment[],revision?:number)=>void;selectRecord:(id:string)=>void;children?:ReactNode;tasksRef?:(node:HTMLDivElement|null)=>void;translation?:boolean}) {
+export function WorkbenchContext({record,records,overview,account,mode,open,close,cite,selectRecord,children,tasksRef,playSource,translation=false}:{record:RecordDetail|null;records:RecordListItem[];overview:WorkspaceOverview|null;account?:AccountOverview;name:string;mode:'meeting'|'workspace'|'settings'|'account'|'extensions'|'automation';open:boolean;playSource?:(segment:Segment)=>void;close:()=>void;cite:(ref:Evidence,snapshot?:Segment[],revision?:number)=>void;selectRecord:(id:string)=>void;children?:ReactNode;tasksRef?:(node:HTMLDivElement|null)=>void;translation?:boolean}) {
   const [tab,setTab]=useState('重点');
   const ref=useRef<HTMLElement>(null);
+  const [drawer,setDrawer]=useState(()=>matchMedia('(width < 1240px)').matches);
+  useEffect(()=>{
+    const query=matchMedia('(width < 1240px)');
+    const update=()=>setDrawer(query.matches);
+    query.addEventListener('change',update);
+    return()=>query.removeEventListener('change',update);
+  },[]);
   useEffect(()=>setTab('重点'),[record?.id,mode]);
   useEffect(()=>{
-    if(!open||(!sheet&&!matchMedia('(max-width: 1179px)').matches))return;
+    if(!open)return;
     const opener=document.activeElement instanceof HTMLElement?document.activeElement:null;
-    const surfaces=[...document.querySelectorAll<HTMLElement>('.app-shell>.workspace,.app-shell>.v10-sidebar')];
+    const surfaces=drawer?[...document.querySelectorAll<HTMLElement>('.app-shell>.workspace,.app-shell>.v10-sidebar')]:[];
     const previous=surfaces.map(node=>node.inert);surfaces.forEach(node=>{node.inert=true;});
-    ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    const panel=ref.current;
+    if(drawer)(panel?.querySelector<HTMLButtonElement>('button:not(:disabled)')||panel)?.focus({preventScroll:true});
     const key=(event:KeyboardEvent)=>{
-      if(document.querySelector('dialog[open],[role=listbox]:popover-open,[role=menu]:popover-open'))return;
+      if(document.querySelector('dialog[open],[role=listbox]:popover-open,[role=menu]:popover-open,.meeting-more-actions:popover-open'))return;
       if(!event.isComposing&&event.key==='Escape'){event.preventDefault();close();}
-      if(event.key==='Tab'){
-        const items=[...ref.current?.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],[tabindex]')||[]].filter(node=>node.tabIndex>=0&&!node.matches(':disabled,[aria-hidden=true]')&&node.getClientRects().length);
+      if(drawer&&event.key==='Tab'){
+        const items=[...ref.current?.querySelectorAll<HTMLElement>('button,input,textarea,a[href],[tabindex]')||[]].filter(node=>node.tabIndex>=0&&!node.matches(':disabled,[aria-hidden=true]')&&node.getClientRects().length);
         const first=items[0],last=items.at(-1);
-        if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+        if(event.shiftKey&&(document.activeElement===first||document.activeElement===panel)){event.preventDefault();last?.focus();}
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
       }
     };
-    const resize=()=>{if(!sheet&&innerWidth>=1180)close();};
-    addEventListener('resize',resize);document.addEventListener('keydown',key);
-    return()=>{removeEventListener('resize',resize);document.removeEventListener('keydown',key);surfaces.forEach((node,index)=>{node.inert=previous[index];});if(opener?.isConnected)opener.focus();};
-  },[open,close,sheet]);
+    document.addEventListener('keydown',key);
+    return()=>{document.removeEventListener('keydown',key);surfaces.forEach((node,index)=>{node.inert=previous[index];});if(opener?.isConnected&&(drawer||panel?.contains(document.activeElement)))opener.focus({preventScroll:true});};
+  },[open,close,drawer]);
   const minutes=record?.minutes?.edited?record.minutes:record?.capture==='completed'?record.minutes||record.liveMinutes:record?.liveMinutes||record?.minutes;
   const citeSelected=(ref:Evidence)=>cite(ref,minutes?.evidenceSnapshot,minutes?.transcriptRevision);
   const points=minutes?.highlights?.length?minutes.highlights:minutes?.decisions?.length?minutes.decisions:minutes?.sections.flatMap(section=>section.items).slice(0,3)||[];
@@ -47,9 +54,9 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
   const accountHeading = localSpace ? '本地空间' : '同步概览';
   const accountStatus = account?.status === 'offline' ? '离线' : account?.status === 'local' ? '未登录'
     : account?.status === 'locked' ? '同步已锁定' : account?.status === 'unlocked' ? '资料库已解锁' : '正在连接';
-  return <><button className="context-backdrop" tabIndex={-1} hidden={!open} aria-label="收起上下文" onClick={close}/><aside id="workbench-context" ref={ref} role={sheet?'dialog':undefined} aria-modal={sheet&&open?true:undefined} data-mode={mode} className={`workbench-context ${open?'is-open liquid-material liquid-sheet':''}`} aria-label={mode==='meeting'?'本场会议上下文':mode==='automation'?'自动化任务':mode==='account'?accountHeading:'项目上下文'}>
-    <header><div><h2>{mode==='meeting'?'本场会议':mode==='settings'?'配置与使用':mode==='account'?accountHeading:mode==='automation'?'自动化任务':mode==='extensions'?'运行与授权':'项目动态'}</h2></div><Button className="context-close" aria-label="收起上下文" onClick={close}><X size={16}/></Button></header>
-    <div className="context-scroll" tabIndex={0} role="region" aria-label="上下文内容">
+  return <><button className="context-backdrop" tabIndex={-1} hidden={!open||!drawer} aria-label="收起上下文" onClick={close}/><aside id="workbench-context" ref={ref} tabIndex={-1} hidden={!open} role={drawer?'dialog':undefined} aria-modal={drawer&&open?true:undefined} data-mode={translation?'translation':mode} className={`workbench-context ${open?'is-open liquid-material liquid-sheet':''}`} aria-label={translation?'实时翻译':mode==='meeting'?'本场会议上下文':mode==='automation'?'自动化任务':mode==='account'?accountHeading:'项目上下文'}>
+    {!translation && <header><div><h2>{mode==='meeting'?'本场会议':mode==='settings'?'配置与使用':mode==='account'?accountHeading:mode==='automation'?'自动化任务':mode==='extensions'?'运行与授权':'项目动态'}</h2></div><Button className="context-close" aria-label="收起上下文" onClick={close}><X size={16}/></Button></header>}
+    <div className="context-scroll" tabIndex={translation?undefined:0} role="region" aria-label={translation?"翻译内容":"上下文内容"}>
       {translation?children:mode==='meeting'?<><GlassNavigation tabs={meetingContextTabs} value={tab} change={setTab} className="context-tabs" label="会议上下文分类"/>{tab==='重点'?<>{children}{items(points)}</>:tab==='行动'?(actions.length?actions.map((action,index)=>{
       const key=actionKey(index);
       return <article className="context-item studio-action-row" key={key}>

@@ -15,7 +15,7 @@ export function ExportDialog({ record, close }: { record: RecordDetail; close: (
  const source=playback.available?playback.sources.find(item=>item.id===sourceId)||playback.sources[0]:null;
  return <Modal title="导出会议" onClose={close} className="export-modal" footer={format==='feishu'?<div className="export-footer" ref={setFooterTarget}/>:undefined} wide={format==='feishu'}>
   <div className="meeting-export"><p className="muted">{record.title}</p>
-   <label>导出内容<Select label="导出内容" value={format} onChange={setFormat} options={[
+   <label>导出内容<Select glass label="导出内容" value={format} onChange={setFormat} options={[
     {value:'markdown',label:'会议纪要 · Markdown'},
     {value:'feishu',label:'飞书云文档'},
     {value:'json',label:'完整记录备份 · JSON'},
@@ -24,7 +24,7 @@ export function ExportDialog({ record, close }: { record: RecordDetail; close: (
    ]}/></label>
    {format==='feishu'?<FeishuExport record={record} footerTarget={footerTarget}/>:
     format==='audio'?playback.available?<>
-     <label>录音来源<Select label="录音来源" value={source!.id} onChange={setSourceId} options={playback.sources.map((source,index)=>({value:source.id,label:`${source.label||(source.kind==='microphone'?'麦克风':'共享音频')} · ${index+1}`}))}/></label>
+     <label>录音来源<Select glass label="录音来源" value={source!.id} onChange={setSourceId} options={playback.sources.map((source,index)=>({value:source.id,label:`${source.label||(source.kind==='microphone'?'麦克风':'共享音频')} · ${index+1}`}))}/></label>
      <Download href={`${recordingAudioUrl(record.id,source!.id)}?download=1`}><Waveform size={17}/>导出录音</Download>
     </>:<><p className="muted">{playback.message}</p><Button disabled>暂无可导出的原音</Button></>:
     minutes||format==='json'?<Download href={`/api/records/${record.id}/export?format=${format}`}><FileMd size={17}/>{format==='json'?'备份记录':format==='ics'?'导出日历':format==='issues'?'导出工单候选':'导出 Markdown'}</Download>:

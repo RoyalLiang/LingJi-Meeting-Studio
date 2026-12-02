@@ -116,7 +116,8 @@ test('provider settings stay visible while loading and keep the transcription se
     const sandbox = { exports: {}, React: { Fragment: 'fragment', createElement: (tag, attributes, ...children) => ({tag: typeof tag === 'string' ? tag : 'component', attributes, children}) }, useState: () => [states[cursor++], () => {}], useRef: value => ({current: value}), useEffect() {}, useCallback: fn => fn, createPortal: children => children, modelRoleValues,modelRoleLabels,updateModelRole,CaretDown(){}, ModelCapabilities() {}, CapabilitySwitch() {}, ModuleConnectionCheck() {}, Button() {}, Status() {}, Select() {}, Toast() {}, CloudCheck() {}, GearSix() {}, Plug() {} };
     vm.runInNewContext(code, sandbox);
     const result = JSON.stringify(sandbox.exports.render({saved: async () => {}, actionsTarget: {}}));
-    assert.match(result, /模型与转录服务/);
+    assert.match(result, /语音转录/);
+    assert.match(result, /"label":"转录方式","name":"ASR_PROVIDER"/);
     assert.match(result, /ASR_PROVIDER/);
     assert.match(result, /MINUTES_MODE/);
     assert.match(result, /provider-settings/);
