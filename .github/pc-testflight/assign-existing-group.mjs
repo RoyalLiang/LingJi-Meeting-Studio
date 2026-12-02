@@ -30,33 +30,48 @@ async function request(path, method = 'GET', body) {
   });
   if (!result.ok) {
     const reason = await result.json().catch(() => ({}));
-    const codes = (reason.errors || []).map(error => error.code).filter(Boolean).join(', ');
+    const codes = (reason.errors || []).map(error => [error.code, error.detail].filter(Boolean).join(': ')).filter(Boolean).join(', ');
     throw new Error(`Apple ${method} ${path.split('?')[0]} HTTP ${result.status} ${codes}`);
   }
   return result.status === 204 ? null : result.json();
 }
-async function internalGroups(buildId) {
-  const query = new URLSearchParams({
-    'filter[app]': appId, 'filter[builds]': buildId, 'filter[isInternalGroup]': 'true', limit: '200',
-  });
-  const response = await request('/v1/betaGroups?' + query);
-  assert.ok(!response.links?.next, 'Cannot independently identify the previous internal group');
-  return response.data.filter(group => group.attributes.isInternalGroup);
+async function* resources(path) {
+  const expectedPath = path;
+  for (let n = 0; path && n < 30; n++) {
+    const page = await request(path);
+    yield* page.data;
+    if (!page.links?.next) return;
+    const next = new URL(page.links.next);
+    assert.equal(next.origin, 'https://api.appstoreconnect.apple.com');
+    assert.equal(next.pathname, expectedPath);
+    path = next.pathname + next.search;
+  }
+  throw new Error('Apple resource list exceeded 30 pages');
 }
-const groups = await internalGroups(previousId);
+async function containsBuild(groupId, buildId) {
+  for await (const build of resources('/v1/betaGroups/' + groupId + '/builds')) {
+    if (build.id === buildId) return true;
+  }
+  return false;
+}
+const groups = [];
+for await (const group of resources('/v1/apps/' + appId + '/betaGroups')) {
+  if (!group.attributes.isInternalGroup) continue;
+  assert.match(group.id, /^[a-f0-9-]{36}$/);
+  if (await containsBuild(group.id, previousId)) groups.push(group.id);
+}
 assert.equal(groups.length, 1, 'Expected one existing internal group from the previously verified macOS build');
-const target = groups[0].id;
-assert.match(target, /^[a-f0-9-]{36}$/);
+const [target] = groups;
 const current = await request('/v1/builds/' + newId);
 assert.equal(current.data.attributes.version, publication.buildVersion);
 assert.equal(current.data.attributes.processingState, 'VALID');
 assert.equal(current.data.attributes.usesNonExemptEncryption, false, 'Apple has not confirmed the unchanged encryption declaration');
-if (!(await internalGroups(newId)).some(group => group.id === target)) {
+if (!await containsBuild(target, newId)) {
   await request('/v1/betaGroups/' + target + '/relationships/builds', 'POST', {data:[{type:'builds',id:newId}]});
 }
 let state = '';
 for (const attempt of Array.from({length: 36}, (_, i) => i)) {
-  const assigned = (await internalGroups(newId)).some(group => group.id === target);
+  const assigned = await containsBuild(target, newId);
   const detail = await request('/v1/builds/' + newId + '/buildBetaDetail');
   state = detail.data.attributes.internalBuildState;
   if (assigned && state === 'IN_BETA_TESTING') {
