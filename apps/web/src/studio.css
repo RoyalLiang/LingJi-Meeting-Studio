@@ -527,7 +527,7 @@
     flex-shrink: 0;
   }
   .app-shell .workspace > .studio-page-topbar { padding-inline: 20px; }
-  .app-shell .meeting-glass-topbar { height: 64px; }
+  .app-shell .meeting-glass-topbar { height: 64px; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); }
   .app-shell .workspace-scroll.record-reading {
     padding-inline: max(clamp(24px, 5vw, 72px), calc((100% - var(--studio-stage-w)) / 2));
   }
@@ -550,7 +550,6 @@
 }
 
 @container (width < 690px) {
-  .app-shell .meeting-glass-topbar { grid-template-columns: minmax(0, 1fr) auto minmax(204px, 1fr); }
   .app-shell .meeting-glass-topbar .meeting-navigation { width: 188px; }
   .app-shell .meeting-glass-actions .context-toggle > span { display: none; }
   .meeting-glass-topbar .meeting-glass-actions :is(.meeting-icon, .minutes-document-actions > .button) {
