@@ -1,6 +1,8 @@
-// Available even when update service reports no newer release.
+// Available even when the update service reports no newer release.
 export const currentReleaseNotes = `## 更新内容
 
-- 修复打开已同步会议时列表乱序的问题，保留原始开录时间或首次同步时间。
-- 改进 Android 录音直传，中断后可用同一接收码重试，直传不可用时转入加密同步。
+- 优化桌面液态玻璃工作台，速览与实时翻译在宽窗展开为第三栏，窄窗使用抽屉。
+- 修复树形纪要的主题和子节点连线，并调整会议搜索、设置、导出和声纹库的布局。
+- 修复中文输入法组词期间误触应用快捷键的问题，保留系统候选。
+- 增加桌面本机记录服务异常退出时的恢复提示。
 `;
