@@ -50,14 +50,15 @@ test('native widget probe rejects a handoff that only shows the old position',as
   const start=probe.indexOf("    for(const action of ['native-minimize','native-close']) {"),end=probe.indexOf("\n\n    await invoke('client_probe',{result:{widgetAction:'pause'}});",start);
   assert.ok(start>=0&&end>start);
   for(const reanchor of [true,false]){
-    let placement={width:340,topGap:16,centerOffset:0},widgetVisible=false;
+    let placement={width:340,topGap:16,centerOffset:0},widgetVisible=false,snapshotsSinceHandoff=0;
     const run=vm.runInNewContext('(async()=>{'+probe.slice(start,end)+'})()',{
       invoke:async(_command,{result:{widgetAction:action}})=>{
         if(action==='displace')placement={...placement,topGap:placement.topGap+41,centerOffset:placement.centerOffset+73};
-        if(['native-minimize','native-close'].includes(action)){widgetVisible=true;if(reanchor)placement={width:340,topGap:16,centerOffset:0};}
+        if(['native-minimize','native-close'].includes(action)){widgetVisible=true;snapshotsSinceHandoff=0;}
+        if(action==='snapshot'&&widgetVisible&&++snapshotsSinceHandoff===2&&reanchor)placement={width:340,topGap:16,centerOffset:0};
         if(action==='restore')widgetVisible=false;
         return{placement,widgetVisible,mainVisible:!widgetVisible,mainMinimized:false};
-      },until:async check=>{const result=await check();assert.ok(result);return result;},
+      },until:async(check,_budget,label)=>{for(let attempt=0;attempt<3;attempt++){const result=await check();if(result)return result;}throw new Error(label+' probe timeout');},
     });
     if(reanchor)await run;else await assert.rejects(run,/re-anchor/);
   }

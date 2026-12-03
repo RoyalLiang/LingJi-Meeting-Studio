@@ -85,9 +85,15 @@ async function verifyNativeUiLanes(record, queued) {
     for (;;) { const raw = await invoke('capture_read', { id: stream.id }); if (!raw.byteLength) break; await persist(raw); }
     await json(`/records/${record.id}/pause`, 'POST', { sources: [{ sessionId: source.sessionId, sourceId: source.id, epoch: source.epoch, lastSequence: pcm.length - 1 }] }, csrf);
     // Exercise the real React controls, native adapter and persisted queue with uploads offline.
-    const previousSelection=new URLSearchParams(location.search).get('record');
+  const startQuickRecord=async()=>{
+    const entry=await until(()=>document.querySelector('button.new-record:not(:disabled)'),16000,'quick recording entry');
+    entry.click();
+    const start=await until(()=>Array.from(document.querySelectorAll('section[aria-label="快速记录"] button:not(:disabled)')).find(button=>button.textContent.trim()==='开始录制'),16000,'quick recording start');
+    start.click();
+  };
+  const previousSelection=new URLSearchParams(location.search).get('record');
     await invoke('client_probe',{result:{widgetAction:'hold-ready'}});
-    (await until(()=>document.querySelector('button.new-record:not(:disabled)'))).click();
+  await startQuickRecord();
     const healthyId=await until(()=>{const id=new URLSearchParams(location.search).get('record');return id&&id!==previousSelection?id:null;});
     await until(async()=>{const r=await json(`/records/${healthyId}`);return r.sources.length===2&&r.sources.every(source=>source.watermark>=1);},16000,'healthy capture');
     await until(async()=>(await invoke('client_probe',{result:{widgetAction:'snapshot'}})).widgetRecording);
@@ -96,7 +102,7 @@ async function verifyNativeUiLanes(record, queued) {
       if(s.ready||s.widgetVisible||!s.mainVisible)throw new Error('unready capsule became visible or hid main');
       await sleep(100);
     }
-    const hoverButton=await until(()=>document.querySelector('.meeting-header .meeting-actions button[data-tooltip]'));
+  const hoverButton=await until(()=>document.querySelector('.meeting-glass-actions button[data-tooltip="分享"]'),16000,'meeting toolbar hint');
     // Number-label styles must not affect the shared hint.
     hoverButton.classList.add('player-jump');
     hoverButton.dispatchEvent(new PointerEvent('pointerenter'));
@@ -150,8 +156,11 @@ async function verifyNativeUiLanes(record, queued) {
       const beforeHandoff=(await invoke('client_probe',{result:{widgetAction:'displace'}})).placement;
       if(!beforeHandoff||(Math.abs(beforeHandoff.topGap-16)<=1&&Math.abs(beforeHandoff.centerOffset)<=1))throw new Error('capsule handoff displacement did not take effect');
       await invoke('client_probe',{result:{widgetAction:action}});
-      const reanchored=await until(async()=>{const s=await invoke('client_probe',{result:{widgetAction:'snapshot'}});return s.widgetVisible&&(!s.mainVisible||s.mainMinimized)?s:null;},16000,'repeated capsule '+action);
-      if(!reanchored.placement||Math.abs(reanchored.placement.width-340)>1||Math.abs(reanchored.placement.topGap-16)>1||Math.abs(reanchored.placement.centerOffset)>1)throw new Error('capsule did not re-anchor on '+action);
+    await until(async()=>{
+      const state=await invoke('client_probe',{result:{widgetAction:'snapshot'}});
+      const placement=state.placement;
+      return state.widgetVisible&&(!state.mainVisible||state.mainMinimized)&&placement&&Math.abs(placement.width-340)<=1&&Math.abs(placement.topGap-16)<=1&&Math.abs(placement.centerOffset)<=1;
+    },16000,'capsule re-anchor on '+action);
       await invoke('client_probe',{result:{widgetAction:'restore'}});
       await until(async()=>{const s=await invoke('client_probe',{result:{widgetAction:'snapshot'}});return s.mainVisible&&!s.mainMinimized&&!s.widgetVisible;},16000,'repeated capsule restore');
     }
@@ -164,7 +173,7 @@ async function verifyNativeUiLanes(record, queued) {
     for(let attempt=0;attempt<2;attempt++) {
       await openSettings(true);
     }
-    const quick = await until(() => document.querySelector('button.new-record:not(:disabled)')); quick.click();
+  await startQuickRecord();
     const uiRecordId = await until(() => {const id=new URLSearchParams(location.search).get('record');return id&&id!==healthyId?id:null;},16000,'new offline record selection');
     const queueDatabase = await new Promise((resolve, reject) => {
       const request = indexedDB.open('meeting-studio-audio', 2);
@@ -181,16 +190,19 @@ async function verifyNativeUiLanes(record, queued) {
     await until(async()=>{const state=await invoke('client_probe',{result:{widgetAction:'snapshot'}});return state.mainVisible&&!state.mainMinimized&&!state.widgetVisible;});
     const recordingWidget={loadedPrivateSession:true,automaticallyMinimized:true,pause:true,resume:true,pausedCapsuleRetained:true,restoredMain:true,finishConfirmation:true,queuedAudioClock:true,coldReadyExclusive:true,nativeRestore:true,compactHeight:true,topCentered:true,compactWidth:true,manualPositionRetained:true,reanchored:true,lateReadyCancelled:true};
     const widgetBefore=await invoke('client_probe',{result:{widgetAction:'snapshot'}});
+  const captureBeforeHidden=(await json(`/records/${uiRecordId}`)).capture;
+  if(captureBeforeHidden!=='recording')throw new Error('capture was '+captureBeforeHidden+' before hiding the window');
     await invoke('client_probe', {result:{residentAction:'close'}});
     await until(async()=>{const state=await invoke('client_probe',{result:{residentAction:'snapshot'}});return !state.visible&&state.nativeActive;});
     await sleep(window.__nativeBackgroundMs||9000);
     const whileHidden = await pendingUi();
-    for(const source of (await json(`/records/${uiRecordId}`)).sources){
+  const hiddenRecord=await json(`/records/${uiRecordId}`);
+  for(const source of hiddenRecord.sources){
       const before=beforeHidden.filter(entry=>entry.chunk.sourceId===source.id).length;
       const after=whileHidden.filter(entry=>entry.chunk.sourceId===source.id).length;
       if(after<before+4)throw new Error('hidden window did not continue native capture and durable queue');
     }
-    if((await json(`/records/${uiRecordId}`)).capture!=='recording')throw new Error('window close paused recording');
+  if(hiddenRecord.capture!=='recording')throw new Error('capture changed to '+hiddenRecord.capture+' after hiding the window');
     await invoke('client_probe',{result:{residentAction:'restore'}});
     await until(async()=>(await invoke('client_probe',{result:{residentAction:'snapshot'}})).visible);
     const residentCapture={hiddenWindow:true,continuedNativeCapture:true,continuedDurableQueue:true,recordingNotPaused:true,restoredWindow:true,hiddenMs:window.__nativeBackgroundMs||9000,sampleCoverageVerified:true};
