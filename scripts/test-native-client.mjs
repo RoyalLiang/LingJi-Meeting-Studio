@@ -10,6 +10,7 @@ const root = await mkdtemp(join(tmpdir(), 'tts-native-fixture-'));
 const output = join(root, 'probe.json');
 // Isolated fixture: no worker or provider is started.
 process.env.RECORD_PROVIDER = 'fixture'; process.env.NODE_ENV = 'test';
+process.env.RECORD_CONFIG_ADMIN = 'native-fixture@local.test';
 const apiOptions = { onError:error=>{if(['EPERM','EBUSY','EACCES','ENAMETOOLONG'].includes(error.code))console.error('[native filesystem]',error.stack);}, root: join(root, 'records'), port: 0, host: '127.0.0.1', databaseUrl: '', seedDevelopment: false };
 const api = await createRecordServer(apiOptions);
 let child, logs = '';
