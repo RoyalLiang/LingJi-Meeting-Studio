@@ -27,8 +27,8 @@ function clock(value: number) {
 }
 
 const SavedWaveform=memo(function SavedWaveform({peaks,reveal}:{peaks:number[];reveal:RefObject<HTMLSpanElement|null>}) {
-  const path=peaks.map((peak,index)=>{const height=Math.max(2,Math.sqrt(peak)*42);return `M${index*4+1} ${25-height/2}v${height-2}`;}).join('');
-  const bars=<path d={path} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/>;
+  const path=peaks.map((peak,index)=>{const height=Math.max(4,Math.sqrt(peak)*38);return `M${index*4+2} ${(48-height)/2}v${height}`;}).join('');
+  const bars=<path d={path} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/>;
   return <><svg className="player-waveform" viewBox="0 0 768 48" preserveAspectRatio="none" aria-hidden="true">{bars}</svg><span className="player-wave-fill" ref={reveal}><span className="player-wave-reveal"><svg className="player-waveform player-waveform-played" viewBox="0 0 768 48" preserveAspectRatio="none" aria-hidden="true">{bars}</svg></span></span></>;
 });
 
@@ -43,25 +43,34 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
   const [playing, setPlaying] = useState(false), [starting, setStarting] = useState(false), [error, setError] = useState('');
   const [time, setTime] = useState(0), [duration, setDuration] = useState(durationMs / 1000), [rate, setRate] = useState(1);
   const [peaks, setPeaks] = useState<number[]>([]), [waveState, setWaveState] = useState('loading');
-  const reveal=useRef<HTMLSpanElement>(null), cursor=useRef<HTMLSpanElement>(null), positionLabel=useRef<HTMLSpanElement>(null), advancing=useRef(false);
+  const reveal=useRef<HTMLSpanElement>(null), cursor=useRef<HTMLSpanElement>(null), positionLabel=useRef<HTMLSpanElement>(null), dockTimeLabel=useRef<HTMLElement>(null), advancing=useRef(false);
   const [progressing,setProgressing]=useState(false), [scrubbing,setScrubbing]=useState(false);
   const [progressClock]=useState(()=>new PlaybackClock());
-  function paint(position=progressClock.read(transport.time,performance.now(),advancing.current&&transport.playing,transport.leader?.playbackRate || 1)) {
+  const nowMs = () => typeof performance !== 'undefined' ? performance.now() : Date.now();
+  function paint(position=progressClock.read(transport.time,nowMs(),advancing.current&&transport.playing,transport.leader?.playbackRate || 1)) {
     const length=transport.duration;
     const percent=length ? Math.max(0,Math.min(100,position/length*100)) : 0;
-    const progress = percent.toFixed(1) + '%';
-    const mask = reveal.current, inner = mask?.firstElementChild as HTMLElement | null;
-    if (mask && inner && mask.dataset.progress !== progress) {
+    const progress = percent.toFixed(4);
+    const remaining = (100 - percent).toFixed(4);
+    const mask = reveal.current;
+    if (mask && mask.dataset.progress !== progress) {
       mask.dataset.progress = progress;
-      mask.style.transform = `translateX(calc(${progress} - 100%))`;
-      inner.style.transform = `translateX(calc(100% - ${progress}))`;
+      mask.style.clipPath = `inset(0 ${remaining}% 0 0)`;
     }
-    if(cursor.current)cursor.current.style.transform=`translateX(min(${percent}%,calc(100% - 1px)))`;
+    if (cursor.current) {
+      cursor.current.style.transform = `translate3d(clamp(0px,calc(${progress}% - 1px),calc(100% - 2px)),0,0)`;
+    }
     const label = positionLabel.current?.firstElementChild, timeText = clock(position);
-    if(label && label.textContent !== timeText) label.textContent = timeText;
-    if(positionLabel.current)positionLabel.current.style.transform=`translateX(clamp(0px,calc(${percent}% - 30px),calc(100% - 60px)))`;
+    if (label && label.textContent !== timeText) label.textContent = timeText;
+    if (positionLabel.current) {
+      positionLabel.current.style.transform = `translate3d(clamp(0px,calc(${progress}% - 30px),calc(100% - 60px)),0,0)`;
+    }
+    if (dockTimeLabel.current) {
+      const dockText = `${timeText} / ${clock(length)}`;
+      if (dockTimeLabel.current.textContent !== dockText) dockTimeLabel.current.textContent = dockText;
+    }
   }
-  const [scrub] = useState(() => new PlaybackScrub(transport, position=>{progressClock.reset(position,performance.now());paint(position);setTime(position);}));
+  const [scrub] = useState(() => new PlaybackScrub(transport, position=>{progressClock.reset(position,nowMs());paint(position);setTime(position);}));
 
   useEffect(() => () => { operation.current++; scrub.finish(false, false); transport.pause(); }, [transport, scrub]);
 
@@ -83,14 +92,21 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
   };
   useEffect(() => {
     if (!playing || !progressing) return;
-    let frame = 0;
-    const update = () => { if (!scrub.active) paint(); frame = requestAnimationFrame(update); };
+    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let frame = 0, lastPaint = 0;
+    const update = (now: number) => {
+      if (!scrub.active && (!reduced || now - lastPaint >= 150)) {
+        lastPaint = now;
+        paint();
+      }
+      frame = requestAnimationFrame(update);
+    };
     frame = requestAnimationFrame(update);
     return () => cancelAnimationFrame(frame);
   }, [playing, progressing, transport, scrub]);
   const mediaState=(media:HTMLAudioElement, progressing:boolean, seek=false)=>{
     progressing=progressing && !media.paused && !media.ended && media.readyState>=media.HAVE_FUTURE_DATA;
-    if(media===transport.leader){advancing.current=progressing;setProgressing(progressing);if(seek)progressClock.reset(transport.time,performance.now());}
+    if(media===transport.leader){advancing.current=progressing;setProgressing(progressing);if(seek)progressClock.reset(transport.time,nowMs());}
     sync();
   };
   const run = async (action: () => Promise<unknown>) => {
@@ -124,16 +140,24 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
   useEffect(()=>{
     if(!request)return;
     transport.seek(request.ms/1000);
+    progressClock.reset(transport.time,nowMs());
     if(request.play&&!transport.playing)void run(()=>transport.play());
     else sync();
   },[request,transport]);
   useEffect(()=>{dock?.reportTime(time*1000);},[dock?.reportTime,time]);
 
-  return <div className="audio-player" data-dock={dock?dock.expanded?'expanded':'compact':undefined} data-animating={playing && progressing || scrubbing} role="group" aria-label="原音播放">
+  return <div className="audio-player" data-dock={dock?dock.expanded?'expanded':'compact':undefined} data-playing={playing || starting} data-animating={playing && progressing || scrubbing} role="group" aria-label="原音播放">
     {sources.map((source, index) => <audio key={source.id} ref={element => { audio.current[index] = element; }}
       preload="none" src={source.src} aria-label={source.label}
       onLoadedMetadata={() => { sync(); setError(''); }} onDurationChange={sync}
-      onTimeUpdate={sync} onPlay={event=>mediaState(event.currentTarget,false)} onPlaying={event=>mediaState(event.currentTarget,true)}
+      onTimeUpdate={event => {
+        const media = event.currentTarget;
+        if (media === transport.leader && transport.playing && !media.paused && !media.ended && media.readyState >= media.HAVE_FUTURE_DATA && !advancing.current) {
+          advancing.current = true;
+          setProgressing(true);
+        }
+        sync();
+      }} onPlay={event=>mediaState(event.currentTarget,false)} onPlaying={event=>mediaState(event.currentTarget,true)}
       onWaiting={event=>mediaState(event.currentTarget,false)} onSeeking={event=>mediaState(event.currentTarget,false,true)}
       onSeeked={event=>mediaState(event.currentTarget,transport.playing,true)} onPause={event=>mediaState(event.currentTarget,false)} onEnded={event=>mediaState(event.currentTarget,false,true)}
       onError={() => { pause(); onError?.(); setError('原音加载失败，请检查网络与留存状态后重试。'); }}/>) }
@@ -153,7 +177,7 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
       </div>
       <div className="player-wave-ticks" aria-hidden="true">{waveformTicks(duration).map((tick, index) => <span key={index}>{clock(tick)}</span>)}</div>
     </div>
-    {dock&&<div className="studio-player-readout"><strong title={dock.title}>{dock.title}</strong><small>{clock(time)} / {clock(duration)}</small></div>}
+    {dock&&<div className="studio-player-readout"><strong title={dock.title}>{dock.title}</strong><small ref={dockTimeLabel}>{clock(time)} / {clock(duration)}</small></div>}
     <div className="player-bottomline">
     <div className="player-buttons">
       <Button className="player-control player-jump" disabled={!duration} aria-label="后退 15 秒" title="后退 15 秒" onClick={() => void run(() => transport.skip(-15))}>
@@ -169,7 +193,7 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
     </div>
     <div className="player-rate"><Select label={`播放速度，当前 ${rate} 倍`} triggerContent={<><Gauge size={17} aria-hidden="true"/><span className="player-rate-value">{rate}×</span></>} value={String(rate)} menuMinWidth={112}
       options={rates.map(value => ({ value: String(value), label: `${value}×` }))}
-      onChange={next => { const value = Number(next); transport.setRate(value); setRate(value); }}/></div>
+      onChange={next => { const value = Number(next); transport.setRate(value); setRate(value); paint(); }}/></div>
       {dock&&<Button className="player-control studio-player-expand" aria-label={dock.expanded?'收起沉浸回听':'沉浸回听'} aria-expanded={dock.expanded} onClick={dock.toggleExpanded}>{dock.expanded?<ArrowsInSimple size={17}/>:<ArrowsOutSimple size={17}/>}</Button>}
     </div>
     {error && <Toast message={error} error dismiss={() => setError('')} action={{ label: '重试播放', run: () => void play(), disabled: starting }}/>}

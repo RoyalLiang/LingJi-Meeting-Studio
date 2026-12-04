@@ -1,29 +1,137 @@
-import {useId,useMemo,useRef,useState} from 'react';
+import {useEffect,useId,useMemo,useRef,useState} from 'react';
 import './TokenActivity.css';
 
 type Day={day:string;minutesTokens:number|null;usageIncomplete:boolean};
 const compact=new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:1});
 const value=(day:Day)=>day.minutesTokens===null||day.usageIncomplete&&!day.minutesTokens?'— Tokens':`${compact.format(day.minutesTokens)}${day.usageIncomplete?'+':''} Tokens`;
+const compactAmount=(day:Day)=>day.minutesTokens===null||day.usageIncomplete&&!day.minutesTokens?'—':`${compact.format(day.minutesTokens)}${day.usageIncomplete?'+':''}`;
 
-export function TokenActivity({days}:{days:Day[]}){
+export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultExpanded?:boolean}){
+  const canToggle=days.length>154;
+  const [expanded,setExpanded]=useState(defaultExpanded);
   const [selected,setSelected]=useState(''),id=useId(),keyboard=useRef(false);
-  const {offset,columns,levels,monthPositions}=useMemo(()=>{
-    const offset=days.length?new Date(`${days[0].day}T00:00:00Z`).getUTCDay():0;
-    const amounts=[...new Set(days.flatMap(day=>day.minutesTokens&&day.minutesTokens>0?[day.minutesTokens]:[]))].sort((a,b)=>a-b);
-    return {offset,columns:Math.ceil((offset+days.length)/7),
-      levels:new Map(amounts.map((amount,index)=>[amount,amounts.length===1?4:1+Math.floor(index*3/(amounts.length-1))])),
-      monthPositions:days.flatMap((day,index)=>index===0||day.day.endsWith('-01')?[{day,column:Math.floor((offset+index)/7)}]:[])};
-  },[days]);
-  if(!days.length)return null;
-  const current=days.find(day=>day.day===selected)||days[days.length-1];
-  return <section className="token-activity" aria-label="近一年 Token 活动">
-    <header><h2>Token 活动</h2><output id={id} className="token-activity-readout" aria-live="polite" aria-atomic="true"><time dateTime={current.day}>{current.day}</time><strong>{value(current)}</strong></output></header>
-    <div className="token-activity-scroll"><div className="token-activity-calendar" style={{gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`}}>
-      {Array.from({length:offset},(_,i)=><span key={`offset-${i}`} aria-hidden="true"/>)}
-      {days.map((day,index)=><button key={day.day} type="button" className="token-activity-day" data-level={day.minutesTokens===null||day.usageIncomplete&&!day.minutesTokens?'unknown':day.minutesTokens===0?0:levels.get(day.minutesTokens)} data-selected={current.day===day.day} aria-label={`${day.day}，${value(day)}`} aria-describedby={id} tabIndex={current.day===day.day?0:-1}
-        onPointerEnter={()=>{if(!keyboard.current)setSelected(day.day);}} onPointerMove={event=>{if(event.movementX||event.movementY){keyboard.current=false;setSelected(day.day);}}} onClick={()=>{keyboard.current=false;setSelected(day.day);}} onFocus={()=>{keyboard.current=true;setSelected(day.day);}}
-        onKeyDown={event=>{const delta=({ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1,Home:-index,End:days.length-1-index} as Record<string,number>)[event.key];if(delta===undefined)return;event.preventDefault();keyboard.current=true;const next=Math.max(0,Math.min(days.length-1,index+delta));const cell=event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button')[next],scroller=cell?.parentElement?.parentElement;cell?.focus({preventScroll:true});if(cell&&scroller){const r=cell.getBoundingClientRect(),bounds=scroller.getBoundingClientRect();scroller.scrollLeft+=Math.min(0,r.left-bounds.left)+Math.max(0,r.right-bounds.right);}}}/>)}
-    </div><div className="token-activity-months" style={{gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`}} aria-hidden="true">{monthPositions.map(({day,column})=><span key={day.day} style={{gridColumn:column+1}}>{Number(day.day.slice(5,7))}月</span>)}</div></div>
-    <div className="token-activity-legend" aria-label="颜色越深表示消耗越多"><span>少</span>{[0,1,2,3,4].map(level=><i key={level} data-level={level}/>)}<span>多</span></div>
+  useEffect(()=>{setExpanded(defaultExpanded);},[defaultExpanded]);
+
+  const visibleDays=useMemo(()=>canToggle&&!expanded?days.slice(-154):days,[canToggle,days,expanded]);
+  const {offset,columns,levels,monthPositions,activeDays,streakDays,peakDay,isFullYear}=useMemo(()=>{
+    const offset=visibleDays.length?new Date(`${visibleDays[0].day}T00:00:00Z`).getUTCDay():0;
+    const columns=Math.max(1,Math.ceil((offset+visibleDays.length)/7));
+    const isFullYear=columns>26;
+    const amounts=[...new Set(visibleDays.flatMap(day=>day.minutesTokens&&day.minutesTokens>0?[day.minutesTokens]:[]))].sort((a,b)=>a-b);
+    const levels=new Map(amounts.map((amount,index)=>[amount,amounts.length===1?4:1+Math.floor(index*3/(amounts.length-1))]));
+
+    const minGap=isFullYear?3:2;
+    const monthPositions:{day:Day;startCol:number;isEnd:boolean}[]=[];
+    let lastCol=-minGap;
+    for(let index=0;index<visibleDays.length;index+=1){
+      const day=visibleDays[index];
+      if(index!==0&&!day.day.endsWith('-01'))continue;
+      const col=Math.floor((offset+index)/7);
+      if(col-lastCol>=minGap||(col>=columns-2&&col-lastCol>=2)){
+        const startCol=Math.min(col+1,Math.max(1,columns-1));
+        monthPositions.push({day,startCol,isEnd:col+1>=columns-1});
+        lastCol=col;
+      }
+    }
+
+    let activeDays=0,streakDays=0;
+    let peakDay:Day|null=null;
+    for(const day of visibleDays){
+      const tokens=day.minutesTokens;
+      if(tokens&&tokens>0){
+        activeDays+=1;
+        if(!peakDay||tokens>(peakDay.minutesTokens||0))peakDay=day;
+      }
+    }
+    for(let index=visibleDays.length-1;index>=0;index-=1){
+      const tokens=visibleDays[index].minutesTokens;
+      if(tokens&&tokens>0)streakDays+=1;
+      else break;
+    }
+    return {offset,columns,levels,monthPositions,activeDays,streakDays,peakDay,isFullYear};
+  },[visibleDays]);
+
+  if(!visibleDays.length)return null;
+  const latestDay=visibleDays[visibleDays.length-1];
+  const current=visibleDays.find(day=>day.day===selected)||latestDay;
+  const isToday=current.day===latestDay.day;
+
+  return <section className="token-activity" data-range={isFullYear?'year':'compact'} data-mode={isFullYear?'year':'bento'} aria-label="近一年 Token 活动">
+    <header>
+      <div className="token-activity-head-left">
+        <h2>Token 活动</h2>
+        {canToggle&&<div className="token-activity-range" role="tablist" aria-label="热力图时间范围">
+          <button type="button" role="tab" aria-selected={!expanded} onClick={()=>setExpanded(false)}>22 周</button>
+          <button type="button" role="tab" aria-selected={expanded} onClick={()=>setExpanded(true)}>近一年</button>
+        </div>}
+      </div>
+      <output id={id} className="token-activity-readout" aria-live="polite" aria-atomic="true">
+        <time dateTime={current.day}>{current.day}</time>
+        <strong>{value(current)}</strong>
+      </output>
+    </header>
+
+    <div className="token-activity-bento" data-mode={isFullYear?'year':'bento'}>
+      <div className="token-activity-matrix-col">
+        <div className="token-activity-shell">
+          <div className="token-activity-weekdays" aria-hidden="true">
+            <span></span><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span>
+          </div>
+          <div className="token-activity-main">
+            <div className="token-activity-months" style={{gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`}} aria-hidden="true">
+              {monthPositions.map(({day,startCol,isEnd})=><span key={day.day} className={isEnd?'is-end':undefined} style={{gridColumn:columns>1?`${startCol} / span 2`:'1'}}>{Number(day.day.slice(5,7))}月</span>)}
+            </div>
+            <div className="token-activity-calendar" style={{gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`}}>
+              {Array.from({length:offset},(_,i)=><span key={`offset-${i}`} className="token-activity-pad" aria-hidden="true"/>)}
+              {visibleDays.map((day,index)=><button key={day.day} type="button" className="token-activity-day"
+                data-level={day.minutesTokens===null||day.usageIncomplete&&!day.minutesTokens?'unknown':day.minutesTokens===0?0:levels.get(day.minutesTokens)}
+                data-selected={current.day===day.day}
+                aria-label={`${day.day}，${value(day)}`}
+                aria-describedby={id}
+                tabIndex={current.day===day.day?0:-1}
+                onPointerEnter={()=>{if(!keyboard.current)setSelected(day.day);}}
+                onPointerMove={event=>{if(event.movementX||event.movementY){keyboard.current=false;setSelected(day.day);}}}
+                onClick={()=>{keyboard.current=false;setSelected(day.day);}}
+                onFocus={()=>{keyboard.current=true;setSelected(day.day);}}
+                onKeyDown={event=>{
+                  const delta=({ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1,Home:-index,End:visibleDays.length-1-index} as Record<string,number>)[event.key];
+                  if(delta===undefined)return;
+                  event.preventDefault();
+                  keyboard.current=true;
+                  const next=Math.max(0,Math.min(visibleDays.length-1,index+delta));
+                  const cell=event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button')[next];
+                  cell?.focus({preventScroll:true});
+                }}/>)}
+            </div>
+          </div>
+        </div>
+        <div className="token-activity-legend" aria-label="颜色越深表示消耗越多">
+          <span>少</span>{[0,1,2,3,4].map(level=><i key={level} data-level={level}/>)}<span>多</span>
+        </div>
+      </div>
+
+      {!isFullYear&&<aside className="token-activity-aside" aria-hidden="true">
+        <div className="token-aside-head">
+          <strong className="token-aside-date">{current.day}</strong>
+          <span className={`token-aside-badge${isToday?' is-today':''}`} data-today={isToday}>{isToday?'今日':'已选'}</span>
+        </div>
+        <div className="token-aside-primary">
+          <div className="token-aside-value">{value(current)}</div>
+          {current.usageIncomplete&&<span className="token-aside-meta">{current.minutesTokens?'含未上报请求':'未记录用量'}</span>}
+        </div>
+        <div className="token-aside-stats">
+          <div className="token-aside-stat">
+            <small>活跃天数</small>
+            <strong>{activeDays} 天</strong>
+            <span>连续 {streakDays} 天</span>
+          </div>
+          <div className="token-aside-stat">
+            <small>峰值单日</small>
+            <strong>{peakDay?compactAmount(peakDay):'—'}</strong>
+            <span>{peakDay?peakDay.day.slice(5):'暂无记录'}</span>
+          </div>
+        </div>
+      </aside>}
+    </div>
   </section>;
 }

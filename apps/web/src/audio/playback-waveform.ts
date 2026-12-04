@@ -31,3 +31,9 @@ export function waveformSeekTime(clientX: number, left: number, width: number, d
   if (![clientX, left, width, duration].every(Number.isFinite) || width <= 0 || duration <= 0) return 0;
   return Math.max(0, Math.min(1, (clientX - left) / width)) * duration;
 }
+
+/** Compute clamped sub-pixel playback progress percentage in [0, 100]. */
+export function waveformProgress(position: number, duration: number): number {
+  if (!Number.isFinite(position) || !Number.isFinite(duration) || duration <= 0) return 0;
+  return Math.max(0, Math.min(100, (position / duration) * 100));
+}

@@ -11,10 +11,10 @@ export function storageSize(bytes: number) {
 
 export function AccountStorageUsageView({ usage, compact = false }: { usage: AccountStorageUsage; compact?: boolean }) {
   const used = usage.meetings + usage.audio;
-  const meetings = Math.min(100, usage.meetings / usage.quota * 100);
-  const audio = Math.min(100 - meetings, usage.audio / usage.quota * 100);
+  const meetings = usage.quota > 0 ? Math.min(100, usage.meetings / usage.quota * 100) : 0;
+  const audio = usage.quota > 0 ? Math.min(100 - meetings, usage.audio / usage.quota * 100) : 0;
   const Group = compact ? 'span' : 'div';
-  return <Group className="account-storage">
+  return <Group className={compact ? 'account-storage is-compact' : 'account-storage'}>
     <Group className="storage-total">
       <span>{compact ? '同步存储' : '已用空间'}</span>
       <strong>{storageSize(used)} <small>/ {storageSize(usage.quota)}</small></strong>
@@ -22,8 +22,8 @@ export function AccountStorageUsageView({ usage, compact = false }: { usage: Acc
     <Group className="storage-meter" role="meter" aria-label="同步存储用量" aria-valuemin={0}
       aria-valuemax={usage.quota} aria-valuenow={Math.min(used, usage.quota)}
       aria-valuetext={`${storageSize(used)}，共 ${storageSize(usage.quota)}`}>
-      <span className="storage-meetings" style={{ width: `${meetings}%` }}/>
-      <span className="storage-audio" style={{ width: `${audio}%` }}/>
+      {usage.meetings > 0 && <span className="storage-meetings" style={{ width: `${meetings}%` }}/>}
+      {usage.audio > 0 && <span className="storage-audio" style={{ width: `${audio}%` }}/>}
     </Group>
     {!compact && <dl className="storage-breakdown">
       <div><dt className="storage-meetings">会议与纪要</dt><dd>{storageSize(usage.meetings)}</dd></div>

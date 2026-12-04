@@ -1,9 +1,9 @@
 .app-shell { background: var(--bg); }
 .app-shell > .workspace { background: var(--bg); border: 0; border-radius: 0; box-shadow: none; }
 .app-shell > .v10-sidebar {
-  padding: 12px;
+  padding: 13px;
   background: var(--page);
-  border-radius: var(--r-sheet);
+  border-radius: var(--r-shell);
   box-shadow: var(--studio-shadow);
 }
 .app-shell .v10-sidebar .rail-brand { margin-bottom: 8px; }
@@ -11,21 +11,42 @@
 .app-shell .v10-sidebar .new-record {
   min-height: 36px;
   border: 0;
-  border-radius: 12px;
-  background: var(--bg);
-  box-shadow: none;
+  border-radius: var(--r-item);
+  background: var(--lg-btn-bg);
+  box-shadow: var(--lg-btn-shadow);
+  transition: transform 150ms var(--studio-spring-snappy), background 140ms ease, box-shadow 160ms ease;
 }
-.app-shell .v10-sidebar .new-record { background: var(--panel-2); color: var(--ink-1); }
-.app-shell .v10-sidebar .record-row { min-height: 52px; padding: 8px 9px; border: 0; }
+.app-shell .v10-sidebar .workspace-picker-card:hover,
+.app-shell .v10-sidebar .new-record:hover {
+  background: var(--lg-btn-hover);
+  box-shadow: var(--lg-btn-shadow-hover);
+}
+.app-shell .v10-sidebar .new-record { border-radius: var(--r-pill); color: var(--ink-1); }
+.app-shell .v10-sidebar .new-record:active { transform: scale(0.96); }
+.app-shell .v10-sidebar .workspace-picker-card:has(.select-trigger[aria-expanded=true]) {
+  box-shadow: 0 0 0 2.5px var(--brand-soft);
+}
+.app-shell .v10-sidebar .record-row { min-height: 50px; padding: 8px 10px; border: 0; border-radius: var(--r-item); transition: background-color 140ms ease, transform 150ms var(--studio-spring-snappy), box-shadow 150ms ease; }
 .app-shell .v10-sidebar .record-row .record-icon { background: transparent; width: 22px; }
 .app-shell .v10-sidebar .record-duration-pill { background: transparent; color: var(--ink-3); }
 .app-shell .v10-sidebar .project-navigation > .button {
   background: transparent;
   border: 0;
+  border-radius: var(--r-item);
   box-shadow: none;
+  transition: background-color 140ms ease, color 140ms ease, transform 150ms var(--studio-spring-snappy), box-shadow 150ms ease;
 }
-.app-shell .v10-sidebar :is(.record-row, .project-navigation > .button):is(:hover, [aria-current=page]) {
-  background: var(--bg);
+.app-shell .v10-sidebar :is(.record-row, .project-navigation > .button):hover {
+  background: var(--bg-subtle-hover);
+  color: var(--ink-1);
+}
+.app-shell .v10-sidebar :is(.record-row, .project-navigation > .button):active {
+  transform: scale(0.975);
+}
+.app-shell .v10-sidebar :is(.record-row.selected, .record-row[aria-current=page], .project-navigation > .button[aria-current=page]) {
+  background: var(--lg-lens);
+  color: var(--ink-1);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), var(--lg-shadow-lens);
 }
 
 .app-shell .workspace .record-header-host { padding-inline: 16px; }
@@ -65,55 +86,84 @@
   justify-self: end;
   justify-content: flex-end;
   flex-wrap: wrap;
-  padding: 3px;
-  border-radius: 24px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--r-pill);
 }
 .meeting-glass-actions .meeting-views-slot { flex: none; min-height: 0; }
 .meeting-glass-actions .meeting-views-slot[aria-hidden=true] { display: none; }
 .meeting-glass-topbar :is(.meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .minutes-document-actions .button) {
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: transparent;
   color: var(--ink-2);
   min-width: 34px;
-  min-height: 36px;
-  padding: 4px 8px;
+  min-height: 34px;
+  padding: 4px 9px;
   box-shadow: none;
+  transition: transform 150ms var(--studio-spring-snappy), background 140ms ease, color 140ms ease, box-shadow 150ms ease;
 }
 .meeting-glass-topbar .meeting-icon > span { font-size: .8125rem; }
-.meeting-glass-topbar :is(.meeting-icon, .meeting-sidebar-toggle, .mobile-navigation):hover {
-  background: var(--panel-2);
+.meeting-glass-topbar :is(.meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .minutes-document-actions .button):hover {
+  background: var(--lg-menu-hover);
   color: var(--ink-1);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 2px 6px -3px rgba(18, 20, 26, 0.10);
+}
+.meeting-glass-topbar :is(.meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .minutes-document-actions .button):active {
+  transform: scale(0.96);
 }
 .meeting-glass-topbar .meeting-views-slot .select-trigger {
-  min-height: 36px;
-  padding: 4px 8px;
+  min-height: 34px;
+  padding: 4px 9px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: transparent;
+  box-shadow: none;
   font-size: .8125rem;
+}
+.meeting-glass-topbar .meeting-views-slot .select-trigger:hover {
+  background: var(--lg-menu-hover);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 2px 6px -3px rgba(18, 20, 26, 0.10);
 }
 .meeting-glass-topbar .minutes-document-actions { margin: 0; }
 .meeting-glass-topbar .meeting-more-actions {
   position: fixed;
   inset: auto;
   margin: 0;
-  width: min(228px, calc(100vw - 32px));
+  width: min(232px, calc(100vw - 32px));
   max-height: calc(100dvh - 76px);
   padding: 6px;
-  border-radius: 16px;
+  border: 0;
+  border-radius: var(--r-card);
   overflow: auto;
 }
 .meeting-glass-topbar .meeting-more-actions:popover-open { display: grid; gap: 2px; }
 .meeting-glass-topbar .meeting-more-actions > .button {
   justify-content: flex-start;
-  gap: 8px;
-  border-radius: 10px;
-  min-height: 40px;
-  padding: 8px 10px;
+  gap: 9px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  box-shadow: none;
+  min-height: 36px;
+  padding: 7px 10px;
+  transition: background 120ms ease, color 120ms ease, box-shadow 140ms ease, transform 140ms var(--studio-spring-snappy);
+}
+.meeting-glass-topbar .meeting-more-actions > .button:hover:not(:disabled) {
+  background: var(--lg-menu-hover);
+  color: var(--ink-1);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 2px 8px -4px rgba(18, 20, 26, 0.11);
+}
+.meeting-glass-topbar .meeting-more-actions > .button:active:not(:disabled) { transform: scale(0.975); }
+.meeting-glass-topbar .meeting-more-actions hr {
+  border: 0;
+  height: 1px;
+  margin: 5px 8px;
+  background: linear-gradient(90deg, transparent 0%, var(--hairline) 24%, var(--hairline) 76%, transparent 100%);
 }
 .meeting-glass-topbar .meeting-more-actions .live-dot { order: 1; position: static; }
-.meeting-glass-topbar .meeting-more-actions button:last-child:not(:disabled) { color: var(--bad); }
+.meeting-glass-topbar .meeting-more-actions button:last-child:not(:disabled) { color: var(--down); }
+.meeting-glass-topbar .meeting-more-actions button:last-child:hover:not(:disabled) { background: var(--down-soft); color: var(--down); box-shadow: none; }
 .meeting-topbar-start .meeting-sidebar-toggle { flex: none; }
 
 .app-shell .workspace .meeting-heading-row {
@@ -128,17 +178,26 @@
   gap: 8px;
 }
 .app-shell .meeting-heading-title .record-title h1 {
-  font-size: 1.8rem;
-  font-weight: 650;
+  font-size: clamp(1.45rem, 2.3vw, 1.85rem);
+  font-weight: 700;
   line-height: 1.26;
+  letter-spacing: -0.025em;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .app-shell .workspace .meeting-heading-row > .record-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  margin: 6px 0 0;
+  margin: 8px 0 0;
+}
+.app-shell .workspace .meeting-heading-row > .record-meta :is(.record-start, .record-duration) {
+  background: transparent;
+  color: var(--ink-3);
+  padding: 2px 4px;
+  border: 0;
+  font-weight: 500;
 }
 .app-shell .workspace-scroll.record-reading {
   width: 100%;
@@ -166,8 +225,8 @@
   background: var(--branch-color);
 }
 .app-shell .minutes-tree.is-compact .branch-node:not(.branch-table) {
-  background: color-mix(in srgb, var(--panel-2) 74%, var(--bg));
-  border-radius: 12px;
+  background: var(--bg-surface-1);
+  border-radius: var(--r-item);
 }
 .app-shell .minutes-tree.is-compact .minutes-branch > h4 > small { display: none; }
 .app-shell .notes-workbench .notes-toolbar { gap: 8px; }
@@ -208,16 +267,23 @@
   gap: 4px;
   padding: 4px;
   border: 0;
-  border-radius: 20px;
-  background: var(--panel-2);
+  border-radius: var(--r-pill);
+  background: var(--lg-track);
 }
-.app-shell :is(.surface-tabs, .context-tabs) > button {
+.app-shell :is(.surface-tabs, .context-tabs, .studio-section-tabs, .meeting-navigation) > button,
+.app-shell .account-navigation > button {
   border: 0;
-  border-radius: 16px;
+  border-radius: var(--r-pill);
+  font-weight: 560;
 }
-.app-shell :is(.surface-tabs, .context-tabs) > button[aria-current=page] {
-  background: var(--bg);
-  box-shadow: var(--studio-shadow);
+.app-shell :is(.surface-tabs, .context-tabs, .studio-section-tabs, .meeting-navigation) > button[aria-current=page],
+.app-shell .account-navigation > button[aria-current=page] {
+  font-weight: 560;
+}
+.app-shell :is(.surface-tabs, .context-tabs):not(.account-navigation) > button[aria-current=page] {
+  background: var(--lg-lens);
+  color: var(--ink-1);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), var(--lg-shadow-lens);
 }
 
 @media (min-width: 801px) {
@@ -296,18 +362,28 @@
 .app-shell .workspace:is(.showing-record,.showing-settings) > .studio-page-topbar { display: none; }
 .studio-page-topbar .studio-page-tools {
   display: flex;
-  padding: 3px;
-  border-radius: 999px;
-  border: 1px solid var(--studio-rim);
-  box-shadow: var(--studio-shadow);
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--r-pill);
+  border: 0;
+  box-shadow: var(--lg-shadow), var(--lg-menu-edge);
 }
 .studio-page-topbar :is(.studio-page-tools > .button, .meeting-sidebar-toggle) {
-  min-height: 36px;
-  padding: 4px 9px;
+  min-height: 32px;
+  padding: 4px 10px;
   background: transparent;
   border: 0;
   box-shadow: none;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
+  transition: transform 150ms var(--studio-spring-snappy), background 140ms ease, color 140ms ease, box-shadow 150ms ease;
+}
+.studio-page-topbar :is(.studio-page-tools > .button, .meeting-sidebar-toggle):hover {
+  background: var(--lg-menu-hover);
+  color: var(--ink-1);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 2px 6px -3px rgba(18, 20, 26, 0.10);
+}
+.studio-page-topbar :is(.studio-page-tools > .button, .meeting-sidebar-toggle):active {
+  transform: scale(0.96);
 }
 .studio-page-topbar .workbench-page-identity .brand-mark { width: 26px; height: 26px; }
 .app-shell .workspace .workspace-surface, .app-shell .directory-gallery { width: min(100%, var(--studio-stage-w)); margin-inline: auto; }
@@ -337,15 +413,17 @@
 .studio-meta { background: var(--accent-soft); color: var(--accent); }
 .app-shell .v10-sidebar .sidebar-projects { margin-block: 14px 4px; }
 .app-shell .v10-sidebar .new-record { justify-content: flex-start; }
-.studio-record-dot { width: 8px; height: 8px; border-radius: 50%; background: #ba3939; flex: none; }
-.app-shell .directory-gallery .directory-grid > button { border-color: transparent; background: var(--panel-2); box-shadow: none; }
-.app-shell .directory-gallery .directory-grid > button:hover { background: var(--accent-soft); }
+.studio-record-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--rec-live, #e0483e); box-shadow: 0 0 0 3px color-mix(in srgb, var(--rec-live, #e0483e) 22%, transparent); flex: none; }
+.app-shell .directory-gallery .directory-grid > button { border: 0; border-radius: var(--r-card); background: var(--bg-surface-1); box-shadow: none; transition: transform 180ms var(--studio-spring), background-color 140ms ease; }
+.app-shell .directory-gallery .directory-grid > button:hover { background: var(--bg-surface-2); transform: translateY(-2px); }
+.app-shell .directory-gallery .directory-grid > button:active { transform: scale(0.985); }
 .app-shell .workspace-home[data-view=overview] > .studio-overview-chart {
   max-width: none;
-  padding: 20px;
-  margin: 0 0 12px;
-  border-radius: 16px;
-  background: var(--panel-2);
+  padding: 20px 22px;
+  margin: 0 0 16px;
+  border: 0;
+  border-radius: var(--r-card);
+  background: var(--bg-surface-1);
 }
 .studio-overview-chart header span { font-size: .8125rem; color: var(--ink-2); }
 .studio-overview-chart .week-bars { height: 176px; gap: 10px; padding: 8px 0 0; }
@@ -371,7 +449,9 @@
 .app-shell .workspace-home[data-view=meetings] .studio-meeting-table { margin: 0; padding: 0; border: 0; }
 .app-shell .studio-meeting-table .meeting-table-head { grid-template-columns: minmax(115px,1fr) minmax(76px,140px) 100px 64px; }
 .app-shell .studio-meeting-table .meeting-table-row { grid-template-columns: 32px minmax(0,1fr) minmax(76px,140px) 100px 64px; }
-.app-shell .studio-meeting-table :is(.meeting-table-row,.meeting-table-head) { gap: 8px; padding: 8px 0; border: 0; border-bottom: 1px solid var(--studio-rim); border-radius: 0; background: transparent; }
+.app-shell .studio-meeting-table :is(.meeting-table-row,.meeting-table-head) { gap: 8px; padding: 9px 10px; margin-inline: -10px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--hairline) 65%, transparent); border-radius: 0; background: transparent; transition: background-color 140ms ease, border-color 140ms ease; }
+.app-shell .studio-meeting-table .meeting-table-row:last-child { border-bottom-color: transparent; }
+.app-shell .studio-meeting-table .meeting-table-row:hover { background: var(--bg-subtle); border-bottom-color: transparent; border-radius: var(--r-control); }
 .studio-workspace-chip { white-space: nowrap; justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .app-shell .studio-meeting-table .meeting-table-meta small { padding: 0; background: transparent; font: .8125rem var(--mono); }
 
@@ -386,8 +466,8 @@
 .app-shell .meeting-agent-center > .studio-page-title { margin: 16px 0; }
 .app-shell .meeting-agent-center .ma-capability,
 .app-shell .settings-page .settings-section:not(.provider-settings-surface),
-.app-shell .workbench-context.is-open .context-item { border: 0; border-radius: 14px; background: var(--panel-2); box-shadow: none; }
-.app-shell .workbench-context.is-open .context-item { padding: 12px; margin-bottom: 8px; }
+.app-shell .workbench-context.is-open .context-item { border: 0; border-radius: var(--r-card); background: var(--bg-surface-1); box-shadow: none; }
+.app-shell .workbench-context.is-open .context-item { padding: 13px 14px; margin-bottom: 8px; border-radius: var(--r-item); background: color-mix(in srgb, var(--bg-elev) 84%, transparent); box-shadow: var(--elev-tile-shadow); }
 .app-shell .settings-page :is(.surface-heading,.settings-pages) { width: min(100%,var(--studio-stage-w)); margin-inline: auto; }
 .app-shell .settings-page > .studio-section-tabs { margin-inline: max(0px,calc((100% - var(--studio-stage-w))/2)) auto; }
 .app-shell .workbench-context .context-tabs { width: 100%; margin-bottom: 10px; }
@@ -403,10 +483,11 @@
 .meeting-search-result small { color: var(--ink-2); overflow-wrap: anywhere; }
 
 .app-shell .minutes-tree .citations > button[aria-pressed=true] { background: var(--branch-color); color: var(--bg); }
-.studio-inline-quote { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; flex-basis: 100%; border-inline-start: 2px solid var(--branch-line); padding-inline-start: 10px; }
-.studio-inline-quote blockquote { flex: 1 1 220px; margin: 5px 0; color: var(--ink-2); font-size: .875rem; line-height: 1.6; overflow-wrap: anywhere; }
-.studio-inline-quote > span { font-size: .75rem; color: var(--ink-3); }
-.app-shell .studio-inline-quote > .button { min-height: 32px; padding: 3px 7px; }
+.studio-inline-quote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; flex-basis: 100%; margin: 6px 0 4px; padding: 10px 14px; border: 0; border-radius: var(--r-item); background: color-mix(in srgb, var(--branch-color, var(--accent)) 6%, var(--bg-surface-2)); }
+.studio-inline-quote blockquote { flex: 1 1 220px; margin: 0; color: var(--ink-2); font-size: .875rem; line-height: 1.62; overflow-wrap: anywhere; }
+.studio-inline-quote > span { font-size: .75rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.app-shell .studio-inline-quote > .button { min-height: 28px; padding: 3px 10px; border-radius: var(--r-pill); background: var(--bg-elev); color: var(--brand, var(--accent)); font-size: .75rem; font-weight: 600; box-shadow: none; }
+.app-shell .studio-inline-quote > .button:hover { background: var(--brand-soft); }
 .app-shell .notes-workbench .notes-toolbar { height: auto; flex-wrap: wrap; }
 .studio-note-formats { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-end: auto; }
 .studio-note-formats .button { min-height: 35px; padding: 4px 8px; }
@@ -455,7 +536,7 @@
 .studio-folder-card-head { display: flex; justify-content: space-between; align-items: center; width: 100%; }
 .studio-folder-card-head svg { color: var(--accent); }
 .studio-record-stage .studio-page-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin: 24px 0 16px; }
-.studio-record-card { display: grid; gap: 20px; padding: clamp(18px,4vw,32px); border-radius: 22px; background: #17181b; color: #f4f4f5; }
+.studio-record-card { display: grid; gap: 20px; padding: clamp(18px,4vw,32px); border: 0; border-radius: var(--r-shell); background: linear-gradient(164deg, #1d2027 0%, #14161b 100%); color: #f3f3f4; box-shadow: 0 24px 56px -18px rgba(5, 6, 9, 0.42), inset 0 1.25px 0 rgba(255, 255, 255, 0.18), inset 0 -0.5px 0 rgba(5, 6, 9, 0.40); }
 .studio-record-status, .studio-record-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .studio-record-timer { font: 2.8rem var(--mono); }
 .studio-record-meter { height: 32px; background: linear-gradient(transparent 48%,#ffffff38 48% 51%,transparent 51%); }
@@ -490,9 +571,10 @@
   margin: 0 auto 12px;
   padding: 16px 20px;
   border: 0;
-  border-radius: 20px;
-  background: #17181b;
-  color: #f4f4f5;
+  border-radius: var(--r-sheet);
+  background: linear-gradient(164deg, #1d2027 0%, #14161b 100%);
+  color: #f3f3f4;
+  box-shadow: 0 20px 48px -16px rgba(5, 6, 9, 0.38), inset 0 1.25px 0 rgba(255, 255, 255, 0.16);
 }
 .app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls :is(.capture-status p,.controls-status,.capture-action-label) {
   color: #dedee1;
@@ -507,14 +589,18 @@
   bottom: 111px;
 }
 .app-shell .meeting-header .meeting-glass-actions .meeting-icon[aria-expanded=true],
-.app-shell .workbench-topbar .studio-page-tools .button[aria-expanded=true] { background: var(--accent-soft); color: var(--accent); }
+.app-shell .workbench-topbar .studio-page-tools .button[aria-expanded=true] {
+  background: var(--brand-soft);
+  color: var(--brand);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .workbench-context.is-open.liquid-sheet { animation: studio-sheet-in 180ms var(--studio-ease-out); }
-  .meeting-more-actions:popover-open { animation: studio-menu-in 145ms var(--studio-ease-out); }
+  .meeting-more-actions:popover-open { animation: studio-menu-in 165ms var(--studio-spring-snappy); }
 }
 @keyframes studio-sheet-in { from { opacity: 0; transform: translateX(12px); } }
-@keyframes studio-menu-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes studio-menu-in { from { opacity: 0; transform: translateY(-5px) scale(0.96); } }
 
 
 @media (min-width: 801px) {
@@ -538,14 +624,225 @@
   .app-shell .settings-page .provider-module {
     margin: 0;
     padding: 20px 22px;
+    border: 0;
     border-radius: var(--r-card);
-    background: var(--panel-2);
+    background: var(--bg-surface-1);
   }
   .app-shell .settings-page .provider-module-fields { padding: 0; background: transparent; }
   .app-shell .settings-page .provider-module-asr { grid-template-columns: minmax(0,1fr); }
   .app-shell .settings-page .provider-module-asr .settings-heading-row { justify-content: space-between; }
   .app-shell .settings-page .provider-module-asr .provider-module-fields > label {
     display: grid; gap: 8px; font-size: 13px; font-weight: 560;
+  }
+
+  /* v5.3 tactile glass pills & lifted borderless inputs (low specificity via :where so component buttons keep full ownership) */
+  :is(.app-shell, .modal) .button:where(:not(.ghost, .primary, .danger, .meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .context-close, .modal-close, .toast-dismiss)) {
+    border: 0;
+    border-radius: var(--r-pill);
+    background: var(--lg-btn-bg);
+    box-shadow: var(--lg-btn-shadow);
+    color: var(--ink-1);
+    transition: transform 155ms var(--studio-spring-snappy), background 140ms ease, color 140ms ease, box-shadow 160ms ease;
+  }
+  :is(.app-shell, .modal) .button:where(:not(.ghost, .primary, .danger, .meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .context-close, .modal-close, .toast-dismiss)):hover:not(:disabled) {
+    background: var(--lg-btn-hover);
+    box-shadow: var(--lg-btn-shadow-hover);
+    color: var(--ink-1);
+  }
+  :is(.app-shell, .modal) .button:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+  /* Keep nav, menu, topbar cluster, formatting, and dark recording stage buttons on their specialized surfaces */
+  .app-shell .v10-sidebar .project-navigation > .button,
+  .app-shell .v10-sidebar .rail-top-actions .button,
+  .app-shell .v10-sidebar .rail-system-tools .button,
+  .studio-page-topbar .studio-page-tools > .button,
+  .meeting-glass-topbar .meeting-more-actions > .button,
+  .meeting-glass-topbar .minutes-document-actions .button,
+  .app-shell .studio-note-formats .button {
+    background: transparent;
+    box-shadow: none;
+    color: var(--ink-2);
+  }
+  .app-shell .v10-sidebar .project-navigation > .button {
+    border-radius: var(--r-item);
+  }
+  .app-shell .v10-sidebar .project-navigation > .button:hover:not(:disabled),
+  .app-shell .v10-sidebar .rail-top-actions .button:hover:not(:disabled),
+  .app-shell .v10-sidebar .rail-system-tools .button:hover:not(:disabled),
+  .app-shell .studio-note-formats .button:hover:not(:disabled) {
+    background: var(--bg-subtle-hover);
+    box-shadow: none;
+    color: var(--ink-1);
+  }
+  .app-shell .v10-sidebar .project-navigation > .button[aria-current=page] {
+    background: var(--lg-lens);
+    color: var(--ink-1);
+    box-shadow: inset 0 1px 0 var(--lg-rim-top), var(--lg-shadow-lens);
+  }
+  .studio-page-topbar .studio-page-tools > .button:hover:not(:disabled),
+  .meeting-glass-topbar .meeting-more-actions > .button:hover:not(:disabled),
+  .meeting-glass-topbar .minutes-document-actions .button:hover:not(:disabled) {
+    background: var(--lg-menu-hover);
+    color: var(--ink-1);
+    box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 2px 8px -4px rgba(18, 20, 26, 0.11);
+  }
+  .app-shell .workbench-topbar .studio-page-tools .button[aria-expanded=true] {
+    background: var(--brand-soft);
+    color: var(--brand);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+  .meeting-glass-topbar .meeting-more-actions > .button {
+    border-radius: var(--r-control);
+  }
+  .meeting-glass-topbar .meeting-more-actions > button:last-child:not(:disabled) {
+    color: var(--down);
+  }
+  .meeting-glass-topbar .meeting-more-actions > button:last-child:hover:not(:disabled) {
+    background: var(--down-soft);
+    color: var(--down);
+    box-shadow: none;
+  }
+  .app-shell .studio-inline-quote > .button {
+    background: var(--bg-elev);
+    color: var(--brand, var(--accent));
+    box-shadow: var(--elev-tile-shadow);
+  }
+  .app-shell .studio-inline-quote > .button:hover:not(:disabled) {
+    background: var(--brand-soft);
+    color: var(--brand, var(--accent));
+    box-shadow: none;
+  }
+  .app-shell .studio-record-card .button:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+    color: #f3f3f4;
+    box-shadow: none;
+  }
+  .app-shell .studio-record-card .button:not(:disabled):hover {
+    background: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+    box-shadow: none;
+  }
+  .app-shell .studio-record-card .button.primary {
+    background: #f3f3f4;
+    background-image: none;
+    color: #121315;
+    box-shadow: none;
+  }
+  .app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .button:not(.primary):not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+    color: #f3f3f4;
+    box-shadow: none;
+  }
+  .app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .button:not(.primary):not(:disabled):hover {
+    background: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+  }
+  :is(.app-shell, .modal) .button:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    box-shadow: none;
+    transform: none;
+  }
+  :is(.app-shell, .modal) .button.primary {
+    border: 0;
+    border-radius: var(--r-pill);
+    background-color: var(--brand);
+    background-image: linear-gradient(180deg, color-mix(in srgb, var(--brand-bright) 92%, #ffffff 8%) 0%, var(--brand) 100%);
+    color: var(--on-accent);
+    font-weight: 600;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      0 8px 20px -7px color-mix(in srgb, var(--brand) 48%, transparent),
+      0 2px 5px -2px color-mix(in srgb, var(--brand) 26%, transparent);
+    transition: transform 155ms var(--studio-spring-snappy), background 140ms ease, box-shadow 160ms ease;
+  }
+  :is(.app-shell, .modal) .button.primary:hover:not(:disabled) {
+    background-color: var(--brand-bright);
+    background-image: linear-gradient(180deg, color-mix(in srgb, var(--brand-bright) 96%, #ffffff 4%) 0%, var(--brand-bright) 100%);
+    color: var(--on-accent);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.34),
+      0 10px 24px -6px color-mix(in srgb, var(--brand) 54%, transparent);
+  }
+  :is(.app-shell, .modal) .button.ghost {
+    border: 0;
+    border-radius: var(--r-pill);
+    background: transparent;
+    box-shadow: none;
+  }
+  :is(.app-shell, .modal) .button.ghost:hover:not(:disabled) {
+    background: var(--bg-subtle-hover);
+    color: var(--ink-1);
+  }
+  :is(.app-shell, .modal) .button.danger {
+    border: 0;
+    border-radius: var(--r-pill);
+    background: var(--down-soft);
+    color: var(--down);
+    box-shadow: none;
+  }
+  :is(.app-shell, .modal) .button.danger:hover:not(:disabled) {
+    background: var(--down);
+    color: #ffffff;
+    box-shadow: 0 8px 18px -6px color-mix(in srgb, var(--down) 45%, transparent);
+  }
+  .app-shell .settings-page .settings-heading-row {
+    border-top-color: var(--hairline);
+  }
+
+  :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, .select-trigger) {
+    border: 0;
+    border-radius: var(--r-control);
+    background: var(--bg-input);
+    box-shadow: var(--input-shadow);
+    transition: box-shadow 150ms ease, background-color 140ms ease;
+  }
+  :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, .select-trigger):hover:not(:disabled):not([aria-disabled=true]) {
+    box-shadow: var(--input-shadow-hover);
+  }
+  :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea):focus {
+    box-shadow: 0 0 0 2.5px var(--brand-soft);
+    outline: none;
+  }
+  /* Keep embedded search/picker fields borderless & shadowless inside their enclosing pill */
+  :is(.app-shell, .modal) :is(.search-box input, .meeting-search-field input, .studio-library-search input, .knowledge-search input, .workspace-picker-card .select-trigger, .meeting-views-slot .select-trigger) {
+    background: transparent;
+    box-shadow: none;
+  }
+  :is(.app-shell, .modal) :is(.search-box input, .meeting-search-field input, .studio-library-search input, .knowledge-search input):is(:hover, :focus) {
+    box-shadow: none;
+  }
+  .app-shell .workspace .search-box.topbar-search,
+  .app-shell .studio-library-search,
+  .app-shell .knowledge-search,
+  .modal .meeting-search-field {
+    border: 0;
+    background: var(--bg-input);
+    box-shadow: var(--input-shadow);
+  }
+  .app-shell .workspace .search-box.topbar-search:focus-within,
+  .app-shell .studio-library-search:focus-within,
+  .app-shell .knowledge-search:focus-within,
+  .modal .meeting-search-field:focus-within {
+    outline: none;
+    box-shadow: 0 0 0 2.5px var(--brand-soft);
+  }
+  :root[data-studio-opaque] :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, .select-trigger) {
+    border: 1px solid var(--hairline-strong);
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.app-shell, .modal) .button:active:not(:disabled) { transform: none; }
+}
+
+@media (forced-colors: active) {
+  :is(.app-shell, .modal) .button,
+  :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, .select-trigger) {
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
   }
 }
 

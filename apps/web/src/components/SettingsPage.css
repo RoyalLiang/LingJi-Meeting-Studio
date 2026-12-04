@@ -1,0 +1,39 @@
+/* Settings Zero-Jump Tab Switching & Stable Persistent Header */
+.settings-page > .surface-heading {
+  flex: none;
+  min-height: 60px;
+  align-items: center;
+}
+.settings-page > .surface-heading .surface-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+.settings-page .settings-action-slot {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+}
+.settings-page > .studio-section-tabs {
+  flex: none;
+}
+.settings-page > .settings-pages {
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+@keyframes settings-tab-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .settings-page .settings-tab-panel:not([hidden]) {
+    animation: settings-tab-fade 160ms ease both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-page .settings-tab-panel:not([hidden]) {
+    animation: none;
+  }
+}

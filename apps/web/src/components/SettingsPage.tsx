@@ -3,8 +3,8 @@ import { Brand } from './Brand';
 import { ModuleConnectionCheck } from './ModuleConnectionCheck';
 import { api } from '../api';
 import { traceEnabled, setTraceEnabled } from '../telemetry';
-import { lazy, Suspense, useCallback, useRef, useState } from 'react';
-import { ArrowLeft, Translate, WarningCircle } from '@phosphor-icons/react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Translate } from '@phosphor-icons/react';
 import type { Bootstrap, RecordDetail } from '../model';
 import type { useClientUpdates } from '../useClientUpdates';
 import { NetworkSettings } from './NetworkSettings';
@@ -15,6 +15,7 @@ import { TranslationSettings } from './TranslationSettings';
 import { ClientUpdatesPanel, ClientVersion } from './ClientUpdates';
 import { Select } from './Select';
 import { Button } from './ui';
+import './SettingsPage.css';
 const AudioBackupSettings=lazy(()=>import('./AudioBackupSettings').then(module=>({default:module.AudioBackupSettings})));
 const tabs = [['models','模型与转录'], ['audio','音频与原音'], ['vocabulary','词表与翻译'], ['updates','更新与诊断']] as const;
 const settingsTabs = tabs.map(([id,label])=>({id,label}));
@@ -23,6 +24,7 @@ type Props={reduceTransparency?:boolean;setReduceTransparency?:(value:boolean)=>
 export function SettingsPage({reduceTransparency,setReduceTransparency,tab,setTab,voices,openContext,close,boot,record,recording,busy,updates,saved,language,translated,diagnostics,backup}:Props) {
   const [collectTrace,setCollectTrace]=useState(traceEnabled);
   const [actions,setActions]=useState<HTMLDivElement|null>(null);
+  const pagesRef=useRef<HTMLDivElement|null>(null);
   const vocabularySave=useRef<(()=>Promise<void>)|null>(null);
   const registerVocabulary=useCallback((save:(()=>Promise<void>)|null)=>{vocabularySave.current=save;},[]);
   const backupSave=useRef<(()=>Promise<void>)|null>(null);
@@ -30,13 +32,15 @@ export function SettingsPage({reduceTransparency,setReduceTransparency,tab,setTa
   const networkSave=useRef<(()=>Promise<void>)|null>(null);
   const registerNetwork=useCallback((save:(()=>Promise<void>)|null)=>{networkSave.current=save;},[]);
   const savePendingSettings=useCallback(async()=>{await networkSave.current?.();await backupSave.current?.();await vocabularySave.current?.();},[]);
+  const activeTab=tab==='account'?'models':tab;
+  useEffect(()=>{if(pagesRef.current)pagesRef.current.scrollTop=0;},[activeTab]);
   return <section className="settings-page" aria-label="设置与诊断" onKeyDown={event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open],[role=listbox]:popover-open,[role=menu]:popover-open')){event.preventDefault();close();}}}><header className="surface-heading"><Button variant="ghost" className="settings-back" aria-label="返回工作台" onClick={close}><Brand markOnly/></Button><div><h1>设置</h1></div><div className="surface-actions">{voices&&<Button onClick={voices}>声纹库</Button>}<Button className="context-toggle" onClick={openContext}>配置与使用</Button><div className="settings-action-slot" ref={setActions}/></div></header>
-    <GlassNavigation tabs={settingsTabs} value={tab==='account'?'models':tab} change={setTab} className="studio-section-tabs surface-tabs" label="设置分类"/>
-    <div className={tab==='vocabulary'?'settings-pages settings-language':'settings-pages'}>
-      <div hidden={tab!=='models'&&tab!=='vocabulary'}>{boot.canConfigure?<ProviderSettings section={tab==='vocabulary'?'translation':'models'} saved={saved} actionsTarget={tab==='models'||tab==='vocabulary'?actions:null} beforeSave={savePendingSettings} initialProvider={boot.providers.asrProvider==='doubao-audio-only'?undefined:boot.providers.asrProvider} initialMinutesMode={boot.providers.minutesMode}/>:<p className="muted">当前账户无权修改模型配置。</p>}</div>
-      <div hidden={tab!=='models'}>{boot.canConfigure&&<NetworkSettings registerSave={registerNetwork}/>}</div>
-    <div hidden={tab!=='audio'}><DeviceSettings disabled={recording}/>{boot.canConfigure&&<Suspense fallback={<p role="status">正在加载音频设置…</p>}><AudioBackupSettings registerSave={registerBackup} actionsTarget={tab==='audio'?actions:null}/></Suspense>}{record&&<Button onClick={backup} disabled={busy}>备份待传音频</Button>}</div>
-      <div hidden={tab!=='vocabulary'}><VocabularySettings registerSave={registerVocabulary} actionsTarget={!boot.canConfigure&&tab==='vocabulary'?actions:null}/>{record&&<><section className="settings-section settings-inline"><div className="section-title"><Translate size={19}/><h3>识别语言</h3></div><Select label="当前记录识别语言" readOnly={boot.providers.asrProvider==='sensevoice-local'||busy||['recording','sealed'].includes(record.capture)||record.pendingChunks>0} value={boot.providers.asrProvider==='sensevoice-local'?'auto':record.language} onChange={value=>void language(value)} options={boot.providers.asrProvider==='sensevoice-local'?[{value:'auto',label:'自动识别 · 中英日韩粤'}]:[{value:'auto',label:'自动识别'},{value:'zh',label:'中文'},{value:'en',label:'English'},{value:'ja',label:'日本語'},{value:'ko',label:'한국어'},{value:'yue',label:'粤语'}]}/></section><TranslationSettings key={record.id} recordId={record.id} value={record.translationTarget||''} saved={translated}/></>}</div>
-      <div hidden={tab!=='updates'}><section className="settings-section"><div className="section-title"><h3>客户端更新</h3><ClientVersion updates={updates}/></div><ClientUpdatesPanel updates={updates}/>{setReduceTransparency&&<label className="checkbox-label studio-transparency-option"><input type="checkbox" checked={reduceTransparency} onChange={event=>setReduceTransparency(event.target.checked)}/>降低透明度</label>}</section><section className="settings-section settings-diagnostics"><h3>诊断信息</h3><label><input type="checkbox" checked={collectTrace} onChange={event=>setCollectTrace(setTraceEnabled(event.target.checked))}/> 记录本次会话的性能数据</label><div className="diagnostic-check-actions"><ModuleConnectionCheck label="记录存储服务" revision="record-storage" check={async signal=>{await api('/health','GET',undefined,signal);return '记录服务与存储可访问。';}}/><Button onClick={diagnostics}>导出诊断信息</Button></div></section></div>
+    <GlassNavigation tabs={settingsTabs} value={activeTab} change={setTab} className="studio-section-tabs surface-tabs" label="设置分类"/>
+    <div ref={pagesRef} data-active-tab={activeTab} className={activeTab==='vocabulary'?'settings-pages settings-language':'settings-pages'}>
+      <div className="settings-tab-panel" hidden={activeTab!=='models'&&activeTab!=='vocabulary'}>{boot.canConfigure?<ProviderSettings section={activeTab==='vocabulary'?'translation':'models'} saved={saved} actionsTarget={activeTab==='models'||activeTab==='vocabulary'?actions:null} beforeSave={savePendingSettings} initialProvider={boot.providers.asrProvider==='doubao-audio-only'?undefined:boot.providers.asrProvider} initialMinutesMode={boot.providers.minutesMode}/>:<p className="muted">当前账户无权修改模型配置。</p>}</div>
+      <div className="settings-tab-panel" hidden={activeTab!=='models'}>{boot.canConfigure&&<NetworkSettings registerSave={registerNetwork}/>}</div>
+      <div className="settings-tab-panel" hidden={activeTab!=='audio'}><DeviceSettings disabled={recording}/>{boot.canConfigure&&<Suspense fallback={<p role="status">正在加载音频设置…</p>}><AudioBackupSettings registerSave={registerBackup} actionsTarget={activeTab==='audio'?actions:null}/></Suspense>}{record&&<Button onClick={backup} disabled={busy}>备份待传音频</Button>}</div>
+      <div className="settings-tab-panel" hidden={activeTab!=='vocabulary'}><VocabularySettings registerSave={registerVocabulary} actionsTarget={!boot.canConfigure&&activeTab==='vocabulary'?actions:null}/>{record&&<><section className="settings-section settings-inline"><div className="section-title"><Translate size={19}/><h3>识别语言</h3></div><Select label="当前记录识别语言" readOnly={boot.providers.asrProvider==='sensevoice-local'||busy||['recording','sealed'].includes(record.capture)||record.pendingChunks>0} value={boot.providers.asrProvider==='sensevoice-local'?'auto':record.language} onChange={value=>void language(value)} options={boot.providers.asrProvider==='sensevoice-local'?[{value:'auto',label:'自动识别 · 中英日韩粤'}]:[{value:'auto',label:'自动识别'},{value:'zh',label:'中文'},{value:'en',label:'English'},{value:'ja',label:'日本語'},{value:'ko',label:'한국어'},{value:'yue',label:'粤语'}]}/></section><TranslationSettings key={record.id} recordId={record.id} value={record.translationTarget||''} saved={translated}/></>}</div>
+      <div className="settings-tab-panel" hidden={activeTab!=='updates'}><section className="settings-section"><div className="section-title"><h3>客户端更新</h3><ClientVersion updates={updates}/></div><ClientUpdatesPanel updates={updates}/>{setReduceTransparency&&<label className="checkbox-label studio-transparency-option"><input type="checkbox" checked={reduceTransparency} onChange={event=>setReduceTransparency(event.target.checked)}/>降低透明度</label>}</section><section className="settings-section settings-diagnostics"><h3>诊断信息</h3><label><input type="checkbox" checked={collectTrace} onChange={event=>setCollectTrace(setTraceEnabled(event.target.checked))}/> 记录本次会话的性能数据</label><div className="diagnostic-check-actions"><ModuleConnectionCheck label="记录存储服务" revision="record-storage" check={async signal=>{await api('/health','GET',undefined,signal);return '记录服务与存储可访问。';}}/><Button onClick={diagnostics}>导出诊断信息</Button></div></section></div>
     </div></section>;
 }

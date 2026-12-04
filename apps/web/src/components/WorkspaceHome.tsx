@@ -8,6 +8,8 @@ import { api, messageOf } from '../api';
 import { timecode, type RecordListItem, type KnowledgeReference } from '../model';
 import type { MeetingReference, WorkspaceAnalysisItem, WorkspaceOverview } from '../workspace-model';
 import { Button, Status } from './ui';
+import './WorkspaceHome.css';
+import './WorkspaceHome.css';
 const compact = new Intl.NumberFormat('en', {notation:'compact',maximumFractionDigits:1});
 const duration = (seconds:number) => seconds>=3600?`${(seconds/3600).toFixed(1)} 小时`:`${Math.ceil(seconds/60)} 分钟`;
 const chartDuration=(seconds:number)=>seconds>=3600?`${(seconds/3600).toFixed(1)}h`:`${Math.ceil(seconds/60)}m`;
@@ -20,6 +22,7 @@ function AnalysisItems({items,open}:{items:WorkspaceAnalysisItem[];open:(id:stri
 function draftSummary(preview:string) {const match=preview.match(/"summary"\s*:\s*\{\s*"(?:title|text)"\s*:\s*"((?:[^"\\]|\\.)*)/);return match?.[1]?.replace(/\\n/g,'\n').replace(/\\"/g,'"').replace(/\\\\/g,'\\')||'';}
 export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceName,changeQuery,overviewChanged,scope,section='overview',records,query,modelReady,disabled,open,archive,create,edit,quick,browseAll}:{active?:boolean;workspaceName?:(id:string|null|undefined)=>string;changeQuery?:(query:string)=>void;overviewChanged?:(view:WorkspaceOverview)=>void;browseAll?:()=>void;scope:string;section?:'overview'|'meetings'|'knowledge';records:RecordListItem[];query:string;modelReady:boolean;disabled:boolean;open:(id:string,reference?:KnowledgeReference)=>void;archive:(ids:string[])=>void;create:()=>void;edit:()=>void;quick:()=>void}) {
   const [analyticsOpen,setAnalyticsOpen]=useState(false);
+  const [selectedDay,setSelectedDay]=useState('');
   const [view,setView]=useState<WorkspaceOverview|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState<string[]>([]),[tab,setTab]=useState<'themes'|'decisions'|'actions'|'questions'>('themes');
   const mounted=useRef(true), request=useRef<AbortController|null>(null);
   const refresh=useCallback(async()=>{request.current?.abort();const controller=new AbortController();request.current=controller;try{const data=await api<WorkspaceOverview>(`/workspaces/${scope}/overview`,'GET',undefined,controller.signal);if(!controller.signal.aborted&&mounted.current){setView(data);overviewChanged?.(data);setError('');}}catch(e){if(!controller.signal.aborted&&mounted.current)setError(messageOf(e));}},[scope,overviewChanged]);
@@ -33,6 +36,9 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
   const {totals,activity,analysis}=view, maximum=Math.max(1,...activity.map(d=>d.meetings)), selectable=records.filter(r=>r.capture!=='recording'), allSelected=selectable.length>0&&selectable.every(r=>selected.includes(r.id));
   const draft=analysis?draftSummary(analysis.preview):'';
   const week=activity.slice(-7),weekMaximum=Math.max(1,...week.map(day=>day.seconds));
+  const weekTotalSeconds=week.reduce((seconds,day)=>seconds+day.seconds,0);
+  const weekTotalMeetings=week.reduce((sum,day)=>sum+day.meetings,0);
+  const activeDay=week.find(day=>day.day===selectedDay)||[...week].reverse().find(day=>day.seconds>0)||week[week.length-1];
   const periods=[
     {label:'今日',days:activity.slice(-1),Icon:Clock},
     {label:'近 7 天',days:week,Icon:FileText},
@@ -52,19 +58,43 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
       </div>
     </header>
     {section==='overview'&&<>
-      <section className="week-activity studio-overview-chart" aria-label="最近七天录制时长">
-        <header><h2>最近 7 天录制时长</h2><span>合计 {duration(week.reduce((seconds,day)=>seconds+day.seconds,0))}</span></header>
-        <div className="week-bars">{week.map((day,index)=><div className="week-day" data-today={index===week.length-1} key={day.day} tabIndex={0} title={`${day.day} · ${day.meetings} 场 · ${duration(day.seconds)}`}>
-          <span className="week-amount">{day.seconds?chartDuration(day.seconds):'0'}</span>
-          <div className="week-bar-track"><span style={{height:`${day.seconds?Math.max(6,day.seconds/weekMaximum*100):2}%`}} data-empty={!day.seconds}/></div>
-          <time dateTime={day.day}>{Number(day.day.slice(5,7))}/{Number(day.day.slice(8))}</time>
-        </div>)}</div>
-      </section>
       <div className="studio-periods" aria-label="会议统计">
-        {periods.map(({label,days,Icon})=><article key={label}><Icon size={17}/><small>{label}</small><strong>{chartDuration(days.reduce((sum,day)=>sum+day.seconds,0))}</strong><span>{days.reduce((sum,day)=>sum+day.meetings,0)} 场会议</span></article>)}
-        <article><CheckCircle size={17}/><small>累计</small><strong>{totals.meetings} 场</strong><span>{totals.meetings?Math.round(totals.withMinutes/totals.meetings*100):0}% 纪要覆盖</span></article>
+        {periods.map(({label,days,Icon})=>{
+          const secs=days.reduce((sum,day)=>sum+day.seconds,0),count=days.reduce((sum,day)=>sum+day.meetings,0);
+          return <article className="studio-kpi-card" key={label}>
+            <div className="studio-kpi-top"><span className="studio-kpi-label">{label}</span><span className="studio-kpi-icon" aria-hidden="true"><Icon size={15}/></span></div>
+            <strong className="studio-kpi-value">{secs?chartDuration(secs):'0m'}</strong>
+            <span className="studio-kpi-sub">{count} 场会议</span>
+          </article>;
+        })}
+        <article className="studio-kpi-card">
+          <div className="studio-kpi-top"><span className="studio-kpi-label">累计</span><span className="studio-kpi-icon" aria-hidden="true"><CheckCircle size={15}/></span></div>
+          <strong className="studio-kpi-value">{totals.meetings} 场</strong>
+          <span className="studio-kpi-sub">{totals.meetings?Math.round(totals.withMinutes/totals.meetings*100):0}% 纪要覆盖</span>
+        </article>
       </div>
-      {view.tokenActivity&&<TokenActivity days={analyticsOpen?view.tokenActivity:view.tokenActivity.slice(-154)}/>}
+      <section className="week-activity studio-overview-chart" aria-label="最近七天录制时长">
+        <header>
+          <div className="studio-overview-chart-head">
+            <h2>最近 7 天录制时长</h2>
+            <span className="studio-overview-pill">合计 {weekTotalSeconds?duration(weekTotalSeconds):'0 分钟'} · {weekTotalMeetings} 场</span>
+          </div>
+          {activeDay&&<span className="studio-overview-pill studio-overview-readout">{Number(activeDay.day.slice(5,7))}/{Number(activeDay.day.slice(8))} · {activeDay.meetings} 场 · {activeDay.seconds?chartDuration(activeDay.seconds):'0m'}</span>}
+        </header>
+        <div className="week-bars">{week.map((day,index)=>{
+          const isToday=index===week.length-1;
+          const isSelected=activeDay?.day===day.day;
+          const heightPct=day.seconds?Math.max(12,Math.round(day.seconds/weekMaximum*84)):0;
+          return <button type="button" className="week-day" data-today={isToday} data-selected={isSelected} data-has-value={day.seconds>0} key={day.day} aria-pressed={isSelected} onClick={()=>setSelectedDay(day.day)} onPointerEnter={()=>setSelectedDay(day.day)} title={`${day.day} · ${day.meetings} 场 · ${duration(day.seconds)}`}>
+            <span className="week-amount" data-zero={!day.seconds}>{day.seconds?chartDuration(day.seconds):'0'}</span>
+            <div className="week-bar-track">
+              {day.seconds>0&&<span className="week-bar-stick" style={{height:`${heightPct}%`}}/>}
+            </div>
+            <time dateTime={day.day}>{Number(day.day.slice(5,7))}/{Number(day.day.slice(8))}</time>
+          </button>;
+        })}</div>
+      </section>
+      {view.tokenActivity&&<TokenActivity days={view.tokenActivity} defaultExpanded={analyticsOpen}/>}
     </>}
     {error&&<FeedbackNotice key={error} message={error} error/>}
     {!totals.meetings?<div className="directory-empty"><span className="empty-project-icon"><Folder size={28}/></span><div><h2>还没有会议</h2></div><div className="actions"><Button variant="primary" disabled={disabled} onClick={quick}><Plus size={15}/>开始记录</Button>{scope!=='all'&&browseAll&&<Button disabled={disabled} onClick={browseAll}><Folder size={15}/>归档已有会议</Button>}</div></div>:<>

@@ -14,7 +14,11 @@ type Bank={available:boolean;revision:number;people:Person[];jobs:{id:string;per
 type Source={id:string;available:boolean;recordId?:string;title?:string;startMs?:number;endMs?:number;text?:string;audioAvailable?:boolean;automatic?:boolean};
 type Clip={id:string;revision:number;startMs:number;endMs:number;text:string};
 type LearnInput={personId:string;requestId:string;recordId:string;segmentId:string;revision:number;consent:true};
+type StatusFilter='all'|'enabled'|'disabled';
+
 const time=(ms=0)=>`${Math.floor(ms/60000)}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}`;
+const isPersonEnabled=(person:Person)=>person.recognitionEnabled!==false&&person.entries.some(entry=>entry.global);
+
 function createUuid(){
   if(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function')return crypto.randomUUID();
   const bytes=new Uint8Array(16);
@@ -84,48 +88,152 @@ function SamplePicker({person,available,busy,save,cancel}:{person:Person;availab
 }
 
 export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?:(id:string)=>void}){
-  const [bank,setBank]=useState<Bank|null>(null),[selected,setSelected]=useState(''),[query,setQuery]=useState(''),[mode,setMode]=useState<'detail'|'new'|'rename'|'add'|'consent'|'stop'|'delete'|'enable-learning'>('detail');
+  const [bank,setBank]=useState<Bank|null>(null),[selected,setSelected]=useState(''),[query,setQuery]=useState(''),[statusFilter,setStatusFilter]=useState<StatusFilter>('all'),[mode,setMode]=useState<'detail'|'new'|'rename'|'add'|'consent'|'stop'|'delete'|'enable-learning'>('detail');
   const [name,setName]=useState(''),[consent,setConsent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const alive=useRef(true),pending=useRef(false),generation=useRef(0),createId=useRef(createUuid()),libraryRoot=useRef<HTMLDivElement>(null);
   const load=useCallback(async(signal?:AbortSignal)=>{const token=++generation.current,value=await api<Bank>('/voiceprints/people','GET',undefined,signal);if(alive.current&&token===generation.current&&!signal?.aborted)setBank(value);},[]);
   useEffect(()=>{alive.current=true;const controller=new AbortController();void load(controller.signal).catch(error=>{if(!controller.signal.aborted)setError(messageOf(error));});return()=>{alive.current=false;generation.current++;controller.abort();};},[load]);
   useEffect(()=>{if(!bank?.jobs?.some(job=>['queued','running','waiting'].includes(job.status)))return;const controller=new AbortController(),timer=setTimeout(()=>{void load(controller.signal).catch(error=>{if(!controller.signal.aborted)setError(messageOf(error));});},bank.jobs.some(job=>['queued','running'].includes(job.status))?4000:15000);return()=>{clearTimeout(timer);controller.abort();};},[bank,load]);
-  const people=(bank?.people||[]).filter(person=>person.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())),person=people.find(person=>person.id===selected)||people[0];
+
+  const allPeople=bank?.people||[];
+  const trimmedQuery=query.trim().toLocaleLowerCase();
+  const people=allPeople.filter(person=>{
+    const active=isPersonEnabled(person);
+    if(statusFilter==='enabled'&&!active)return false;
+    if(statusFilter==='disabled'&&active)return false;
+    if(trimmedQuery&&!person.name.toLocaleLowerCase().includes(trimmedQuery))return false;
+    return true;
+  });
+  const person=people.find(item=>item.id===selected)||people[0];
   useEffect(()=>{setMode('detail');setConsent(false);},[person?.id]);
+
   const mutate=async(run:()=>Promise<unknown>,done?:()=>void)=>{
     if(pending.current)return;pending.current=true;generation.current++;setBusy(true);setError('');
     try{await run();await load();if(alive.current)done?.();}catch(error){if(alive.current){setError(messageOf(error));try{await load();}catch{/* Keep the mutation error and allow an explicit reload. */}}}finally{pending.current=false;if(alive.current)setBusy(false);}
   };
+
   const personJobs=bank?.jobs?.filter(job=>job.personId===person?.id)||[],activeJobs=personJobs.filter(job=>['queued','running','waiting'].includes(job.status));
-  const enabled=person?.recognitionEnabled!==false&&person?.entries.some(entry=>entry.global),stoppable=person?.recognitionEnabled!==false&&(enabled||activeJobs.length>0);
-  return <Modal title="人物与声音" wide className="voice-people-modal" onClose={close} headerActions={<div className="voice-header-actions"><Button disabled={busy||!bank} onClick={()=>{setName('');setMode('new');}}><Plus size={16}/>新建人物</Button></div>}>
+  const enabled=Boolean(person&&isPersonEnabled(person)),stoppable=Boolean(person&&person.recognitionEnabled!==false&&(enabled||activeJobs.length>0));
+
+  return <Modal title="人物与声音" wide className="voice-people-modal" onClose={close} headerActions={<div className="voice-header-actions"><Button variant="primary" disabled={busy||!bank} onClick={()=>{setName('');setMode('new');}}><Plus size={15}/>新建人物</Button></div>}>
     <div className="voice-library" ref={libraryRoot} aria-busy={busy}>
-      {error&&<FeedbackNotice key={error} message={error} error persistent inline/>}
-      {!bank&&!error&&<p role="status">正在读取人物库…</p>}
-      {error&&<Button disabled={busy} onClick={()=>void load().catch(error=>setError(messageOf(error)))}>重新读取</Button>}
+      {error&&<div className="voice-banner-stack"><FeedbackNotice key={error} message={error} error persistent inline/><Button disabled={busy} onClick={()=>void load().catch(error=>setError(messageOf(error)))}>重新读取</Button></div>}
+      {!bank&&!error&&<p className="voice-loading" role="status">正在读取人物库…</p>}
       <fieldset disabled={busy} className="voice-library-layout">
         <div className="voice-library-people">
-          <div className="voice-library-toolbar"><label><MagnifyingGlass size={16} aria-hidden="true"/><input type="search" aria-label="搜索人物" placeholder="搜索人物" value={query} maxLength={80} disabled={busy} onChange={event=>setQuery(event.target.value)}/></label></div>
-          <nav className="voice-person-list" aria-label="人物">{people.map(value=><button type="button" key={value.id} aria-pressed={person?.id===value.id} onClick={()=>{setSelected(value.id);setMode('detail');setConsent(false);}}><span className="voice-person-avatar" aria-hidden="true">{Array.from(value.name)[0]}</span><strong title={value.name}>{value.name}</strong><small aria-label={`${value.samples} 段声音`}>{value.samples} 段</small></button>)}</nav>
+          <div className="voice-library-head">
+            <div className="voice-library-toolbar">
+              <label>
+                <MagnifyingGlass size={15} aria-hidden="true"/>
+                <input type="search" aria-label="搜索人物" placeholder="搜索人物…" value={query} maxLength={80} disabled={busy} onChange={event=>setQuery(event.target.value)}/>
+              </label>
+            </div>
+            <div className="voice-filter-bar" role="group" aria-label="声纹状态筛选">
+              <button type="button" className="voice-filter-pill" aria-pressed={statusFilter==='all'} onClick={()=>setStatusFilter('all')}>全部 ({allPeople.length})</button>
+              <button type="button" className="voice-filter-pill" aria-pressed={statusFilter==='enabled'} onClick={()=>setStatusFilter('enabled')}>已启用</button>
+              <button type="button" className="voice-filter-pill" aria-pressed={statusFilter==='disabled'} onClick={()=>setStatusFilter('disabled')}>已停用</button>
+            </div>
+          </div>
+          <nav className="voice-person-list" aria-label="人物">
+            {people.map(value=>{
+              const active=isPersonEnabled(value);
+              const statusLabel=active?'已启用':value.recognitionEnabled===false?'已停用':'未启用';
+              return <button type="button" key={value.id} className={active?'voice-person-row':'voice-person-row is-disabled'} aria-pressed={person?.id===value.id} onClick={()=>{setSelected(value.id);setMode('detail');setConsent(false);}}>
+                <span className="voice-person-avatar" aria-hidden="true">{Array.from(value.name)[0]}</span>
+                <span className="voice-person-meta">
+                  <strong title={value.name}>{value.name}</strong>
+                  <span className="voice-person-sub">
+                    <span className={active?'voice-status-dot is-on':'voice-status-dot is-off'} aria-hidden="true"/>
+                    <span>{statusLabel}</span>
+                  </span>
+                </span>
+                <small className="voice-person-count" aria-label={`${value.samples} 段声音`}>{value.samples}</small>
+              </button>;
+            })}
+            {bank&&people.length===0&&<div className="voice-list-empty">{trimmedQuery||statusFilter!=='all'?'未找到匹配人物':'暂无人物'}</div>}
+          </nav>
         </div>
+
         <section className="voice-person-detail">
-          {mode==='new'?<form className="voice-edit-form" onSubmit={event=>{event.preventDefault();const id=createId.current;if(name.trim())void mutate(()=>api(`/voiceprints/people/${id}`,'PATCH',{name}),()=>{setQuery('');setSelected(id);setMode('detail');createId.current=createUuid();});}}><h3>新建人物</h3><label>姓名或称谓<input autoFocus aria-label="新人物姓名" value={name} maxLength={80} onChange={event=>setName(event.target.value)} required/></label><div className="actions"><Button variant="primary" type="submit" disabled={!name.trim()}>创建人物</Button><Button type="button" onClick={()=>setMode('detail')}>取消</Button></div></form>:!person?<p className="voice-empty">{query?'换个名字再试试。':'先新建人物，再从已确认的会议片段添加声音。'}</p>:<>
-            <header className="voice-person-heading"><div><span className="voice-person-avatar">{person.name[0]}</span><h3>{person.name}</h3></div><div className="actions"><Button onClick={()=>{setName(person.name);setMode('rename');}}><PencilSimple size={15}/>改名</Button><Button onClick={()=>setMode('add')} disabled={!bank?.available}><Plus size={15}/>添加已确认片段</Button></div></header>
-            {mode==='rename'&&<form className="voice-edit-form" onSubmit={event=>{event.preventDefault();if(name.trim())void mutate(()=>api(`/voiceprints/people/${person.id}`,'PATCH',{name}),()=>{setQuery('');setSelected(person.id);setMode('detail');});}}><label>库中姓名<input autoFocus aria-label="库中姓名" value={name} maxLength={80} required onChange={event=>setName(event.target.value)}/></label><div className="actions"><Button variant="primary" type="submit" disabled={!name.trim()}><Check size={15}/>保存姓名</Button><Button type="button" onClick={()=>setMode('detail')}>取消</Button></div></form>}
-            {mode==='add'?<SamplePicker key={person.id} person={person} available={Boolean(bank?.available)} busy={busy} save={input=>void mutate(()=>api('/voiceprints/learn','POST',input),()=>setMode('detail'))} cancel={()=>setMode('detail')}/>:<div className="voice-person-columns"><aside className="voice-recognition"><h4>跨会议识别</h4><Status tone={enabled?'success':''}>{enabled?'已启用':person.recognitionEnabled===false?'已停止':stoppable?'等待声音':'尚未启用'}</Status><Button disabled={!person.samples&&!stoppable} onClick={()=>{setConsent(false);setMode(stoppable?'stop':'consent');}}>{stoppable?'停止使用':'授权启用'}</Button>
-                {(mode==='consent'||mode==='stop')&&<div className="voice-confirm"><p>{mode==='stop'?'停止后保留人物、声音来源与人工称谓；新的学习任务也不会自动重新启用识别。':'将这些声音用于当前账户所有工作目录的匹配。'}</p>{mode==='consent'&&<label className="voice-consent"><input type="checkbox" checked={consent} onChange={event=>setConsent(event.target.checked)}/><span>已获本人对此范围的同意</span></label>}<div className="actions"><Button disabled={mode==='consent'&&!consent} onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/recognition`,'PATCH',{enabled:mode==='consent',consent:mode==='consent'&&consent,libraryRevision:bank?.revision}),()=>setMode('detail'))}>{mode==='stop'?'确认停止':'确认授权'}</Button><Button variant="ghost" onClick={()=>setMode('detail')}>取消</Button></div></div>}
+          {mode==='new'?<form className="voice-edit-form" onSubmit={event=>{event.preventDefault();const id=createId.current;if(name.trim())void mutate(()=>api(`/voiceprints/people/${id}`,'PATCH',{name}),()=>{setQuery('');setStatusFilter('all');setSelected(id);setMode('detail');createId.current=createUuid();});}}>
+            <h3>新建人物</h3>
+            <label>姓名或称谓<input autoFocus aria-label="新人物姓名" value={name} maxLength={80} onChange={event=>setName(event.target.value)} required/></label>
+            <div className="actions"><Button variant="primary" type="submit" disabled={!name.trim()}>创建人物</Button><Button type="button" onClick={()=>setMode('detail')}>取消</Button></div>
+          </form>:!person?<p className="voice-empty">{trimmedQuery||statusFilter!=='all'?'换个筛选条件再试试。':'先新建人物，再从已确认的会议片段添加声音。'}</p>:<>
+            <header className="voice-person-heading">
+              <div className="voice-person-identity">
+                <span className="voice-person-avatar voice-person-avatar-lg" aria-hidden="true">{Array.from(person.name)[0]}</span>
+                <div>
+                  <h3>{person.name}</h3>
+                  <span className="voice-person-summary">{person.samples} 段声音来源</span>
+                </div>
+              </div>
+              <div className="actions">
+                <Button onClick={()=>{setName(person.name);setMode('rename');}}><PencilSimple size={15}/>改名</Button>
+                <Button onClick={()=>setMode('add')} disabled={!bank?.available}><Plus size={15}/>添加已确认片段</Button>
+                <Button variant="ghost" onClick={()=>setMode('delete')} aria-label="删除人物"><Trash size={15}/></Button>
+              </div>
+            </header>
+
+            {mode==='rename'&&<form className="voice-edit-form" onSubmit={event=>{event.preventDefault();if(name.trim())void mutate(()=>api(`/voiceprints/people/${person.id}`,'PATCH',{name}),()=>{setQuery('');setSelected(person.id);setMode('detail');});}}>
+              <label>库中姓名<input autoFocus aria-label="库中姓名" value={name} maxLength={80} required onChange={event=>setName(event.target.value)}/></label>
+              <div className="actions"><Button variant="primary" type="submit" disabled={!name.trim()}><Check size={15}/>保存姓名</Button><Button type="button" onClick={()=>setMode('detail')}>取消</Button></div>
+            </form>}
+
+            {mode==='delete'&&<div className="voice-confirm voice-confirm-danger">
+              <p>删除「{person.name}」及全部声音样本？会议中已确认的称谓保留。</p>
+              <div className="actions">
+                <Button variant="danger" onClick={()=>{libraryRoot.current?.querySelectorAll('audio').forEach(audio=>audio.pause());void mutate(()=>api(`/voiceprints/people/${person.id}`,'DELETE'),()=>setMode('detail'));}}>确认删除</Button>
+                <Button type="button" onClick={()=>setMode('detail')}>取消</Button>
+              </div>
+            </div>}
+
+            {mode==='add'?<SamplePicker key={person.id} person={person} available={Boolean(bank?.available)} busy={busy} save={input=>void mutate(()=>api('/voiceprints/learn','POST',input),()=>setMode('detail'))} cancel={()=>setMode('detail')}/>:<div className="voice-person-columns">
+              <aside className="voice-recognition-stack">
+                <div className="voice-tonal-row">
+                  <div className="voice-tonal-main">
+                    <div className="voice-tonal-title">
+                      <h4>跨会议识别</h4>
+                      <Status tone={enabled?'success':''}>{enabled?'已启用':person.recognitionEnabled===false?'已停止':stoppable?'等待声音':'尚未启用'}</Status>
+                    </div>
+                  </div>
+                  <Button disabled={!person.samples&&!stoppable} onClick={()=>{setConsent(false);setMode(stoppable?'stop':'consent');}}>{stoppable?'停止使用':'授权启用'}</Button>
+                </div>
+
+                {(mode==='consent'||mode==='stop')&&<div className="voice-confirm">
+                  <p>{mode==='stop'?'停止后保留人物、声音来源与人工称谓；新的学习任务也不会自动重新启用识别。':'将这些声音用于当前账户所有工作目录的匹配。'}</p>
+                  {mode==='consent'&&<label className="voice-consent"><input type="checkbox" checked={consent} onChange={event=>setConsent(event.target.checked)}/><span>已获本人对此范围的同意</span></label>}
+                  <div className="actions">
+                    <Button variant="primary" disabled={mode==='consent'&&!consent} onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/recognition`,'PATCH',{enabled:mode==='consent',consent:mode==='consent'&&consent,libraryRevision:bank?.revision}),()=>setMode('detail'))}>{mode==='stop'?'确认停止':'确认授权'}</Button>
+                    <Button variant="ghost" onClick={()=>setMode('detail')}>取消</Button>
+                  </div>
+                </div>}
+
                 {person.canAutoLearn&&(enabled||person.automaticLearning)&&<section className="voice-learning">
-                  <div className="voice-learning-heading"><h4>自动深化学习</h4><Status tone={person.automaticLearning?'success':''}>{person.automaticLearning?'已启用':'已关闭'}</Status></div>
-                  {person.automaticLearning?<Button onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:false,libraryRevision:bank?.revision}),()=>setMode('detail'))}>关闭自动深化</Button>:<Button disabled={!bank?.available} onClick={()=>{setConsent(false);setMode('enable-learning');}}>授权自动深化</Button>}
+                  <div className="voice-tonal-row">
+                    <div className="voice-tonal-main">
+                      <div className="voice-tonal-title">
+                        <h4>自动深化学习</h4>
+                        <Status tone={person.automaticLearning?'success':''}>{person.automaticLearning?'已启用':'已关闭'}</Status>
+                      </div>
+                    </div>
+                    {person.automaticLearning?<Button onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:false,libraryRevision:bank?.revision}),()=>setMode('detail'))}>关闭自动深化</Button>:<Button disabled={!bank?.available} onClick={()=>{setConsent(false);setMode('enable-learning');}}>授权自动深化</Button>}
+                  </div>
                   {mode==='enable-learning'&&<div className="voice-confirm">
                     <label className="voice-consent"><input type="checkbox" checked={consent} onChange={event=>setConsent(event.target.checked)}/><span>已获本人同意，在会后从保留原音且已人工确认的发言中自动补充声音，用于本账户跨会议识别。</span></label>
-                    <div className="actions"><Button disabled={!consent} onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:true,consent:true,libraryRevision:bank?.revision}),()=>setMode('detail'))}>确认授权</Button><Button variant="ghost" onClick={()=>setMode('detail')}>取消</Button></div>
+                    <div className="actions"><Button variant="primary" disabled={!consent} onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:true,consent:true,libraryRevision:bank?.revision}),()=>setMode('detail'))}>确认授权</Button><Button variant="ghost" onClick={()=>setMode('detail')}>取消</Button></div>
                   </div>}
                 </section>}
-                <Button variant="ghost" onClick={()=>setMode('delete')}><Trash size={15}/>删除人物</Button>
-                {mode==='delete'&&<div className="voice-confirm"><p>删除此人及全部声音样本？会议中已确认的称谓保留。</p><div className="actions"><Button variant="danger" onClick={()=>{libraryRoot.current?.querySelectorAll('audio').forEach(audio=>audio.pause());void mutate(()=>api(`/voiceprints/people/${person.id}`,'DELETE'),()=>setMode('detail'));}}>确认删除</Button><Button type="button" onClick={()=>setMode('detail')}>取消</Button></div></div>}
-              </aside><section><div className="voice-section-heading"><h4><Waveform size={17}/>声音来源</h4></div><VoiceSources key={`${person.id}:${bank?.revision}`} person={person} revision={bank?.revision||0} open={open}/></section></div>}
-            {activeJobs.length>0&&<p className="voice-job" role="status">{activeJobs.every(job=>job.status==='waiting')?'声音学习等待合适的独立片段。':'声音正在后台学习…'}</p>}{personJobs.at(-1)?.status==='failed'&&<p className="voice-job" role="status">声音学习未完成，请重新核对原音后添加。</p>}
+              </aside>
+
+              <section className="voice-sources-section">
+                <div className="voice-section-heading"><h4><Waveform size={16}/>声音来源</h4></div>
+                <VoiceSources key={`${person.id}:${bank?.revision}`} person={person} revision={bank?.revision||0} open={open}/>
+              </section>
+            </div>}
+
+            {activeJobs.length>0&&<p className="voice-job" role="status">{activeJobs.every(job=>job.status==='waiting')?'声音学习等待合适的独立片段。':'声音正在后台学习…'}</p>}
+            {personJobs.at(-1)?.status==='failed'&&<p className="voice-job" role="status">声音学习未完成，请重新核对原音后添加。</p>}
           </>}
           {bank&&!bank.available&&<p className="voice-model-state">本地声音模型未就绪；人物和称谓仍可管理。</p>}
         </section>

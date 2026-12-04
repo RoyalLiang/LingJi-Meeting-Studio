@@ -1,0 +1,292 @@
+/* Overview Editorial KPI Cards & Apple Screen Time 7-Day Recording Chart */
+.app-shell .workspace-home[data-view="overview"] > .studio-periods {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 14px;
+}
+
+.app-shell .workspace-home[data-view="overview"] > .studio-periods > article.studio-kpi-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: space-between;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 0;
+  border-radius: var(--r-card, 18px);
+  background: var(--bg-surface-1, var(--panel-2));
+  box-shadow: inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.75));
+  text-align: left;
+  transition: transform 170ms var(--studio-spring-snappy, cubic-bezier(0.25, 1.08, 0.35, 1)), background-color 140ms ease;
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-periods > article.studio-kpi-card:hover {
+  background: var(--bg-surface-2, color-mix(in srgb, var(--panel-2) 72%, var(--border)));
+  transform: translateY(-1px);
+}
+
+.studio-periods .studio-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.studio-periods .studio-kpi-label {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio-periods .studio-kpi-icon {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-micro, 8px);
+  background: var(--brand-tint, var(--accent-soft));
+  color: var(--brand, var(--accent));
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.studio-periods .studio-kpi-value {
+  display: block;
+  font-size: clamp(24px, 2.2vw, 28px);
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-1);
+}
+.studio-periods .studio-kpi-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Apple Screen Time Style 7-Day Recording Duration Chart */
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart {
+  max-width: none;
+  padding: 18px 20px 16px;
+  margin: 0 0 14px;
+  border: 0;
+  border-radius: var(--r-card, 18px);
+  background: var(--bg-surface-1, var(--panel-2));
+  box-shadow: inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.75));
+}
+
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 0;
+  margin: 0 0 12px;
+}
+.studio-overview-chart .studio-overview-chart-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.studio-overview-chart .studio-overview-chart-head h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-1);
+}
+.studio-overview-chart .studio-overview-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--bg-subtle, color-mix(in srgb, var(--ink-1) 5.5%, transparent));
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.studio-overview-chart .studio-overview-readout {
+  background: var(--bg-elev, var(--bg));
+  color: var(--ink-2);
+  box-shadow: var(--elev-tile-shadow, 0 1px 3px rgba(18, 20, 26, 0.05));
+}
+
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bars {
+  height: 184px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  padding: 6px 0 0;
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bars::before {
+  display: none;
+}
+
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 0;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 150ms ease, transform 150ms var(--studio-spring-snappy, cubic-bezier(0.25, 1.08, 0.35, 1));
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day::before {
+  display: none;
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:hover {
+  background: color-mix(in srgb, var(--bg-subtle, rgba(23, 23, 22, 0.045)) 90%, transparent);
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:active {
+  transform: scale(0.985);
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.studio-overview-chart .week-bar-inner {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.studio-overview-chart .week-amount {
+  flex: 0 0 auto;
+  font: 600 11.5px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  white-space: nowrap;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+.studio-overview-chart .week-amount[data-zero="true"] {
+  opacity: 0;
+  padding-bottom: 4px;
+}
+.studio-overview-chart .week-day:is(:hover, :focus-visible, [data-selected="true"]) .week-amount[data-zero="true"] {
+  opacity: 0.65;
+}
+.studio-overview-chart .week-day:is([data-today="true"], [data-selected="true"]) .week-amount {
+  color: var(--brand, var(--accent));
+}
+
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bar-track {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  padding-top: 6px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: visible;
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bar-track::before {
+  content: "";
+  display: block;
+  position: absolute;
+  top: 4px;
+  bottom: 0;
+  width: 20px;
+  border-radius: var(--r-pill, 999px);
+  background: color-mix(in srgb, var(--ink-1) 4.2%, transparent);
+  pointer-events: none;
+  transition: background-color 150ms ease;
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:hover .week-bar-track::before {
+  background: color-mix(in srgb, var(--ink-1) 6.5%, transparent);
+}
+
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bar-track .week-bar-stick {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 20px;
+  max-width: none;
+  min-height: 10px;
+  flex-shrink: 0;
+  border-radius: var(--r-pill, 999px);
+  opacity: 1;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--brand-bright, var(--accent)) 74%, var(--bg-surface-2, var(--panel-2))) 0%,
+    color-mix(in srgb, var(--brand, var(--accent)) 62%, var(--bg-surface-2, var(--panel-2))) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 4px 12px -6px color-mix(in srgb, var(--brand, var(--accent)) 32%, transparent);
+  transition: height 320ms var(--studio-spring, cubic-bezier(0.22, 1.16, 0.36, 1)), background 160ms ease, box-shadow 180ms ease;
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:is([data-today="true"], [data-selected="true"]) .week-bar-track .week-bar-stick,
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:hover .week-bar-track .week-bar-stick {
+  background: linear-gradient(180deg, var(--brand-bright, var(--accent)) 0%, var(--brand, var(--accent)) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    0 6px 16px -5px color-mix(in srgb, var(--brand, var(--accent)) 48%, transparent);
+}
+
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day time {
+  font-size: 11.5px;
+  font-weight: 540;
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: var(--r-pill, 999px);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:is([data-today="true"], [data-selected="true"]) time {
+  background: var(--brand-soft, var(--accent-soft));
+  color: var(--brand, var(--accent));
+  font-weight: 620;
+}
+
+@media (max-width: 780px) {
+  .app-shell .workspace-home[data-view="overview"] > .studio-periods {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bars {
+    height: 166px;
+    gap: 4px;
+  }
+  .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bar-track::before,
+  .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bar-track .week-bar-stick {
+    width: 16px;
+  }
+}
+@media (max-width: 420px) {
+  .app-shell .workspace-home[data-view="overview"] > .studio-periods {
+    grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell .workspace-home[data-view="overview"] > .studio-periods > article.studio-kpi-card,
+  .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day,
+  .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bar-track .week-bar-stick {
+    transition: none;
+  }
+}

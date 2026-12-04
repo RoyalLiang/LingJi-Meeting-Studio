@@ -2,26 +2,26 @@
 :root {
   --liquid-solid: #f9faf8;
   --liquid-tone: #f9faf8;
-  --liquid-line: #293c3024;
+  --liquid-line: rgba(41, 60, 48, 0.14);
   --liquid-contrast-line: #67736d;
-  --liquid-highlight: #ffffffdf;
-  --liquid-shadow: 0 4px 8px #152c1712;
-  --liquid-lift: 0 12px 38px #17291c2b;
+  --liquid-highlight: rgba(255, 255, 255, 0.88);
+  --liquid-shadow: 0 4px 10px rgba(21, 44, 23, 0.08);
+  --liquid-lift: 0 14px 38px rgba(23, 41, 28, 0.16);
 }
 
 :root[data-theme=dark] {
-  --liquid-solid: #25272b;
-  --liquid-tone: #27292d;
-  --liquid-line: #e5ebe729;
+  --liquid-solid: #22242b;
+  --liquid-tone: #25272f;
+  --liquid-line: rgba(229, 235, 231, 0.15);
   --liquid-contrast-line: #909895;
-  --liquid-highlight: #ffffff28;
-  --liquid-shadow: 0 6px 13px #0004;
-  --liquid-lift: 0 18px 44px #0008;
+  --liquid-highlight: rgba(255, 255, 255, 0.18);
+  --liquid-shadow: 0 6px 16px rgba(5, 6, 9, 0.32);
+  --liquid-lift: 0 20px 48px rgba(5, 6, 9, 0.56);
 }
 
 :root .liquid-material {
   --material-opacity: 88%;
-  --material-filter: blur(20px) saturate(1.34);
+  --material-filter: blur(22px) saturate(1.42);
   --material-shadow: var(--liquid-shadow);
   background: var(--liquid-solid);
   border: 1px solid var(--liquid-line);
@@ -29,13 +29,13 @@
 }
 
 :root .liquid-material.liquid-sheet {
-  --material-opacity: 95%;
+  --material-opacity: 94%;
   --material-shadow: var(--liquid-lift);
 }
 
 :root .liquid-material.liquid-dock {
-  --material-opacity: 74%;
-  --material-filter: blur(24px) saturate(1.42);
+  --material-opacity: 76%;
+  --material-filter: blur(28px) saturate(1.65);
   --material-shadow: var(--liquid-lift);
 }
 
@@ -46,6 +46,7 @@
     backdrop-filter: var(--material-filter);
   }
   :root .liquid-material.account-navigation {
+    -webkit-backdrop-filter: var(--account-nav-filter, var(--material-filter));
     backdrop-filter: var(--account-nav-filter, var(--material-filter));
   }
   :is(.liquid-sheet, .workbench-context) .liquid-material.account-navigation {
@@ -59,90 +60,91 @@
   outline-offset: -2px;
 }
 
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  :root .liquid-material {
-    background: var(--liquid-solid) !important;
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-    border-color: var(--liquid-contrast-line);
-    box-shadow: none;
-  }
-}
-:root[data-studio-opaque] .liquid-material {
-  background: var(--liquid-solid) !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow: none;
-}
-:root[data-studio-opaque] .account-navigation::before { display: none; }
-:root[data-studio-opaque] .account-navigation-lens { background: var(--accent-soft, var(--phone-selection)); box-shadow: none; }
-
-@media (forced-colors: active) {
-  :root .liquid-material {
-    background: Canvas !important;
-    border-color: CanvasText;
-    box-shadow: none;
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-  }
-  :root .liquid-material [aria-current=page] { outline: 2px solid Highlight; outline-offset: -3px; }
-}
-
-
 :root .modal.liquid-sheet > .modal-header {
   background: transparent;
-  border-color: var(--liquid-line);
+  border-color: var(--hairline, var(--liquid-line));
 }
 :root .modal.liquid-sheet .modal-close {
   border-radius: 50%;
   color: var(--ink-2);
 }
 :root .modal.liquid-sheet .modal-close .close-gear { display: none; }
-:root .modal.liquid-sheet .modal-close:is(:hover,:focus-visible) { background: var(--panel-2); }
+:root .modal.liquid-sheet .modal-close:is(:hover, :focus-visible) { background: var(--bg-subtle-hover, var(--panel-2)); }
 @media (pointer: coarse) {
   :root .modal.liquid-sheet .modal-close { width: 44px; min-height: 44px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .liquid-material, .liquid-material .account-navigation-lens { animation: none !important; transition: none !important; }
-}
 
+/* Desktop Apple macOS 26 Four-Tier Liquid Glass & Frosted Glass Optics */
 @media (min-width: 801px) {
   :root:has(.app-shell) {
-    --liquid-solid: #f5f6f7;
-    --liquid-line: #14161a12;
-    --liquid-highlight: #fffffff5;
-    --liquid-rim: #14161a08;
-    --lg-surface: linear-gradient(158deg, #ffffffc7, #f6f7f994);
-    --lg-sidebar: linear-gradient(166deg, #f6f7f9e0, #eff1f4c2);
-    --lg-menu: linear-gradient(160deg, #ffffffc2, #f4f6f894);
-    --lg-modal: linear-gradient(162deg, #ffffffe6, #f8f9fbd1);
-    --lg-lens: linear-gradient(180deg, #fffffffa, #f9fafbeb);
+    --liquid-solid: #f6f6f5;
+    --liquid-line: rgba(18, 20, 26, 0.06);
+    --liquid-highlight: rgba(255, 255, 255, 0.96);
+    --liquid-rim: rgba(18, 20, 26, 0.032);
+    --liquid-shadow: var(--lg-shadow);
+    --liquid-lift: var(--lg-shadow-menu);
   }
   :root[data-theme=dark]:has(.app-shell) {
-    --liquid-solid: #27292f;
-    --liquid-line: #ffffff24;
-    --liquid-highlight: #ffffff36;
-    --liquid-rim: #ffffff0f;
-    --lg-surface: linear-gradient(158deg, #2c2e36ad, #1a1c228f);
-    --lg-sidebar: linear-gradient(166deg, #1c1e24db, #14151ac7);
-    --lg-menu: linear-gradient(160deg, #30333cb3, #1c1e2494);
-    --lg-modal: linear-gradient(162deg, #22242ce6, #16171cd6);
-    --lg-lens: linear-gradient(180deg, #424550f0, #32353ee6);
+    --liquid-solid: #1e2027;
+    --liquid-line: rgba(255, 255, 255, 0.08);
+    --liquid-highlight: rgba(255, 255, 255, 0.24);
+    --liquid-rim: rgba(255, 255, 255, 0.028);
+    --liquid-shadow: var(--lg-shadow);
+    --liquid-lift: var(--lg-shadow-menu);
   }
+
+  /* Tier B default: Floating topbar button clusters & glass pills (directional specular rim, zero 4-sided wireframe) */
   :root:has(.app-shell) .liquid-material {
     --material-gradient: var(--lg-surface);
-    --material-filter: blur(20px) saturate(195%);
+    --material-filter: blur(var(--lg-blur, 24px)) saturate(var(--lg-sat, 215%)) brightness(var(--lg-menu-bright, 1.03));
+    --material-shadow: var(--lg-shadow);
+    --material-edge: var(--lg-menu-edge);
+    border: 0;
+    box-shadow: var(--material-shadow), var(--material-edge);
   }
-  :root:has(.app-shell) :is(.liquid-rail, .workbench-context.liquid-sheet) {
+
+  /* Tier A: Architectural frosted sidebar & right inspector sheet */
+  :root:has(.app-shell) .liquid-rail {
     --material-gradient: var(--lg-sidebar);
+    --material-filter: blur(var(--lg-blur-chrome, 32px)) saturate(var(--lg-sat, 215%));
+    --material-shadow: var(--lg-shadow);
+    --material-edge: var(--lg-edge);
   }
-  :root:has(.app-shell) .liquid-material[popover] {
+  :root:has(.app-shell) .workbench-context.liquid-sheet {
+    --material-gradient: var(--lg-inspector);
+    --material-filter: blur(var(--lg-blur-chrome, 32px)) saturate(var(--lg-sat, 215%));
+    --material-shadow: var(--lg-shadow-float);
+    --material-edge: var(--lg-edge);
+  }
+
+  /* Tier B/C: Floating playback dock */
+  :root:has(.app-shell) .liquid-material.liquid-dock {
+    --material-gradient: var(--lg-dock);
+    --material-filter: blur(var(--lg-blur-menu, 36px)) saturate(var(--lg-sat-menu, 215%)) brightness(var(--lg-menu-bright, 1.03));
+    --material-shadow: var(--lg-shadow-menu);
+    --material-edge: var(--lg-menu-edge);
+  }
+
+  /* Tier C: Elevated translucent floating menus, popovers & select dropdowns */
+  :root:has(.app-shell) .liquid-material[popover],
+  :root:has(.app-shell) .select-menu.liquid-material,
+  :root:has(.app-shell) .meeting-more-actions.liquid-material {
     --material-gradient: var(--lg-menu);
-    --material-shadow: var(--liquid-lift);
+    --material-filter: blur(var(--lg-blur-menu, 36px)) saturate(var(--lg-sat-menu, 215%)) brightness(var(--lg-menu-bright, 1.03));
+    --material-shadow: var(--lg-shadow-menu);
+    --material-edge: var(--lg-menu-edge);
   }
+
+  /* Frosted Liquid Glass Modals */
   :root:has(.app-shell) .modal.liquid-sheet {
     --material-gradient: var(--lg-modal);
-    border-radius: 24px;
+    --material-filter: blur(var(--lg-blur-chrome, 32px)) saturate(var(--lg-sat, 215%));
+    --material-shadow: var(--lg-shadow-menu);
+    --material-edge: var(--lg-menu-edge);
+    border-radius: var(--r-sheet, 24px);
+  }
+  :root:has(.app-shell) .modal.liquid-sheet > .modal-header {
+    border-bottom: 1px solid var(--hairline);
   }
 }
 
@@ -150,7 +152,75 @@
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
     :root:not([data-studio-opaque]):has(.app-shell) .account-navigation-lens {
       background: var(--lg-lens);
+      box-shadow: inset 0 1.25px 0 var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom), var(--lg-shadow-lens);
       transition-timing-function: var(--studio-spring);
     }
+  }
+}
+
+/* 5-Level Accessibility Gates (Always win over desktop glass overrides) */
+@media (prefers-reduced-transparency: reduce) {
+  :root .liquid-material,
+  :root:has(.app-shell) .liquid-material {
+    background: var(--liquid-solid) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    border: 1px solid var(--hairline-strong, var(--liquid-contrast-line)) !important;
+    box-shadow: none !important;
+  }
+}
+
+:root[data-studio-opaque] .liquid-material,
+:root[data-studio-opaque]:has(.app-shell) .liquid-material {
+  background: var(--liquid-solid) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  border: 1px solid var(--hairline-strong, var(--liquid-line)) !important;
+  box-shadow: none !important;
+}
+:root[data-studio-opaque] .account-navigation::before { display: none; }
+:root[data-studio-opaque] .account-navigation-lens { background: var(--accent-soft, var(--phone-selection)); box-shadow: none; }
+
+@media (prefers-contrast: more) {
+  :root:has(.app-shell) {
+    --hairline: rgba(23, 23, 22, 0.24);
+    --hairline-strong: rgba(23, 23, 22, 0.44);
+    --lg-rim-outer: rgba(23, 23, 22, 0.42);
+    --lg-menu-edge: inset 0 1px 0 var(--lg-rim-top), 0 0 0 1px var(--lg-rim-outer);
+  }
+  :root[data-theme=dark]:has(.app-shell) {
+    --hairline: rgba(255, 255, 255, 0.26);
+    --hairline-strong: rgba(255, 255, 255, 0.48);
+    --lg-rim-outer: rgba(255, 255, 255, 0.46);
+    --lg-menu-edge: inset 0 1px 0 var(--lg-rim-top), 0 0 0 1px var(--lg-rim-outer);
+  }
+  :root .liquid-material,
+  :root:has(.app-shell) .liquid-material {
+    background: var(--liquid-solid) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    border: 1px solid var(--liquid-contrast-line) !important;
+    box-shadow: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :root .liquid-material,
+  :root:has(.app-shell) .liquid-material {
+    background: Canvas !important;
+    color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  :root .liquid-material [aria-current=page] { outline: 2px solid Highlight; outline-offset: -3px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liquid-material,
+  .liquid-material .account-navigation-lens {
+    animation: none !important;
+    transition: none !important;
   }
 }

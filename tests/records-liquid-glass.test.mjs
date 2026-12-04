@@ -56,3 +56,30 @@ test('studio styles keep the lines between minutes topics visible', async () => 
   assert.match(tree, /\.minutes-branch:not\(:first-child\)>h4::before\s*\{[^}]*background:var\(--branch-line\)/);
   assert.doesNotMatch(studio, /\.minutes-branch[^{}]*::before[^{}]*\{[^}]*display:\s*none\b/);
 });
+
+test('v5.3 concentric radius tokens and deepened popover glass optics stay intact', async () => {
+  const [tokens, selectCss, toastCss] = await Promise.all([
+    readFile(new URL('../apps/web/src/tokens.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Select.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Toast.css', import.meta.url), 'utf8'),
+  ]);
+  for (const token of ['--r-shell:', '--r-sheet:', '--r-card:', '--r-item:', '--r-control:', '--r-micro:', '--r-pill:']) {
+    assert.ok(tokens.includes(token), `Missing concentric radius token ${token}`);
+  }
+  assert.match(tokens, /--lg-blur-menu:\s*36px\b/);
+  assert.match(selectCss, /backdrop-filter:\s*blur\(var\(--lg-blur-menu,\s*36px\)\)/);
+  assert.match(toastCss, /backdrop-filter:\s*blur\(var\(--lg-blur-menu,\s*36px\)\)/);
+});
+
+test('v5.3 zero-jump scroll gutters and sub-pixel clip-path audio waveform stay intact', async () => {
+  const [layoutCss, settingsCss, audioTsx, audioCss] = await Promise.all([
+    readFile(new URL('../apps/web/src/layout.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/SettingsPage.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/AudioPlayer.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/AudioPlayer.css', import.meta.url), 'utf8'),
+  ]);
+  assert.match(layoutCss, /\.settings-pages\s*\{[^}]*scrollbar-gutter:\s*stable\b/);
+  assert.match(settingsCss, /\.settings-page\s*>\s*\.settings-pages\s*\{[^}]*scrollbar-gutter:\s*stable\b/);
+  assert.match(audioTsx, /clipPath\s*=\s*`inset\(0 \$\{remaining\}% 0 0\)`/);
+  assert.match(audioCss, /\.player-wave-fill\s*\{[^}]*clip-path:\s*inset\(0 100% 0 0\)/);
+});

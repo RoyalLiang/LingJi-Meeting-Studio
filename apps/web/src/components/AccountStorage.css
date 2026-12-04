@@ -1,25 +1,118 @@
-.account-storage { display: grid; gap: 12px; min-width: 0; }
-.storage-total, .storage-breakdown > div {
-  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
-  font-size: .84rem;
+/* Segmented Account Storage Bar & Legend */
+.account-storage {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
 }
-.storage-total strong, .storage-breakdown dd { font-variant-numeric: tabular-nums; }
-.storage-total small { font-size: .82em; font-weight: 500; }
+.account-storage.is-compact {
+  gap: 6px;
+}
+
+.storage-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 13px;
+  color: var(--ink-2, var(--phone-muted));
+}
+.account-storage.is-compact .storage-total {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-1, currentColor);
+  gap: 4px 10px;
+}
+.storage-total strong,
+.storage-breakdown dd {
+  font-variant-numeric: tabular-nums;
+  font-weight: 640;
+  color: var(--ink-1, currentColor);
+}
+.storage-total small {
+  font-size: 0.85em;
+  font-weight: 500;
+  color: var(--ink-3, var(--phone-muted));
+}
+
 .storage-meter {
-  display: flex; height: 8px; overflow: hidden; border-radius: 999px;
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  --meeting-storage-color: var(--accent, var(--phone-accent));
-  --audio-storage-color: #73968d;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-surface-2, color-mix(in srgb, currentColor 12%, transparent));
+  --meeting-storage-color: var(--brand, var(--accent, var(--phone-accent)));
+  --audio-storage-color: var(--info, #2a637d);
+}
+.account-storage.is-compact .storage-meter {
+  height: 5px;
+  gap: 1.5px;
+  background: var(--bg-subtle-hover, color-mix(in srgb, currentColor 14%, transparent));
+}
+
+.storage-meter > span {
+  display: block;
+  height: 100%;
+  min-width: 10px;
+  transition: width 340ms var(--studio-ease-out, cubic-bezier(0.2, 0.85, 0.25, 1));
+}
+.storage-meter > span:first-child {
+  border-radius: 999px 0 0 999px;
+}
+.storage-meter > span:last-child {
+  border-radius: 0 999px 999px 0;
+}
+.storage-meter > span:only-child {
+  border-radius: 999px;
 }
 .storage-meter > .storage-meetings { background: var(--meeting-storage-color); }
 .storage-meter > .storage-audio { background: var(--audio-storage-color); }
-.storage-breakdown { display: grid; gap: 8px; margin: 0; }
-.storage-breakdown dd { margin: 0; }
-.storage-breakdown dt { color: var(--ink-2, var(--phone-muted)); }
-.storage-breakdown dt::before {
-  content: ''; display: inline-block; width: 7px; height: 7px; margin-inline-end: 8px;
-  border-radius: 50%; background: var(--border, var(--phone-line)); vertical-align: 2px;
+
+.storage-breakdown {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 0;
 }
-.storage-breakdown dt.storage-meetings::before { background: var(--accent, var(--phone-accent)); }
-.storage-breakdown dt.storage-audio::before { background: #73968d; }
-.account-overview-banner .storage-meter { --meeting-storage-color: #dbe8bc; }
+.storage-breakdown > div {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--bg-elev, var(--bg, var(--phone-paper)));
+  box-shadow: var(--elev-tile-shadow, 0 1px 2px rgba(18, 20, 26, 0.04));
+  font-size: 12px;
+}
+.storage-breakdown dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink-1, currentColor);
+}
+.storage-breakdown dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2, var(--phone-muted));
+}
+.storage-breakdown dt::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--hairline-strong, var(--border, var(--phone-line)));
+}
+.storage-breakdown dt.storage-meetings::before { background: var(--brand, var(--accent, var(--phone-accent))); }
+.storage-breakdown dt.storage-audio::before { background: var(--info, #2a637d); }
+
+@media (prefers-reduced-motion: reduce) {
+  .storage-meter > span { transition: none; }
+}

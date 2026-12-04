@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { FileText, Phone, SignOut, User } from '@phosphor-icons/react';
+import { FileText, Phone, Shield, SignOut, User } from '@phosphor-icons/react';
 import { api, ApiError, messageOf } from '../api';
 import type { RecordDetail, RecordListItem } from '../model';
 import { createVault, recoverVault, type Envelope, type Vault } from '../sync/vault';
@@ -676,31 +676,46 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     <div><dt>桌面会议原音、声纹、截图和模型密钥</dt><dd>仅在本机</dd></div>
   </dl>;
   if (!ready) return <div className="sync-settings"><p role="status" className="account-muted">正在加载账号…</p></div>;
-  if (desktop && !session?.email) return <div className="sync-settings account-access" aria-label="本地空间">
-    <AccountNavigation value={tab==='space'?'storage':tab==='devices'?'devices':'overview'} change={next=>{setTab(next==='storage'?'space':next);setShowLogin(false);}}/>
+  if (desktop && !session?.email) return <div className="sync-settings account-desktop account-access" aria-label="本地空间">
+    <section className="account-overview-banner is-local" aria-label="本地空间概览">
+      <div className="account-identity">
+        <span className="account-avatar is-local" aria-hidden="true"><Shield size={24}/></span>
+        <div className="sync-intro">
+          <div className="account-name-row">
+            <h2>本地空间</h2>
+            <span className="account-status-pill"><i className="account-status-dot" aria-hidden="true"/>{online ? '离线优先' : '当前离线'}</span>
+          </div>
+          <span>{online ? '登录后可同步会议和接收手机 App 录音。' : '当前离线，可以继续在本机记录和查看会议。'}</span>
+        </div>
+      </div>
+      {online && <div className="account-hero-right">
+        {!showLogin
+          ? <Button variant="primary" onClick={() => { setTab('overview'); setShowLogin(true); }}>登录在线账号</Button>
+          : <Button variant="ghost" onClick={() => { setShowLogin(false); setRegister(false); setLegacyPrompt(false); setError(''); }}>返回本地空间</Button>}
+      </div>}
+    </section>
+    <div className="account-navigation-row">
+      <AccountNavigation value={tab==='space'?'storage':tab==='devices'?'devices':'overview'} change={next=>{setTab(next==='storage'?'space':next);setShowLogin(false);}}/>
+    </div>
     {tab==='devices'?<AccountSection title="设备">
       <div className="account-scope"><div><strong>当前设备</strong><span>本地记录</span></div><div><strong>手机录音</strong><span>{online?'登录后配对':'离线'}</span></div></div>
-      {online&&<Button onClick={()=>{setTab('overview');setShowLogin(true);}}>登录在线账号</Button>}
+      {online&&<div className="sync-actions"><Button onClick={()=>{setTab('overview');setShowLogin(true);}}>登录在线账号</Button></div>}
     </AccountSection>:tab==='space'?localSpace:<>
-
-    <AccountSection title={online && showLogin ? (register ? '注册账号' : '账号登录') : '本地空间'}>
-      {online && showLogin ?
+      {online && showLogin && <AccountSection title={register ? '注册账号' : '账号登录'}>
         <form onSubmit={signIn} className="sync-form">
           <label>邮箱<input type="email" name="email" autoComplete="username" required onChange={()=>{setFactorRequired(false);if(legacyPrompt){setLegacyPrompt(false);setError('');}}}/></label>
           <label>密码<input key={register ? 'new' : 'existing'} type="password" name="password" autoComplete={register ? 'new-password' : 'current-password'} required minLength={10} maxLength={128}/></label>
-        {factorRequired && !register && <label>验证器代码或备用码<input name="factor" autoComplete="one-time-code" maxLength={24} required autoFocus spellCheck={false}/></label>}
+          {factorRequired && !register && <label>验证器代码或备用码<input name="factor" autoComplete="one-time-code" maxLength={24} required autoFocus spellCheck={false}/></label>}
           <div className="sync-actions">
             <Button variant="primary" type="submit" disabled={busy}>{busy ? '请稍候…' : register ? '注册并登录' : legacyPrompt ? '使用旧账号登录' : '登录'}</Button>
             <Button type="button" variant="ghost" disabled={busy} onClick={() => { setRegister(!register); setLegacyPrompt(false); setError(''); setNotice(''); }}>{register ? '返回登录' : '注册账号'}</Button>
             <Button type="button" variant="ghost" disabled={busy} onClick={() => { setShowLogin(false); setRegister(false); setLegacyPrompt(false); setError(''); }}>返回本地空间</Button>
           </div>
-        {feedback}
-      </form> : <>
-        <p>{online ? '登录后可同步会议和接收手机 App 录音。' : '当前离线，可以继续在本机记录和查看会议。'}</p>
-        {online && <div className="sync-actions"><Button variant="primary" onClick={() => setShowLogin(true)}>登录在线账号</Button></div>}
-      </>}
-    </AccountSection>
-    {localSpace}</>}
+          {feedback}
+        </form>
+      </AccountSection>}
+      {localSpace}
+    </>}
   </div>;
 
   const upgradingHere = legacyAccount && (unlocked || emptyUpgrade);
@@ -767,21 +782,30 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     } catch (failure) { setReclaimError(syncError(failure)); }
     finally { reclaiming.current = false; setReclaimBusy(false); }
   }
+  const syncStatusLabel = !online ? '离线' : unlocked ? (automatic ? '端到端同步中' : '端到端已解锁') : (vault || newLoginNeeded) ? '未解锁' : '连接中';
+  const syncStatusTone = !online ? 'muted' : unlocked ? 'ok' : 'warn';
+
   return <div className={desktop ? 'sync-settings account-desktop' : 'sync-settings'} aria-label="个人中心">
-    {desktop && <section className="account-overview-banner account-card-jade" aria-label="账号概览">
-      <div>
-        <div className="account-identity">
-          <span className="account-avatar" aria-hidden="true">{(profile.trim() || accountEmail || '').slice(0, 1).toUpperCase() || <User size={18}/>}</span>
-          <div className="sync-intro"><h2>{profile || '个人账号'}</h2><span title={accountEmail ?? undefined}>{accountEmail}</span></div>
+    {desktop && <section className="account-overview-banner" aria-label="账号概览">
+      <div className="account-identity">
+        <span className="account-avatar" aria-hidden="true">{(profile.trim() || accountEmail || '').slice(0, 1).toUpperCase() || <User size={22}/>}</span>
+        <div className="sync-intro">
+          <div className="account-name-row">
+            <h2>{profile || '个人账号'}</h2>
+            <span className={`account-status-pill is-${syncStatusTone}`}><i className="account-status-dot" aria-hidden="true"/>{syncStatusLabel}</span>
+          </div>
+          <span title={accountEmail ?? undefined}>{accountEmail}</span>
         </div>
+      </div>
+      <div className="account-hero-right">
+        <button className="account-usage account-banner-storage" type="button" onClick={() => setTab('space')} aria-label="查看同步存储">
+          {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage} compact/> : <><strong>同步存储</strong>{usageStatus}</>}
+        </button>
         <div className="account-overview-actions">
           <Button className="account-profile-action" onClick={() => setTab('account')}>编辑资料</Button>
           <Button className="account-profile-action" variant="ghost" disabled={!online || busy} onClick={signOut}><SignOut size={16}/>退出账号</Button>
         </div>
       </div>
-      <button className="account-usage account-banner-storage" type="button" onClick={() => setTab('space')} aria-label="查看同步存储">
-        {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage} compact/> : <><strong>同步存储</strong>{usageStatus}</>}
-      </button>
     </section>}
     {desktop ? <div className="account-navigation-row">
       <AccountNavigation value={tab === 'space' ? 'storage' : tab === 'devices' ? 'devices' : 'overview'}

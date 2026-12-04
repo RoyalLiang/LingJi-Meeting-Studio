@@ -848,7 +848,7 @@ input.range { appearance:none; display:block; padding:0; border:0; height:4px; m
 .rail-tools .button{width:max(32px,var(--touch-target));min-width:max(32px,var(--touch-target));min-height:max(36px,var(--touch-target));padding:0;}
 .rail-tools .download-control{display:inline-flex;}
 .rail-tools .download-retry{position:absolute;bottom:42px;font-size:.75rem;}
-.button-tooltip{position:fixed;inset:auto;margin:0;max-width:min(300px,calc(100vw - 16px));max-height:calc(100vh - 16px);box-sizing:border-box;padding:6px 10px;border:0;border-radius:7px;background:var(--glass-strong);color:var(--ink-2);font:400 12px/1.5 var(--sans);text-align:left;white-space:normal;overflow-wrap:anywhere;box-shadow:0 3px 12px #0000000d;pointer-events:none;}
+.button-tooltip{position:fixed;inset:auto;margin:0;max-width:min(300px,calc(100vw - 16px));max-height:calc(100vh - 16px);box-sizing:border-box;padding:6px 10px;border:0;border-radius:var(--r-micro,8px);background:var(--lg-menu,var(--glass-strong));color:var(--ink-2);font:400 12px/1.5 var(--sans);text-align:left;white-space:normal;overflow-wrap:anywhere;box-shadow:var(--lg-shadow-lens,0 4px 12px -3px rgba(18,20,26,.12)),var(--lg-edge,none);pointer-events:none;}
 
 .settings-tools{justify-content:flex-end;padding-top:16px;}
 
@@ -1151,15 +1151,57 @@ select,.select-trigger{box-sizing:border-box;min-width:0}
     width: 17px;
     height: 17px;
     min-width: 17px;
-    border-radius: 5px;
+    border-radius: 6px;
+    border: 1.5px solid var(--hairline-strong, var(--border));
+    background: var(--bg-input, var(--bg));
+    transition: background-color 150ms ease, border-color 150ms ease, transform 160ms var(--studio-spring, ease);
+  }
+  :is(.app-shell, .modal) .checkbox-label input[type=checkbox]:hover:not(:disabled) {
+    border-color: var(--brand, var(--accent));
+  }
+  :is(.app-shell, .modal) .checkbox-label input[type=checkbox]:active:not(:disabled) {
+    transform: scale(0.9);
+  }
+  :is(.app-shell, .modal) .checkbox-label input[type=checkbox]:checked {
+    border-color: var(--brand, var(--accent));
+    background: var(--brand, var(--accent));
   }
   :is(.app-shell, .modal) input[type=search] { appearance: none; }
   :is(.app-shell, .modal) input[type=search]::-webkit-search-cancel-button,
   :is(.app-shell, .modal) input[type=search]::-webkit-search-decoration { appearance: none; }
   :is(.app-shell, .modal) textarea { resize: none; }
+  :is(.app-shell, .modal) .segmented-control {
+    padding: 4px;
+    border-radius: var(--r-pill, 999px);
+    background: var(--lg-track, var(--panel-2));
+  }
+  :is(.app-shell, .modal) .segmented-control button {
+    border-radius: var(--r-pill, 999px);
+    font-weight: 560;
+    transition: background-color 150ms ease, color 150ms ease, box-shadow 160ms ease;
+  }
+  :is(.app-shell, .modal) .segmented-control button[aria-pressed=true] {
+    font-weight: 560;
+    background: var(--lg-lens, var(--bg));
+    color: var(--ink-1);
+    box-shadow: inset 0 1px 0 var(--lg-rim-top, transparent), var(--lg-shadow-lens, var(--shadow));
+  }
+  :root:not(.recording-capsule-mode):has(.app-shell) .modal::backdrop {
+    background: rgba(17, 18, 20, 0.30);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  :root[data-studio-opaque]:has(.app-shell) .modal::backdrop {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  :root:not(.recording-capsule-mode):has(.app-shell) .settings-modal > .modal-footer {
+    border-top: 1px solid var(--hairline, var(--border));
+    background: transparent;
+  }
   :is(.app-shell, .modal, .select-menu) {
     scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--ink-3) 36%, transparent) transparent;
+    scrollbar-color: color-mix(in srgb, var(--ink-3) 32%, transparent) transparent;
   }
   :is(.app-shell, .modal) :is(.model-capabilities, .settings-model-routing) > summary { color: var(--ink-1); }
   .app-shell :is(time, .record-meta, .record-duration-pill, .studio-periods, .token-activity, .settings-version, .rail-version) {
