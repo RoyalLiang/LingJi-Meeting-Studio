@@ -22,6 +22,9 @@
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
+.settings-page.account-surface > .settings-pages.account-page {
+  padding: 0;
+}
 
 @keyframes settings-tab-fade {
   from { opacity: 0; }

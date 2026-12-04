@@ -28,6 +28,7 @@
 .minute-speakers{float:right;max-width:45%;margin:2px 0 0 12px;text-align:right;color:var(--ink-3);font-size:.75rem;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* Paint connectors behind opaque tonal cards and continue the trunk under the topic node. */
+.minutes-tree{position:relative;isolation:isolate}
 .minutes-tree.is-compact .minutes-branch{border-left:0}
 .minutes-tree.is-compact .branch-children{position:relative;isolation:isolate;border-left:0;margin:0 0 0 18px;width:calc(100% - 18px);padding-top:18px}
 .minutes-tree.is-compact .branch-children>*{position:relative}
@@ -59,5 +60,7 @@
 @media(prefers-reduced-motion:reduce){.minutes-tree.is-compact .branch-node{transition:none}}
 
 /* Continue the shared spine through rich content and the gap before the next topic. */
-.minutes-tree.is-compact>.minutes-branch:not(:last-child)::before{content:'';position:absolute;left:18px;top:0;bottom:0;width:2px;background:var(--branch-line);pointer-events:none}
+.minutes-tree.is-compact>.minutes-branch:not(:last-child)::before{content:'';position:absolute;z-index:-2;left:18px;top:0;bottom:0;width:2px;background:var(--branch-line);pointer-events:none}
+.minutes-tree.is-compact>.minutes-branch:first-child>h4{z-index:-1;background:var(--bg)}
+.minutes-tree.is-compact>.minutes-branch:first-child>h4::before{content:'';position:absolute;z-index:-1;left:18px;top:50%;bottom:0;width:2px;background:var(--branch-line);pointer-events:none}
 .minutes-tree.is-compact>.minutes-branch:not(:first-child)>h4::before{content:'';position:absolute;z-index:-1;left:18px;top:0;bottom:0;width:2px;background:var(--branch-line);pointer-events:none}

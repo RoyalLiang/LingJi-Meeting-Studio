@@ -38,8 +38,8 @@
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .meeting-playback-dock:has(.audio-player[data-dock="compact"]) {
-    -webkit-backdrop-filter: blur(32px) saturate(200%);
-    backdrop-filter: blur(32px) saturate(200%);
+    -webkit-backdrop-filter: blur(var(--lg-blur-menu, 36px)) saturate(var(--lg-sat-menu, 215%)) brightness(var(--lg-menu-bright, 1.03));
+    backdrop-filter: blur(var(--lg-blur-menu, 36px)) saturate(var(--lg-sat-menu, 215%)) brightness(var(--lg-menu-bright, 1.03));
   }
 }
 
@@ -208,13 +208,18 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.34),
     0 8px 20px -5px color-mix(in srgb, var(--accent) 60%, transparent);
 }
-.player-jump.button {
+.audio-player .player-jump.button {
   position: relative;
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--ink-2);
 }
-.player-jump.button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.audio-player .player-jump.button:hover:not(:disabled) {
+  background: var(--accent-soft);
+  box-shadow: none;
+  color: var(--accent);
+}
 .player-jump > span:not([popover]) {
   position: absolute;
   left: 0;
@@ -247,15 +252,19 @@
 }
 .player-rate .select.select-enhanced.is-open .select-trigger,
 .player-rate .select.select-enhanced .select-trigger:focus-visible {
-  border-color: var(--focus-ring);
   background: var(--accent-soft);
 }
-.studio-player-expand.button {
+.audio-player .studio-player-expand.button {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--ink-2);
 }
-.studio-player-expand.button:hover { background: var(--accent-soft); color: var(--accent); }
+.audio-player .studio-player-expand.button:hover:not(:disabled) {
+  background: var(--accent-soft);
+  box-shadow: none;
+  color: var(--accent);
+}
 .recording-playback-unavailable {
   display: flex;
   align-items: center;
@@ -288,5 +297,21 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: 0 0 0 1px var(--border);
+  }
+}
+:root[data-studio-opaque] .meeting-playback-dock:has(.audio-player[data-dock="compact"]) {
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 0 0 1px var(--border);
+}
+@media (forced-colors: active) {
+  .meeting-playback-dock:has(.audio-player[data-dock="compact"]) {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
   }
 }

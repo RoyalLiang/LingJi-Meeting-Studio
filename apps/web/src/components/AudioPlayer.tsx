@@ -5,7 +5,7 @@ import { Select } from './Select';
 import { Toast } from './Toast';
 import { PlaybackTransport, PlaybackScrub, PlaybackClock } from '../audio/playback-transport';
 import { api } from '../api';
-import { mergeWaveforms, waveformSeekTime, waveformTicks, type RecordingWaveform } from '../audio/playback-waveform';
+import { mergeWaveforms, waveformProgress, waveformSeekTime, waveformTicks, type RecordingWaveform } from '../audio/playback-waveform';
 import './AudioPlayer.css';
 
 type Track = { id: string; src: string; label: string; startMs?: number };
@@ -47,9 +47,12 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
   const [progressing,setProgressing]=useState(false), [scrubbing,setScrubbing]=useState(false);
   const [progressClock]=useState(()=>new PlaybackClock());
   const nowMs = () => typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const computeProgress = typeof waveformProgress === 'function'
+    ? waveformProgress
+    : (value: number, total: number) => (Number.isFinite(value) && Number.isFinite(total) && total > 0 ? Math.max(0, Math.min(100, (value / total) * 100)) : 0);
   function paint(position=progressClock.read(transport.time,nowMs(),advancing.current&&transport.playing,transport.leader?.playbackRate || 1)) {
     const length=transport.duration;
-    const percent=length ? Math.max(0,Math.min(100,position/length*100)) : 0;
+    const percent=computeProgress(position, length);
     const progress = percent.toFixed(4);
     const remaining = (100 - percent).toFixed(4);
     const mask = reveal.current;
@@ -166,7 +169,7 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
         {peaks.length > 0 ? <SavedWaveform peaks={peaks} reveal={reveal}/> : <span className="player-wave-status" role="status">{waveState === 'error' ? '波形暂不可用，仍可定位播放' : '正在读取录音波形…'}</span>}
         <span className="player-wave-progress" aria-hidden="true"><span className="player-wave-cursor" ref={cursor}/></span>
         <span className="player-wave-position" ref={positionLabel} aria-hidden="true"><span>00:00</span></span>
-    <input className="player-seek" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(time, duration || 0)} disabled={!duration}
+    <input className="player-seek" type="range" min={0} max={duration || 1} step="any" value={Math.min(time, duration || 0)} disabled={!duration}
       aria-label="录音进度" aria-valuetext={duration ? `${clock(time)}，共 ${clock(duration)}` : '正在读取录音时长'}
       onPointerDown={event => { if (!event.isPrimary || event.button !== 0) return; event.preventDefault(); event.currentTarget.focus({preventScroll:true}); event.currentTarget.setPointerCapture(event.pointerId); beginScrub(); previewPointer(event); }}
         onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) previewPointer(event); }}

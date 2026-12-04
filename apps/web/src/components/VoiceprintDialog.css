@@ -4,9 +4,11 @@
   max-width: none;
   height: min(82dvh, 640px);
   max-height: 86dvh;
+  overflow: hidden;
+}
+dialog.voice-people-modal[open] {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
 }
 .voice-people-modal > .modal-header {
   flex: none;
@@ -150,7 +152,7 @@
 .voice-filter-pill[aria-pressed="true"] {
   background: var(--brand-soft, var(--accent-soft));
   color: var(--brand, var(--accent));
-  font-weight: 620;
+  font-weight: 560;
 }
 .voice-filter-pill:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -430,6 +432,7 @@
   color: var(--ink-2);
 }
 .voice-consent input {
+  align-self: flex-start;
   margin: 3px 0 0;
   flex: none;
 }

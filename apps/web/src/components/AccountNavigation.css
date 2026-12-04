@@ -1,4 +1,12 @@
 .account-navigation-row { margin-block: 14px 20px; }
+.settings-page.account-surface > .surface-heading { flex: none; padding-inline: 26px; }
+.settings-page.account-surface > .settings-pages.account-page {
+  padding: 0;
+  container-type: inline-size;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.account-page .account-muted[role="status"] { margin: 20px 26px; }
 
 /* Mobile companion keeps its jade card; desktop uses the v5.3 Apple iCloud tonal hero banner */
 .mobile-account-card.account-card-jade {
@@ -84,14 +92,14 @@
 }
 .account-navigation[data-dragging] .account-navigation-lens { transition: none; }
 
-@supports (backdrop-filter: blur(1px)) {
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .account-navigation::before {
     content: "";
     position: absolute;
     z-index: -2;
     inset: 0;
     border-radius: inherit;
-    background: radial-gradient(88px 15px at var(--account-nav-highlight, 35%) 0, var(--account-nav-rim), transparent);
+    background: radial-gradient(88px 15px at 35% 0, var(--lg-rim-top, var(--account-nav-rim)), transparent);
     pointer-events: none;
   }
   .account-navigation-lens {

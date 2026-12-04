@@ -3,7 +3,7 @@
   height: auto;
   min-height: 52px;
   max-height: 64px;
-  inset: calc(20px + env(safe-area-inset-top, 0px)) 16px auto;
+  inset: auto 16px calc(24px + env(safe-area-inset-bottom, 0px));
   width: fit-content;
   max-width: min(680px, calc(100vw - 32px));
   margin: 0 auto;
@@ -24,6 +24,11 @@
     var(--lg-shadow-menu, 0 24px 56px -14px rgba(18, 20, 26, 0.17)),
     var(--lg-menu-edge, inset 0 1px 0 rgba(255, 255, 255, 0.92));
   animation: toast-arrive 220ms var(--studio-spring, cubic-bezier(0.22, 1.16, 0.36, 1));
+}
+
+:root:has(.workspace-reading-row .recording-playback) .toast.feedback-toast,
+:root:has(.meeting-playback-dock .recording-playback) .toast.feedback-toast {
+  bottom: calc(92px + env(safe-area-inset-bottom, 0px));
 }
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -162,13 +167,13 @@
 }
 
 @keyframes toast-arrive {
-  from { opacity: 0; transform: translateY(-8px) scale(0.96); }
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @media (max-width: 600px) {
   .toast.feedback-toast {
-    inset: calc(16px + env(safe-area-inset-top, 0px)) 12px auto;
+    inset: auto 12px calc(16px + env(safe-area-inset-bottom, 0px));
     max-width: calc(100vw - 24px);
     padding-inline: 12px 8px;
   }
@@ -202,7 +207,8 @@
 
 .toast-message-details > div {
   position: absolute;
-  top: calc(100% + 8px);
+  top: auto;
+  bottom: calc(100% + 8px);
   left: 0;
   right: 0;
   max-height: 45dvh;

@@ -307,7 +307,7 @@
 .mobile-notes-editor { display: grid; gap: 10px; }
 .mobile-notes-editor textarea {
   min-height: 120px; width: 100%; padding: 10px; border: 1px solid var(--phone-line);
-  border-radius: 8px; background: var(--phone-paper); color: var(--phone-ink); font: inherit; resize: vertical;
+  border-radius: 8px; background: var(--phone-paper); color: var(--phone-ink); font: inherit; resize: none;
 }
 .mobile-notes-editor .button { justify-self: end; }
 .mobile-save-status { color: var(--phone-muted); font-size: .82rem; }

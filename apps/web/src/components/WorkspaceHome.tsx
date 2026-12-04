@@ -9,7 +9,6 @@ import { timecode, type RecordListItem, type KnowledgeReference } from '../model
 import type { MeetingReference, WorkspaceAnalysisItem, WorkspaceOverview } from '../workspace-model';
 import { Button, Status } from './ui';
 import './WorkspaceHome.css';
-import './WorkspaceHome.css';
 const compact = new Intl.NumberFormat('en', {notation:'compact',maximumFractionDigits:1});
 const duration = (seconds:number) => seconds>=3600?`${(seconds/3600).toFixed(1)} 小时`:`${Math.ceil(seconds/60)} 分钟`;
 const chartDuration=(seconds:number)=>seconds>=3600?`${(seconds/3600).toFixed(1)}h`:`${Math.ceil(seconds/60)}m`;

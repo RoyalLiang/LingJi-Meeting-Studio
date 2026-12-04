@@ -210,4 +210,9 @@
     background: Highlight !important;
     color: HighlightText !important;
   }
+  .select.select-enhanced > .select-trigger:focus-visible,
+  .select-options.select-portal.select-menu [role=option].focused {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }

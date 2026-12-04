@@ -142,7 +142,7 @@
   min-height: 0;
   padding: 6px 4px;
   border: 0;
-  border-radius: 14px;
+  border-radius: var(--r-item, 13px);
   background: transparent;
   cursor: pointer;
   transition: background-color 150ms ease, transform 150ms var(--studio-spring-snappy, cubic-bezier(0.25, 1.08, 0.35, 1));
@@ -161,17 +161,6 @@
   outline-offset: 1px;
 }
 
-.studio-overview-chart .week-bar-inner {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-}
 .studio-overview-chart .week-amount {
   flex: 0 0 auto;
   font: 600 11.5px/1 var(--mono);

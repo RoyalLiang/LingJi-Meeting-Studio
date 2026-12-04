@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 test('AccountNavigation avoids pointermove layout thrashing', async () => {
   const tsx = await readFile(new URL('../apps/web/src/components/AccountNavigation.tsx', import.meta.url), 'utf8');
@@ -82,4 +84,118 @@ test('v5.3 zero-jump scroll gutters and sub-pixel clip-path audio waveform stay 
   assert.match(settingsCss, /\.settings-page\s*>\s*\.settings-pages\s*\{[^}]*scrollbar-gutter:\s*stable\b/);
   assert.match(audioTsx, /clipPath\s*=\s*`inset\(0 \$\{remaining\}% 0 0\)`/);
   assert.match(audioCss, /\.player-wave-fill\s*\{[^}]*clip-path:\s*inset\(0 100% 0 0\)/);
+});
+
+test('v5.3 light and dark semantic controls keep WCAG AA foreground contrast', async t => {
+  const style = name => readFile(new URL('../apps/web/src/' + name + '.css', import.meta.url), 'utf8');
+  const [tokens, studio, layout, syncCss] = await Promise.all([
+    style('tokens'),
+    style('studio'),
+    style('layout'),
+    style('components/PrivateSyncSettings'),
+  ]);
+  const extractVars = block => Object.fromEntries(
+    [...block.matchAll(/(--[\w-]+)\s*:\s*(#[0-9a-f]{3,6})\b/gi)].map(([, k, v]) => [k, v]),
+  );
+  const rootLight = extractVars(tokens.match(/:root\s*\{([^}]+)\}/)[1]);
+  const rootDark = extractVars(tokens.match(/:root\[data-theme=dark\]\s*\{([^}]+)\}/)[1]);
+  const studioLight = {
+    ...rootLight,
+    ...extractVars(tokens.match(/:root:not\(\.recording-capsule-mode\):has\(\.app-shell\)\s*\{([^}]+)\}/)[1]),
+  };
+  const studioDark = {
+    ...rootDark,
+    ...extractVars(tokens.match(/:root\[data-theme=dark\]:not\(\.recording-capsule-mode\):has\(\.app-shell\)\s*\{([^}]+)\}/)[1]),
+  };
+  const expandHex = hex => {
+    const clean = hex.replace(/^#/, '');
+    return '#' + (clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean);
+  };
+  const luminance = hex => {
+    const h = expandHex(hex);
+    assert.match(h, /^#[0-9a-f]{6}$/i);
+    const channels = h.slice(1).match(/../g).map(pair => parseInt(pair, 16) / 255)
+      .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  };
+  const contrast = (a, b) => {
+    const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+    return (light + 0.05) / (dark + 0.05);
+  };
+  const resolveVar = (palette, expr) => {
+    const m = expr.match(/var\((--[\w-]+)(?:,\s*var\((--[\w-]+)\))?\)/);
+    if (m) return palette[m[1]] || (m[2] && palette[m[2]]);
+    return expr.trim();
+  };
+
+  // .button.danger:hover in Light and Dark
+  const dangerLightRule = studio.match(/:is\(\.app-shell,\s*\.modal\)\s*\.button\.danger:hover:not\(:disabled\)\s*\{([^}]+)\}/)[1];
+  const dangerDarkRule = studio.match(/:root\[data-theme=dark\]\s*:is\(\.app-shell,\s*\.modal\)\s*\.button\.danger:hover:not\(:disabled\)\s*\{([^}]+)\}/)[1];
+  const dangerLightBg = resolveVar(studioLight, dangerLightRule.match(/background:\s*([^;]+)/)[1]);
+  const dangerLightFg = dangerLightRule.match(/color:\s*([^;]+)/)[1].trim();
+  const dangerDarkFg = dangerDarkRule.match(/color:\s*([^;]+)/)[1].trim();
+  const dangerDarkBg = resolveVar(studioDark, dangerLightRule.match(/background:\s*([^;]+)/)[1]);
+  const dangerLightRatio = contrast(dangerLightFg, dangerLightBg);
+  const dangerDarkRatio = contrast(dangerDarkFg, dangerDarkBg);
+  t.diagnostic(`danger:hover light=${dangerLightRatio.toFixed(2)} dark=${dangerDarkRatio.toFixed(2)}`);
+  assert.ok(dangerLightRatio >= 4.5, `Light .button.danger:hover contrast ${dangerLightRatio.toFixed(2)} < 4.5`);
+  assert.ok(dangerDarkRatio >= 4.5, `Dark .button.danger:hover contrast ${dangerDarkRatio.toFixed(2)} < 4.5`);
+
+  // .account-avatar in Light and Dark (both gradient stops against --on-accent)
+  const avatarRule = syncCss.match(/\.account-overview-banner\s+\.account-avatar\s*\{([^}]+)\}/)[1];
+  assert.match(avatarRule, /color:\s*var\(--on-accent\)/);
+  for (const [mode, palette] of [['light', studioLight], ['dark', studioDark]]) {
+    for (const stop of ['--brand-bright', '--brand']) {
+      const ratio = contrast(palette['--on-accent'], palette[stop]);
+      t.diagnostic(`account-avatar ${mode} ${stop}=${ratio.toFixed(2)}`);
+      assert.ok(ratio >= 4.5, `${mode} .account-avatar (${stop}) contrast ${ratio.toFixed(2)} < 4.5`);
+    }
+  }
+
+  // .module-check-result[data-state=success] in Light and Dark
+  assert.match(layout, /\.module-check-result\[data-state=success\]\s+\.module-check-state\{background:var\(--accent-soft\);color:var\(--up\)\}/);
+  for (const [mode, palette] of [['light', studioLight], ['dark', studioDark]]) {
+    const ratio = contrast(palette['--up'], palette['--accent-soft']);
+    t.diagnostic(`module-check-result[success] ${mode}=${ratio.toFixed(2)}`);
+    assert.ok(ratio >= 4.5, `${mode} .module-check-result[data-state=success] contrast ${ratio.toFixed(2)} < 4.5`);
+  }
+});
+
+test('v5.3 prefers-contrast:more gates, [open] dialog gating, CSS hygiene, and recording-capsule-mode integrity', async () => {
+  const [tokens, material, voiceCss, agentCss] = await Promise.all([
+    readFile(new URL('../apps/web/src/tokens.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio-material.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/VoiceprintDialog.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingAgentCenter.css', import.meta.url), 'utf8'),
+  ]);
+
+  // prefers-contrast: more must use :not(.recording-capsule-mode) to out-specify v5.3 blocks
+  const contrastBlock = material.slice(material.indexOf('@media (prefers-contrast: more)'));
+  assert.match(contrastBlock, /:root:not\(\.recording-capsule-mode\):has\(\.app-shell\)/);
+  assert.match(contrastBlock, /:root\[data-theme=dark\]:not\(\.recording-capsule-mode\):has\(\.app-shell\)/);
+
+  // Zero resize: vertical and zero bare vh units across all apps/web/src/**/*.css
+  const cssRoot = fileURLToPath(new URL('../apps/web/src/', import.meta.url));
+  const entries = await readdir(cssRoot, { recursive: true });
+  const cssFiles = entries.filter(entry => entry.endsWith('.css'));
+  assert.ok(cssFiles.length > 0, 'Expected CSS files under apps/web/src');
+  for (const file of cssFiles) {
+    const css = await readFile(join(cssRoot, file), 'utf8');
+    assert.doesNotMatch(css, /resize:\s*vertical\b/, `${file} must not contain resize: vertical`);
+    assert.doesNotMatch(css, /(?:^|[^a-zA-Z0-9_-])[0-9]+(?:\.[0-9]+)?vh\b/, `${file} must use dvh/svh/lvh instead of bare vh`);
+  }
+
+  // dialog/modal display:flex rules in VoiceprintDialog.css & MeetingAgentCenter.css must be gated behind [open]
+  for (const [name, css] of [['VoiceprintDialog.css', voiceCss], ['MeetingAgentCenter.css', agentCss]]) {
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*display\s*:\s*flex[^}]*)\}/g)) {
+      const sel = m[1].trim();
+      if (/(?:^|[\s.>~+])(dialog|\.modal)(?=[\s.:[#,{]|$)/i.test(sel) && !/\.modal-(header|body|footer|actions)/.test(sel)) {
+        assert.match(sel, /\[open\]/, `${name} selector "${sel}" sets display:flex without [open] gate`);
+      }
+    }
+  }
+
+  // :root.recording-capsule-mode stays intact
+  assert.match(tokens, /:root\.recording-capsule-mode\{color-scheme:light;--page:#e8efeb;--bg:#f7faf8;[^}]*--accent:#286249;[^}]*--on-accent:#f8fcf9;/);
+  assert.match(tokens, /:root\.recording-capsule-mode\[data-theme=dark\]\{color-scheme:dark;--page:#121c17;--bg:#1b2821;[^}]*--accent:#a6d9b7;[^}]*--on-accent:#143421;/);
 });

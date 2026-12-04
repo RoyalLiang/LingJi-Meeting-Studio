@@ -114,6 +114,11 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   recording?: boolean;
 }) {
   const [tab, setTab] = useState<typeof accountTabs[number][0] | DesktopAccountTab>(desktop ? 'overview' : 'account');
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const scroller = rootRef.current?.closest?.<HTMLElement>('.settings-pages');
+    if (scroller) scroller.scrollTop = 0;
+  }, [tab]);
   const [storage, setStorage] = useState<{ email: string; usage: AccountStorageUsage | null }>();
   const [storageRefresh, refreshStorage] = useState(0);
   const [reclaimOpen, setReclaimOpen] = useState(false);
@@ -675,8 +680,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     <div><dt>已完成会议的转录、纪要和手记</dt><dd>加密同步</dd></div>
     <div><dt>桌面会议原音、声纹、截图和模型密钥</dt><dd>仅在本机</dd></div>
   </dl>;
-  if (!ready) return <div className="sync-settings"><p role="status" className="account-muted">正在加载账号…</p></div>;
-  if (desktop && !session?.email) return <div className="sync-settings account-desktop account-access" aria-label="本地空间">
+  if (!ready) return <div ref={rootRef} className="sync-settings"><p role="status" className="account-muted">正在加载账号…</p></div>;
+  if (desktop && !session?.email) return <div ref={rootRef} className="sync-settings account-desktop account-access" aria-label="本地空间">
     <section className="account-overview-banner is-local" aria-label="本地空间概览">
       <div className="account-identity">
         <span className="account-avatar is-local" aria-hidden="true"><Shield size={24}/></span>
@@ -785,7 +790,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   const syncStatusLabel = !online ? '离线' : unlocked ? (automatic ? '端到端同步中' : '端到端已解锁') : (vault || newLoginNeeded) ? '未解锁' : '连接中';
   const syncStatusTone = !online ? 'muted' : unlocked ? 'ok' : 'warn';
 
-  return <div className={desktop ? 'sync-settings account-desktop' : 'sync-settings'} aria-label="个人中心">
+  return <div ref={rootRef} className={desktop ? 'sync-settings account-desktop' : 'sync-settings'} aria-label="个人中心">
     {desktop && <section className="account-overview-banner" aria-label="账号概览">
       <div className="account-identity">
         <span className="account-avatar" aria-hidden="true">{(profile.trim() || accountEmail || '').slice(0, 1).toUpperCase() || <User size={22}/>}</span>

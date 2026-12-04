@@ -1,24 +1,33 @@
-.speaker-annotation-trigger{display:inline-flex;align-items:center;gap:6px;max-width:min(56%,19rem);min-width:0;min-height:var(--control-height-compact);padding:2px 8px 2px 3px;border:1px solid transparent;border-radius:999px;background:var(--accent-soft);color:var(--accent);cursor:pointer}
-.speaker-annotation-trigger b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.speaker-annotation-trigger[aria-expanded=true]{border-color:var(--accent)}
-.segment-meta .clip-play,.speaker-panel>header>.button{width:var(--control-height-compact);min-width:var(--control-height-compact);height:var(--control-height-compact);min-height:var(--control-height-compact);padding:0;border-radius:50%}
-.transcript .segment-meta .segment-time{display:inline-flex;align-items:center;gap:6px;color:var(--ink-3);white-space:nowrap}
-.transcript .segment-meta .segment-time time{margin:0}
-.speaker-panel{margin:10px 0 0;display:grid;gap:8px;min-width:0;border:1px solid var(--border);border-radius:var(--r);background:var(--panel-2);color:var(--ink-1);padding:10px 14px 12px}
-.speaker-panel>header{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.speaker-panel>header>label{font-size:.875rem;font-weight:600}
-.speaker-panel-form{border:0;margin:0;padding:0;min-width:0;display:grid;gap:8px}
-.speaker-panel input:not([type=checkbox]){width:100%;min-width:0;min-height:var(--control-height-compact);padding:6px 10px}
-.speaker-search{display:flex;align-items:center;gap:7px;min-width:0;color:var(--ink-3)}
-.speaker-people{display:flex;flex-wrap:wrap;gap:6px;max-height:8rem;overflow:auto;align-items:flex-start}
-.speaker-people .button{min-width:0;max-width:100%;border-radius:999px}
-.speaker-people .button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
-.speaker-person-select>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.speaker-person-avatar{display:grid;place-items:center;flex:none;width:20px;height:20px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-size:.75rem}
-.speaker-learning-state,.transcript-clip-error{font-size:.75rem;color:var(--ink-3);line-height:1.5;margin:0;overflow-wrap:anywhere}
-.speaker-panel footer{border-top:1px solid var(--border);padding-top:8px;display:grid;gap:7px}
-.speaker-panel footer .actions{flex-wrap:wrap}
-.speaker-consent{display:flex;align-items:flex-start;gap:7px;font-size:.75rem;line-height:1.55;color:var(--ink-2)}
-.speaker-consent input{flex:none;margin:3px 0 0}
-@media(max-width:700px){.speaker-panel{padding-inline:10px}.speaker-annotation-trigger{max-width:calc(100% - 5.25rem)}}
-@media(pointer:coarse){.segment-meta .clip-play,.speaker-panel>header>.button{width:44px;min-width:44px;height:44px;min-height:44px}.speaker-annotation-trigger{min-height:44px}}
+.speaker-annotation-trigger { display: inline-flex; align-items: center; gap: 6px; max-width: min(56%, 19rem); min-width: 0; min-height: var(--control-height-compact); padding: 2px 10px 2px 3px; border: 0; border-radius: var(--r-pill, 999px); background: var(--brand-soft, var(--accent-soft)); color: var(--brand, var(--accent)); cursor: pointer; transition: background-color 140ms ease, box-shadow 140ms ease; }
+.speaker-annotation-trigger b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.speaker-annotation-trigger[aria-expanded=true] { box-shadow: 0 0 0 2px var(--brand-soft, var(--accent-soft)); }
+.segment-meta .clip-play,
+.speaker-panel > header > .button { width: var(--control-height-compact); min-width: var(--control-height-compact); height: var(--control-height-compact); min-height: var(--control-height-compact); padding: 0; border-radius: 50%; }
+.transcript .segment-meta .segment-time { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); white-space: nowrap; }
+.transcript .segment-meta .segment-time time { margin: 0; }
+.speaker-panel { margin: 10px 0 0; display: grid; gap: 8px; min-width: 0; border: 0; border-radius: var(--r-card, 18px); background: var(--bg-surface-1, var(--panel-2)); color: var(--ink-1); padding: 12px 14px 14px; }
+.speaker-panel > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.speaker-panel > header > label { font-size: .875rem; font-weight: 600; }
+.speaker-panel-form { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
+.speaker-panel input:not([type=checkbox]) { width: 100%; min-width: 0; min-height: var(--control-height-compact); border-radius: var(--r-control, 12px); padding: 6px 10px; }
+.speaker-search { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--ink-3); }
+.speaker-people { display: flex; flex-wrap: wrap; gap: 6px; max-height: 8rem; overflow: auto; align-items: flex-start; }
+.speaker-people .button { min-width: 0; max-width: 100%; border-radius: var(--r-pill, 999px); }
+.speaker-people .button[aria-pressed=true] { border: 0; background: var(--brand-soft, var(--accent-soft)); color: var(--brand, var(--accent)); box-shadow: none; }
+.speaker-person-select > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speaker-person-avatar { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--brand-soft, var(--accent-soft)); color: var(--brand, var(--accent)); font-size: .75rem; }
+.speaker-learning-state,
+.transcript-clip-error { font-size: .75rem; color: var(--ink-3); line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+.speaker-panel footer { border-top: 1px solid var(--hairline, var(--border)); padding-top: 8px; display: grid; gap: 7px; }
+.speaker-panel footer .actions { flex-wrap: wrap; }
+.speaker-consent { display: flex; align-items: flex-start; gap: 7px; font-size: .75rem; line-height: 1.55; color: var(--ink-2); }
+.speaker-consent input { flex: none; margin: 3px 0 0; }
+@media (max-width: 700px) {
+  .speaker-panel { padding-inline: 12px; }
+  .speaker-annotation-trigger { max-width: calc(100% - 5.25rem); }
+}
+@media (pointer: coarse) {
+  .segment-meta .clip-play,
+  .speaker-panel > header > .button { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+  .speaker-annotation-trigger { min-height: 44px; }
+}

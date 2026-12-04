@@ -48,6 +48,31 @@
   color: var(--ink-1);
   box-shadow: inset 0 1px 0 var(--lg-rim-top), var(--lg-shadow-lens);
 }
+.app-shell .v10-sidebar .sidebar-account {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-item);
+  background: transparent;
+  color: var(--ink-1);
+  transition: background-color 140ms ease, color 140ms ease, transform 150ms var(--studio-spring-snappy), box-shadow 150ms ease;
+}
+.app-shell .v10-sidebar .sidebar-account:hover {
+  background: var(--bg-subtle-hover);
+  color: var(--ink-1);
+}
+.app-shell .v10-sidebar .sidebar-account:active {
+  transform: scale(0.975);
+}
+.app-shell .v10-sidebar .sidebar-account[aria-current=page] {
+  background: var(--lg-lens);
+  color: var(--ink-1);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), var(--lg-shadow-lens);
+}
+.app-shell .v10-sidebar .sidebar-account .avatar {
+  border-radius: 50%;
+  background: var(--brand-soft, var(--accent-soft));
+  color: var(--brand, var(--accent));
+}
 
 .app-shell .workspace .record-header-host { padding-inline: 16px; }
 .app-shell .workspace .record-header-host .meeting-header {
@@ -216,6 +241,7 @@
 .app-shell .minutes-tree.is-compact .minutes-branch > h4 > span::before {
   content: "";
   position: absolute;
+  z-index: 1;
   inset-inline-start: 15.5px;
   top: 50%;
   transform: translateY(-50%);
@@ -235,9 +261,9 @@
 .notes-source-editor {
   display: block;
   width: 100%;
-  min-height: 44vh;
+  min-height: 44dvh;
   box-sizing: border-box;
-  resize: vertical;
+  resize: none;
   padding: 16px;
   color: var(--ink-1);
   background: var(--panel-2);
@@ -341,7 +367,6 @@
 }
 .app-shell .minutes-tree.is-compact .branch-node .citations > button:hover { background: var(--accent-soft); }
 .app-shell .v10-sidebar .rail-system-tools .rail-version { margin-inline-start: 8px; }
-.app-shell .minutes-tree.is-compact > .minutes-branch:first-child::before { top: 20px; }
 .app-shell .minutes-tree.is-compact .branch-children > :first-child::before { top: -20px; }
 .app-shell .workspace-scroll .meeting-document-heading { padding: 0 16px; }
 @media (max-width: 540px) {
@@ -547,17 +572,13 @@
 .app-shell .workspace .workspace-scroll:not(.record-reading) { padding-top: 0; }
 .app-shell .workspace-home[data-view] > .studio-page-heading,
 .app-shell .directory-gallery > .surface-heading { padding-top: 18px; }
-.app-shell .workspace-home[data-view] > .token-activity {
-  margin: 0 0 18px;
-  padding: 16px 20px;
-  background: var(--panel-2);
-  border: 0;
-  border-radius: 16px;
-}
 .app-shell .studio-overview-chart .week-bar-track::before { display: none; }
 .app-shell .studio-overview-chart .week-bar-track > span { border-radius: 8px 8px 3px 3px; width: min(42px,80%); background: var(--accent); }
-.app-shell .workspace.showing-settings > .studio-page-topbar { display: flex; }
 .app-shell .settings-page > .surface-heading { padding-top: 18px; }
+@media (max-width: 800px) {
+  .app-shell .workspace.showing-settings:not(:has(.settings-route:not([hidden]) .account-surface)) > .studio-page-topbar { display: flex; }
+  .app-shell .workspace.showing-settings > .studio-page-topbar .workbench-page-identity { display: none; }
+}
 .app-shell .v10-sidebar .record-row > .studio-recent-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: 0 0 6px; align-self: flex-start; margin-top: .5em; }
 .app-shell .v10-sidebar .record-row > .studio-recent-dot[data-tone="1"] { background: light-dark(#926126,#dbac69); }
 .app-shell .v10-sidebar .record-row > .studio-recent-dot[data-tone="2"] { background: light-dark(#246781,#80c3db); }
@@ -604,234 +625,259 @@
 
 
 @media (min-width: 801px) {
-  .meeting-glass-topbar :is(.meeting-icon, .meeting-sidebar-toggle, .meeting-views-slot .select-trigger),
-  .studio-page-topbar .studio-page-tools > .button {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .app-shell .workspace > .studio-page-topbar { padding-inline: 20px; }
   .app-shell .meeting-glass-topbar { height: 64px; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); }
-  .app-shell .workspace-scroll.record-reading {
-    padding-inline: max(clamp(24px, 5vw, 72px), calc((100% - var(--studio-stage-w)) / 2));
-  }
-  .app-shell .record-header-host { container-type: inline-size; }
   .meeting-glass-topbar .meeting-glass-actions { flex-wrap: nowrap; gap: 2px; }
-  .app-shell .meeting-page-panels .minutes-panel.is-inline { animation: none; }
-  .app-shell .settings-page .provider-form { gap: 16px; }
-  .app-shell .settings-page .provider-module {
-    margin: 0;
-    padding: 20px 22px;
-    border: 0;
-    border-radius: var(--r-card);
-    background: var(--bg-surface-1);
-  }
-  .app-shell .settings-page .provider-module-fields { padding: 0; background: transparent; }
-  .app-shell .settings-page .provider-module-asr { grid-template-columns: minmax(0,1fr); }
-  .app-shell .settings-page .provider-module-asr .settings-heading-row { justify-content: space-between; }
-  .app-shell .settings-page .provider-module-asr .provider-module-fields > label {
-    display: grid; gap: 8px; font-size: 13px; font-weight: 560;
-  }
+}
 
-  /* v5.3 tactile glass pills & lifted borderless inputs (low specificity via :where so component buttons keep full ownership) */
-  :is(.app-shell, .modal) .button:where(:not(.ghost, .primary, .danger, .meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .context-close, .modal-close, .toast-dismiss)) {
-    border: 0;
-    border-radius: var(--r-pill);
-    background: var(--lg-btn-bg);
-    box-shadow: var(--lg-btn-shadow);
-    color: var(--ink-1);
-    transition: transform 155ms var(--studio-spring-snappy), background 140ms ease, color 140ms ease, box-shadow 160ms ease;
-  }
-  :is(.app-shell, .modal) .button:where(:not(.ghost, .primary, .danger, .meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .context-close, .modal-close, .toast-dismiss)):hover:not(:disabled) {
-    background: var(--lg-btn-hover);
-    box-shadow: var(--lg-btn-shadow-hover);
-    color: var(--ink-1);
-  }
-  :is(.app-shell, .modal) .button:active:not(:disabled) {
-    transform: scale(0.96);
-  }
-  /* Keep nav, menu, topbar cluster, formatting, and dark recording stage buttons on their specialized surfaces */
-  .app-shell .v10-sidebar .project-navigation > .button,
-  .app-shell .v10-sidebar .rail-top-actions .button,
-  .app-shell .v10-sidebar .rail-system-tools .button,
-  .studio-page-topbar .studio-page-tools > .button,
-  .meeting-glass-topbar .meeting-more-actions > .button,
-  .meeting-glass-topbar .minutes-document-actions .button,
-  .app-shell .studio-note-formats .button {
-    background: transparent;
-    box-shadow: none;
-    color: var(--ink-2);
-  }
-  .app-shell .v10-sidebar .project-navigation > .button {
-    border-radius: var(--r-item);
-  }
-  .app-shell .v10-sidebar .project-navigation > .button:hover:not(:disabled),
-  .app-shell .v10-sidebar .rail-top-actions .button:hover:not(:disabled),
-  .app-shell .v10-sidebar .rail-system-tools .button:hover:not(:disabled),
-  .app-shell .studio-note-formats .button:hover:not(:disabled) {
-    background: var(--bg-subtle-hover);
-    box-shadow: none;
-    color: var(--ink-1);
-  }
-  .app-shell .v10-sidebar .project-navigation > .button[aria-current=page] {
-    background: var(--lg-lens);
-    color: var(--ink-1);
-    box-shadow: inset 0 1px 0 var(--lg-rim-top), var(--lg-shadow-lens);
-  }
-  .studio-page-topbar .studio-page-tools > .button:hover:not(:disabled),
-  .meeting-glass-topbar .meeting-more-actions > .button:hover:not(:disabled),
-  .meeting-glass-topbar .minutes-document-actions .button:hover:not(:disabled) {
-    background: var(--lg-menu-hover);
-    color: var(--ink-1);
-    box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 2px 8px -4px rgba(18, 20, 26, 0.11);
-  }
-  .app-shell .workbench-topbar .studio-page-tools .button[aria-expanded=true] {
-    background: var(--brand-soft);
-    color: var(--brand);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  }
-  .meeting-glass-topbar .meeting-more-actions > .button {
-    border-radius: var(--r-control);
-  }
-  .meeting-glass-topbar .meeting-more-actions > button:last-child:not(:disabled) {
-    color: var(--down);
-  }
-  .meeting-glass-topbar .meeting-more-actions > button:last-child:hover:not(:disabled) {
-    background: var(--down-soft);
-    color: var(--down);
-    box-shadow: none;
-  }
-  .app-shell .studio-inline-quote > .button {
-    background: var(--bg-elev);
-    color: var(--brand, var(--accent));
-    box-shadow: var(--elev-tile-shadow);
-  }
-  .app-shell .studio-inline-quote > .button:hover:not(:disabled) {
-    background: var(--brand-soft);
-    color: var(--brand, var(--accent));
-    box-shadow: none;
-  }
-  .app-shell .studio-record-card .button:not(:disabled) {
-    background: rgba(255, 255, 255, 0.14);
-    color: #f3f3f4;
-    box-shadow: none;
-  }
-  .app-shell .studio-record-card .button:not(:disabled):hover {
-    background: rgba(255, 255, 255, 0.22);
-    color: #ffffff;
-    box-shadow: none;
-  }
-  .app-shell .studio-record-card .button.primary {
-    background: #f3f3f4;
-    background-image: none;
-    color: #121315;
-    box-shadow: none;
-  }
-  .app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .button:not(.primary):not(:disabled) {
-    background: rgba(255, 255, 255, 0.14);
-    color: #f3f3f4;
-    box-shadow: none;
-  }
-  .app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .button:not(.primary):not(:disabled):hover {
-    background: rgba(255, 255, 255, 0.22);
-    color: #ffffff;
-  }
-  :is(.app-shell, .modal) .button:disabled {
-    opacity: 0.48;
-    cursor: not-allowed;
-    box-shadow: none;
-    transform: none;
-  }
-  :is(.app-shell, .modal) .button.primary {
-    border: 0;
-    border-radius: var(--r-pill);
-    background-color: var(--brand);
-    background-image: linear-gradient(180deg, color-mix(in srgb, var(--brand-bright) 92%, #ffffff 8%) 0%, var(--brand) 100%);
-    color: var(--on-accent);
-    font-weight: 600;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      0 8px 20px -7px color-mix(in srgb, var(--brand) 48%, transparent),
-      0 2px 5px -2px color-mix(in srgb, var(--brand) 26%, transparent);
-    transition: transform 155ms var(--studio-spring-snappy), background 140ms ease, box-shadow 160ms ease;
-  }
-  :is(.app-shell, .modal) .button.primary:hover:not(:disabled) {
-    background-color: var(--brand-bright);
-    background-image: linear-gradient(180deg, color-mix(in srgb, var(--brand-bright) 96%, #ffffff 4%) 0%, var(--brand-bright) 100%);
-    color: var(--on-accent);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.34),
-      0 10px 24px -6px color-mix(in srgb, var(--brand) 54%, transparent);
-  }
-  :is(.app-shell, .modal) .button.ghost {
-    border: 0;
-    border-radius: var(--r-pill);
-    background: transparent;
-    box-shadow: none;
-  }
-  :is(.app-shell, .modal) .button.ghost:hover:not(:disabled) {
-    background: var(--bg-subtle-hover);
-    color: var(--ink-1);
-  }
-  :is(.app-shell, .modal) .button.danger {
-    border: 0;
-    border-radius: var(--r-pill);
-    background: var(--down-soft);
-    color: var(--down);
-    box-shadow: none;
-  }
-  :is(.app-shell, .modal) .button.danger:hover:not(:disabled) {
-    background: var(--down);
-    color: #ffffff;
-    box-shadow: 0 8px 18px -6px color-mix(in srgb, var(--down) 45%, transparent);
-  }
-  .app-shell .settings-page .settings-heading-row {
-    border-top-color: var(--hairline);
-  }
+.meeting-glass-topbar :is(.meeting-icon, .meeting-sidebar-toggle, .meeting-views-slot .select-trigger),
+.studio-page-topbar .studio-page-tools > .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.app-shell .workspace > .studio-page-topbar { padding-inline: 20px; }
+.app-shell .workspace-scroll.record-reading {
+  padding-inline: max(clamp(24px, 5vw, 72px), calc((100% - var(--studio-stage-w)) / 2));
+}
+@media (max-width: 560px) {
+  .app-shell .workspace-scroll.record-reading { padding-inline: 20px; }
+}
+.app-shell .record-header-host { container-type: inline-size; }
+.app-shell .meeting-page-panels .minutes-panel.is-inline { animation: none; }
+.app-shell .settings-page .provider-form { gap: 16px; }
+.app-shell .settings-page .provider-module {
+  margin: 0;
+  padding: 20px 22px;
+  border: 0;
+  border-radius: var(--r-card);
+  background: var(--bg-surface-1);
+}
+.app-shell .settings-page .provider-module-fields { padding: 0; background: transparent; }
+.app-shell .settings-page .provider-module-asr { grid-template-columns: minmax(0,1fr); }
+.app-shell .settings-page .provider-module-asr .settings-heading-row { justify-content: space-between; }
+.app-shell .settings-page .provider-module-asr .provider-module-fields > label {
+  display: grid; gap: 8px; font-size: 13px; font-weight: 560;
+}
 
-  :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, .select-trigger) {
-    border: 0;
-    border-radius: var(--r-control);
-    background: var(--bg-input);
-    box-shadow: var(--input-shadow);
-    transition: box-shadow 150ms ease, background-color 140ms ease;
-  }
-  :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, .select-trigger):hover:not(:disabled):not([aria-disabled=true]) {
-    box-shadow: var(--input-shadow-hover);
-  }
-  :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea):focus {
-    box-shadow: 0 0 0 2.5px var(--brand-soft);
-    outline: none;
-  }
-  /* Keep embedded search/picker fields borderless & shadowless inside their enclosing pill */
-  :is(.app-shell, .modal) :is(.search-box input, .meeting-search-field input, .studio-library-search input, .knowledge-search input, .workspace-picker-card .select-trigger, .meeting-views-slot .select-trigger) {
-    background: transparent;
-    box-shadow: none;
-  }
-  :is(.app-shell, .modal) :is(.search-box input, .meeting-search-field input, .studio-library-search input, .knowledge-search input):is(:hover, :focus) {
-    box-shadow: none;
-  }
-  .app-shell .workspace .search-box.topbar-search,
-  .app-shell .studio-library-search,
-  .app-shell .knowledge-search,
-  .modal .meeting-search-field {
-    border: 0;
-    background: var(--bg-input);
-    box-shadow: var(--input-shadow);
-  }
-  .app-shell .workspace .search-box.topbar-search:focus-within,
-  .app-shell .studio-library-search:focus-within,
-  .app-shell .knowledge-search:focus-within,
-  .modal .meeting-search-field:focus-within {
-    outline: none;
-    box-shadow: 0 0 0 2.5px var(--brand-soft);
-  }
-  :root[data-studio-opaque] :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, .select-trigger) {
-    border: 1px solid var(--hairline-strong);
-    box-shadow: none;
-  }
+/* v5.3 tactile glass pills & lifted borderless inputs (low specificity via :where so component buttons keep full ownership) */
+:is(.app-shell, .modal) .button:where(:not(.ghost, .primary, .danger, .meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .context-close, .modal-close, .toast-dismiss)) {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--lg-btn-bg);
+  box-shadow: var(--lg-btn-shadow);
+  color: var(--ink-1);
+  transition: transform 155ms var(--studio-spring-snappy), background 140ms ease, color 140ms ease, box-shadow 160ms ease;
+}
+:is(.app-shell, .modal) .button:where(:not(.ghost, .primary, .danger, .meeting-icon, .meeting-sidebar-toggle, .mobile-navigation, .context-close, .modal-close, .toast-dismiss)):hover:not(:disabled) {
+  background: var(--lg-btn-hover);
+  box-shadow: var(--lg-btn-shadow-hover);
+  color: var(--ink-1);
+}
+:is(.app-shell, .modal) .button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+/* Keep nav, menu, topbar cluster, formatting, and dark recording stage buttons on their specialized surfaces */
+.app-shell .v10-sidebar .project-navigation > .button,
+.app-shell .v10-sidebar .rail-top-actions .button,
+.app-shell .v10-sidebar .rail-system-tools .button,
+.studio-page-topbar .studio-page-tools > .button,
+.meeting-glass-topbar .meeting-more-actions > .button,
+.meeting-glass-topbar .minutes-document-actions .button,
+.app-shell .studio-note-formats .button {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-2);
+}
+.app-shell .v10-sidebar .project-navigation > .button {
+  border-radius: var(--r-item);
+}
+.app-shell .v10-sidebar .project-navigation > .button:hover:not(:disabled),
+.app-shell .v10-sidebar .rail-top-actions .button:hover:not(:disabled),
+.app-shell .v10-sidebar .rail-system-tools .button:hover:not(:disabled),
+.app-shell .studio-note-formats .button:hover:not(:disabled) {
+  background: var(--bg-subtle-hover);
+  box-shadow: none;
+  color: var(--ink-1);
+}
+.app-shell .v10-sidebar .project-navigation > .button[aria-current=page] {
+  background: var(--lg-lens);
+  color: var(--ink-1);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), var(--lg-shadow-lens);
+}
+.studio-page-topbar .studio-page-tools > .button:hover:not(:disabled),
+.meeting-glass-topbar .meeting-more-actions > .button:hover:not(:disabled),
+.meeting-glass-topbar .minutes-document-actions .button:hover:not(:disabled) {
+  background: var(--lg-menu-hover);
+  color: var(--ink-1);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 2px 8px -4px rgba(18, 20, 26, 0.11);
+}
+.app-shell .workbench-topbar .studio-page-tools .button[aria-expanded=true] {
+  background: var(--brand-soft);
+  color: var(--brand);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.meeting-glass-topbar .meeting-more-actions > .button {
+  border-radius: var(--r-control);
+}
+.meeting-glass-topbar .meeting-more-actions > button:last-child:not(:disabled) {
+  color: var(--down);
+}
+.meeting-glass-topbar .meeting-more-actions > button:last-child:hover:not(:disabled) {
+  background: var(--down-soft);
+  color: var(--down);
+  box-shadow: none;
+}
+.app-shell .studio-inline-quote > .button {
+  background: var(--bg-elev);
+  color: var(--brand, var(--accent));
+  box-shadow: var(--elev-tile-shadow);
+}
+.app-shell .studio-inline-quote > .button:hover:not(:disabled) {
+  background: var(--brand-soft);
+  color: var(--brand, var(--accent));
+  box-shadow: none;
+}
+.app-shell .studio-record-card .button:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f3f3f4;
+  box-shadow: none;
+}
+.app-shell .studio-record-card .button:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  box-shadow: none;
+}
+.app-shell .studio-record-card .button.primary {
+  background: #f3f3f4;
+  background-image: none;
+  color: #121315;
+  box-shadow: none;
+}
+.app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .button:not(.primary):not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f3f3f4;
+  box-shadow: none;
+}
+.app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .button:not(.primary):not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+:is(.app-shell, .modal) .button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
+:is(.app-shell, .modal) .button.primary {
+  border: 0;
+  border-radius: var(--r-pill);
+  background-color: var(--brand);
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--brand-bright) 92%, #ffffff 8%) 0%, var(--brand) 100%);
+  color: var(--on-accent);
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 8px 20px -7px color-mix(in srgb, var(--brand) 48%, transparent),
+    0 2px 5px -2px color-mix(in srgb, var(--brand) 26%, transparent);
+  transition: transform 155ms var(--studio-spring-snappy), background 140ms ease, box-shadow 160ms ease;
+}
+:is(.app-shell, .modal) .button.primary:hover:not(:disabled) {
+  background-color: var(--brand-bright);
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--brand-bright) 96%, #ffffff 4%) 0%, var(--brand-bright) 100%);
+  color: var(--on-accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 10px 24px -6px color-mix(in srgb, var(--brand) 54%, transparent);
+}
+:is(.app-shell, .modal) .button.ghost {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  box-shadow: none;
+}
+:is(.app-shell, .modal) .button.ghost:hover:not(:disabled) {
+  background: var(--bg-subtle-hover);
+  color: var(--ink-1);
+}
+:is(.app-shell, .modal) .button.danger {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--down-soft);
+  color: var(--down);
+  box-shadow: none;
+}
+:is(.app-shell, .modal) .button.danger:hover:not(:disabled) {
+  background: var(--down);
+  color: #ffffff;
+  box-shadow: 0 8px 18px -6px color-mix(in srgb, var(--down) 45%, transparent);
+}
+:root[data-theme=dark] :is(.app-shell, .modal) .button.danger:hover:not(:disabled) {
+  color: #1a1112;
+}
+:is(.app-shell, .modal) .meeting-more-actions > .button.danger {
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--down);
+  box-shadow: none;
+}
+:is(.app-shell, .modal) .meeting-more-actions > .button.danger:hover:not(:disabled) {
+  background: var(--down-soft);
+  color: var(--down);
+  box-shadow: none;
+}
+.app-shell .settings-page .settings-heading-row {
+  border-top-color: var(--hairline);
+}
+
+:is(.app-shell, .modal) :is(input:where(:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range])), textarea, .select-trigger) {
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--bg-input);
+  box-shadow: var(--input-shadow);
+  transition: box-shadow 150ms ease, background-color 140ms ease;
+}
+:is(.app-shell, .modal) :is(input:where(:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range])), textarea, .select-trigger):hover:where(:not(:disabled):not([aria-disabled=true])) {
+  box-shadow: var(--input-shadow-hover);
+}
+:is(.app-shell, .modal) :is(input:where(:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range])), textarea):focus {
+  box-shadow: 0 0 0 2.5px var(--brand-soft);
+  outline: none;
+}
+/* Keep embedded search/picker fields borderless & shadowless inside their enclosing pill */
+:is(.app-shell, .modal) :is(.search-box input, .meeting-search-field input, .studio-library-search input, .knowledge-search input, .workspace-picker-card .select-trigger, .meeting-views-slot .select-trigger) {
+  background: transparent;
+  box-shadow: none;
+}
+:is(.app-shell, .modal) :is(.search-box input, .meeting-search-field input, .studio-library-search input, .knowledge-search input):is(:hover, :focus) {
+  box-shadow: none;
+}
+.app-shell .workspace .search-box.topbar-search,
+.app-shell .studio-library-search,
+.app-shell .knowledge-search,
+.modal .meeting-search-field {
+  border: 0;
+  background: var(--bg-input);
+  box-shadow: var(--input-shadow);
+}
+.app-shell .workspace .search-box.topbar-search:focus-within,
+.app-shell .studio-library-search:focus-within,
+.app-shell .knowledge-search:focus-within,
+.modal .meeting-search-field:focus-within {
+  outline: none;
+  box-shadow: 0 0 0 2.5px var(--brand-soft);
+}
+:root[data-studio-opaque] :is(.app-shell, .modal) :is(input:where(:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range])):where(:not(.search-box input, .meeting-search-field input, .studio-library-search input, .knowledge-search input)), textarea, .select-trigger:where(:not(.workspace-picker-card .select-trigger, .meeting-views-slot .select-trigger))) {
+  border: 1px solid var(--hairline-strong);
+  box-shadow: none;
+}
+:root[data-studio-opaque] .app-shell .workspace .search-box.topbar-search,
+:root[data-studio-opaque] .app-shell .studio-library-search,
+:root[data-studio-opaque] .app-shell .knowledge-search,
+:root[data-studio-opaque] .modal .meeting-search-field {
+  border: 1px solid var(--hairline-strong);
+  box-shadow: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -840,9 +886,14 @@
 
 @media (forced-colors: active) {
   :is(.app-shell, .modal) .button,
-  :is(.app-shell, .modal) :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, .select-trigger) {
+  :is(.app-shell, .modal) :is(input:where(:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range])), textarea, .select-trigger) {
     border: 1px solid CanvasText !important;
     box-shadow: none !important;
+  }
+  :is(.app-shell, .modal) :is(button, .button, input, textarea, select, .select-trigger, [tabindex]):focus-visible,
+  :is(.app-shell, .modal) :is(.search-box.topbar-search, .studio-library-search, .knowledge-search, .meeting-search-field):focus-within {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
   }
 }
 

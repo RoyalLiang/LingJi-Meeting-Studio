@@ -16,7 +16,7 @@ export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultEx
   const {offset,columns,levels,monthPositions,activeDays,streakDays,peakDay,isFullYear}=useMemo(()=>{
     const offset=visibleDays.length?new Date(`${visibleDays[0].day}T00:00:00Z`).getUTCDay():0;
     const columns=Math.max(1,Math.ceil((offset+visibleDays.length)/7));
-    const isFullYear=columns>26;
+    const isFullYear=canToggle?expanded:columns>26;
     const amounts=[...new Set(visibleDays.flatMap(day=>day.minutesTokens&&day.minutesTokens>0?[day.minutesTokens]:[]))].sort((a,b)=>a-b);
     const levels=new Map(amounts.map((amount,index)=>[amount,amounts.length===1?4:1+Math.floor(index*3/(amounts.length-1))]));
 
@@ -49,20 +49,28 @@ export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultEx
       else break;
     }
     return {offset,columns,levels,monthPositions,activeDays,streakDays,peakDay,isFullYear};
-  },[visibleDays]);
+  },[visibleDays,canToggle,expanded]);
 
   if(!visibleDays.length)return null;
   const latestDay=visibleDays[visibleDays.length-1];
   const current=visibleDays.find(day=>day.day===selected)||latestDay;
   const isToday=current.day===latestDay.day;
+  const panelId=`${id}-panel`,compactTabId=`${id}-tab-compact`,yearTabId=`${id}-tab-year`;
+  const onRangeKeyDown=(event:React.KeyboardEvent<HTMLButtonElement>)=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+    event.preventDefault();
+    const nextExpanded=event.key==='Home'?false:event.key==='End'?true:!expanded;
+    setExpanded(nextExpanded);
+    (event.currentTarget.parentElement?.children[nextExpanded?1:0] as HTMLElement|undefined)?.focus({preventScroll:true});
+  };
 
   return <section className="token-activity" data-range={isFullYear?'year':'compact'} data-mode={isFullYear?'year':'bento'} aria-label="近一年 Token 活动">
     <header>
       <div className="token-activity-head-left">
         <h2>Token 活动</h2>
         {canToggle&&<div className="token-activity-range" role="tablist" aria-label="热力图时间范围">
-          <button type="button" role="tab" aria-selected={!expanded} onClick={()=>setExpanded(false)}>22 周</button>
-          <button type="button" role="tab" aria-selected={expanded} onClick={()=>setExpanded(true)}>近一年</button>
+          <button id={compactTabId} type="button" role="tab" aria-selected={!expanded} aria-controls={panelId} tabIndex={!expanded?0:-1} onKeyDown={onRangeKeyDown} onClick={()=>setExpanded(false)}>22 周</button>
+          <button id={yearTabId} type="button" role="tab" aria-selected={expanded} aria-controls={panelId} tabIndex={expanded?0:-1} onKeyDown={onRangeKeyDown} onClick={()=>setExpanded(true)}>近一年</button>
         </div>}
       </div>
       <output id={id} className="token-activity-readout" aria-live="polite" aria-atomic="true">
@@ -71,7 +79,7 @@ export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultEx
       </output>
     </header>
 
-    <div className="token-activity-bento" data-mode={isFullYear?'year':'bento'}>
+    <div id={panelId} role={canToggle?'tabpanel':undefined} aria-labelledby={canToggle?(expanded?yearTabId:compactTabId):undefined} className="token-activity-bento" data-mode={isFullYear?'year':'bento'}>
       <div className="token-activity-matrix-col">
         <div className="token-activity-shell">
           <div className="token-activity-weekdays" aria-hidden="true">
