@@ -1,0 +1,85 @@
+name: macOS Studio v5.3 TestFlight distribution
+run-name: "macOS Studio v5.3 TestFlight · native-verified candidate 47321789353"
+on:
+  push:
+    branches: [dev_studio_v53_macos_publish_20261204]
+    paths: ['.github/workflows/studio-v53-macos-testflight.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: lingji-studio-v53-macos-testflight-distribution
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: '7a27703c700ea1c58594070e6f3693ff5224ee07'
+  CANDIDATE_SHA: 'f94a8d7719557655011f72e94bbbcd296e934f28'
+  CANDIDATE_RUN_ID: '47321789353'
+jobs:
+  publish_testflight:
+    name: Publish native-verified macOS build to TestFlight
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: .agent-runtime/publish-controller
+          sparse-checkout: .github/pc-testflight
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26.12.1'
+      - name: Download the exact signed candidate
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: testflight-package-${{ env.SOURCE_SHA }}
+          path: testflight-artifacts
+          github-token: ${{ github.token }}
+          run-id: ${{ env.CANDIDATE_RUN_ID }}
+      - name: Download the actual Tauri and WebKit smoke evidence
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: macos-studio-native-${{ env.SOURCE_SHA }}
+          path: .agent-runtime/native-studio-receipt
+          github-token: ${{ github.token }}
+          run-id: ${{ env.CANDIDATE_RUN_ID }}
+      - name: Verify candidate identity, success, native smoke and signed package
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(uname -m)" = arm64
+          node .agent-runtime/publish-controller/.github/pc-testflight/verify-candidate.mjs \
+            .agent-runtime/native-studio-receipt/native-studio.json testflight-artifacts/testflight-package.json
+      - name: Upload the tested package and wait for Apple acceptance
+        env:
+          WORKFLOW_SHA: ${{ env.CANDIDATE_SHA }}
+          APPLE_APP_ID: ${{ vars.APPLE_APP_ID }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: node scripts/upload-testflight.mjs testflight-artifacts
+      - name: Verify availability in the existing internal TestFlight group
+        env:
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          export PACKAGE_UPLOADER_URL=$(node --input-type=module -e 'import {pathToFileURL} from "node:url"; console.log(pathToFileURL(process.cwd()+"/scripts/upload-testflight.mjs").href)')
+          node .agent-runtime/publish-controller/.github/pc-testflight/assign-existing-group.mjs testflight-artifacts/testflight-publication.json
+      - name: Save the Apple processing and availability receipts
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: testflight-publication-${{ env.SOURCE_SHA }}
+          path: |
+            testflight-artifacts/testflight-package.json
+            testflight-artifacts/testflight-publication.json
+            testflight-artifacts/testflight-upload-error.json
+            testflight-artifacts/testflight-internal.json
+          if-no-files-found: warn
+          retention-days: 14
