@@ -427,9 +427,9 @@
   width: min(940px, calc(100% - 32px));
   margin: 24px auto;
   container-type: inline-size;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  border-radius: 25px;
+  border: 0;
+  background: var(--bg-surface-1, var(--bg));
+  border-radius: var(--r-card, 18px);
 }
 
 /* Overview Bento Cards */
@@ -577,7 +577,7 @@
 .account-desktop .mobile-factor-qr img { display: block; background: white; border-radius: 10px; }
 .account-desktop .mobile-factor-setup code { overflow-wrap: anywhere; }
 
-.account-mobile-qr { flex: none; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.account-mobile-qr { flex: none; border: 0; border-radius: var(--r-item, 13px); background: #fff; box-shadow: var(--elev-tile-shadow, 0 1px 3px rgba(18, 20, 26, 0.04)); }
 .account-entry a { display: inline-block; margin-block-start: 8px; color: var(--brand, var(--accent)); }
 
 @container (max-width: 620px) {

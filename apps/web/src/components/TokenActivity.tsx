@@ -1,4 +1,4 @@
-import {useEffect,useId,useMemo,useRef,useState} from 'react';
+import {useEffect,useId,useMemo,useState,type CSSProperties} from 'react';
 import './TokenActivity.css';
 
 type Day={day:string;minutesTokens:number|null;usageIncomplete:boolean};
@@ -9,10 +9,15 @@ const compactAmount=(day:Day)=>day.minutesTokens===null||day.usageIncomplete&&!d
 export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultExpanded?:boolean}){
   const canToggle=days.length>154;
   const [expanded,setExpanded]=useState(defaultExpanded);
-  const [selected,setSelected]=useState(''),id=useId(),keyboard=useRef(false);
-  useEffect(()=>{setExpanded(defaultExpanded);},[defaultExpanded]);
+  const [selected,setSelected]=useState(''),[hovered,setHovered]=useState(''),id=useId();
+  useEffect(()=>{setExpanded(defaultExpanded);setHovered('');},[defaultExpanded]);
 
-  const visibleDays=useMemo(()=>canToggle&&!expanded?days.slice(-154):days,[canToggle,days,expanded]);
+  const visibleDays=useMemo(()=>{
+    if(!canToggle||expanded)return days;
+    const tail=days.slice(-154);
+    const firstSunday=tail.findIndex(day=>new Date(`${day.day}T00:00:00Z`).getUTCDay()===0);
+    return firstSunday>0?tail.slice(firstSunday):tail;
+  },[canToggle,days,expanded]);
   const {offset,columns,levels,monthPositions,activeDays,streakDays,peakDay,isFullYear}=useMemo(()=>{
     const offset=visibleDays.length?new Date(`${visibleDays[0].day}T00:00:00Z`).getUTCDay():0;
     const columns=Math.max(1,Math.ceil((offset+visibleDays.length)/7));
@@ -53,13 +58,17 @@ export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultEx
 
   if(!visibleDays.length)return null;
   const latestDay=visibleDays[visibleDays.length-1];
-  const current=visibleDays.find(day=>day.day===selected)||latestDay;
+  const selectedDay=visibleDays.find(day=>day.day===selected)||latestDay;
+  const hoveredDay=hovered?visibleDays.find(day=>day.day===hovered):undefined;
+  const current=hoveredDay||selectedDay;
   const isToday=current.day===latestDay.day;
+  const isPreview=Boolean(hoveredDay&&hoveredDay.day!==selectedDay.day);
   const panelId=`${id}-panel`,compactTabId=`${id}-tab-compact`,yearTabId=`${id}-tab-year`;
   const onRangeKeyDown=(event:React.KeyboardEvent<HTMLButtonElement>)=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
     event.preventDefault();
     const nextExpanded=event.key==='Home'?false:event.key==='End'?true:!expanded;
+    setHovered('');
     setExpanded(nextExpanded);
     (event.currentTarget.parentElement?.children[nextExpanded?1:0] as HTMLElement|undefined)?.focus({preventScroll:true});
   };
@@ -69,8 +78,8 @@ export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultEx
       <div className="token-activity-head-left">
         <h2>Token 活动</h2>
         {canToggle&&<div className="token-activity-range" role="tablist" aria-label="热力图时间范围">
-          <button id={compactTabId} type="button" role="tab" aria-selected={!expanded} aria-controls={panelId} tabIndex={!expanded?0:-1} onKeyDown={onRangeKeyDown} onClick={()=>setExpanded(false)}>22 周</button>
-          <button id={yearTabId} type="button" role="tab" aria-selected={expanded} aria-controls={panelId} tabIndex={expanded?0:-1} onKeyDown={onRangeKeyDown} onClick={()=>setExpanded(true)}>近一年</button>
+          <button id={compactTabId} type="button" role="tab" aria-selected={!expanded} aria-controls={panelId} tabIndex={!expanded?0:-1} onKeyDown={onRangeKeyDown} onClick={()=>{setHovered('');setExpanded(false);}}>22 周</button>
+          <button id={yearTabId} type="button" role="tab" aria-selected={expanded} aria-controls={panelId} tabIndex={expanded?0:-1} onKeyDown={onRangeKeyDown} onClick={()=>{setHovered('');setExpanded(true);}}>365 天</button>
         </div>}
       </div>
       <output id={id} className="token-activity-readout" aria-live="polite" aria-atomic="true">
@@ -85,27 +94,27 @@ export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultEx
           <div className="token-activity-weekdays" aria-hidden="true">
             <span></span><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span>
           </div>
-          <div className="token-activity-main">
-            <div className="token-activity-months" style={{gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`}} aria-hidden="true">
+          <div className="token-activity-main" style={{'--token-cols':columns} as CSSProperties}>
+            <div className="token-activity-months" aria-hidden="true">
               {monthPositions.map(({day,startCol,isEnd})=><span key={day.day} className={isEnd?'is-end':undefined} style={{gridColumn:columns>1?`${startCol} / span 2`:'1'}}>{Number(day.day.slice(5,7))}月</span>)}
             </div>
-            <div className="token-activity-calendar" style={{gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`}}>
+            <div className="token-activity-calendar" onPointerLeave={()=>setHovered('')}>
               {Array.from({length:offset},(_,i)=><span key={`offset-${i}`} className="token-activity-pad" aria-hidden="true"/>)}
               {visibleDays.map((day,index)=><button key={day.day} type="button" className="token-activity-day"
                 data-level={day.minutesTokens===null||day.usageIncomplete&&!day.minutesTokens?'unknown':day.minutesTokens===0?0:levels.get(day.minutesTokens)}
-                data-selected={current.day===day.day}
+                data-selected={selectedDay.day===day.day}
                 aria-label={`${day.day}，${value(day)}`}
                 aria-describedby={id}
-                tabIndex={current.day===day.day?0:-1}
-                onPointerEnter={()=>{if(!keyboard.current)setSelected(day.day);}}
-                onPointerMove={event=>{if(event.movementX||event.movementY){keyboard.current=false;setSelected(day.day);}}}
-                onClick={()=>{keyboard.current=false;setSelected(day.day);}}
-                onFocus={()=>{keyboard.current=true;setSelected(day.day);}}
+                tabIndex={selectedDay.day===day.day?0:-1}
+                onPointerEnter={()=>setHovered(day.day)}
+                onPointerMove={event=>{if(event.movementX||event.movementY)setHovered(day.day);}}
+                onClick={()=>setSelected(day.day)}
+                onFocus={()=>setSelected(day.day)}
                 onKeyDown={event=>{
                   const delta=({ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1,Home:-index,End:visibleDays.length-1-index} as Record<string,number>)[event.key];
                   if(delta===undefined)return;
                   event.preventDefault();
-                  keyboard.current=true;
+                  setHovered('');
                   const next=Math.max(0,Math.min(visibleDays.length-1,index+delta));
                   const cell=event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button')[next];
                   cell?.focus({preventScroll:true});
@@ -118,10 +127,10 @@ export function TokenActivity({days,defaultExpanded=false}:{days:Day[];defaultEx
         </div>
       </div>
 
-      {!isFullYear&&<aside className="token-activity-aside" aria-hidden="true">
+      {!isFullYear&&<aside className="token-activity-aside" aria-live="polite">
         <div className="token-aside-head">
           <strong className="token-aside-date">{current.day}</strong>
-          <span className={`token-aside-badge${isToday?' is-today':''}`} data-today={isToday}>{isToday?'今日':'已选'}</span>
+          <span className={`token-aside-badge${isToday?' is-today':''}`} data-today={isToday} data-preview={isPreview||undefined}>{isToday?'今日':isPreview?'预览':'已选'}</span>
         </div>
         <div className="token-aside-primary">
           <div className="token-aside-value">{value(current)}</div>

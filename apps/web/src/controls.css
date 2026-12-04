@@ -736,7 +736,7 @@ input.range { appearance:none; display:block; padding:0; border:0; height:4px; m
 .modal.glass{padding:0;overflow:hidden;width:min(560px,calc(100vw - 32px));max-height:min(820px,calc(100dvh - 48px));border-radius:20px;background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none;}
 .modal.glass[open]{display:flex;flex-direction:column;}
 .modal.glass.wide{width:min(760px,calc(100vw - 32px));}
-.modal>.modal-header{position:static;flex:none;gap:16px;margin:0;padding:18px 24px;border-bottom:1px solid var(--border);background:var(--panel-2);backdrop-filter:none;}
+.modal>.modal-header{position:static;flex:none;gap:16px;margin:0;padding:18px 24px;border-bottom:0;background:transparent;backdrop-filter:none;}
 .modal-header h2{flex:1;min-width:0;margin:0;font-size:19px;line-height:1.5;overflow-wrap:anywhere;}
 .modal-header .modal-close{flex:none;display:grid;place-items:center;width:36px;height:36px;min-height:36px;padding:0;border-radius:10px;}
 .modal .modal-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:22px 24px 24px;scrollbar-gutter:stable;}
@@ -1063,7 +1063,7 @@ select,.select-trigger{box-sizing:border-box;min-width:0}
 
 .history-pagination{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:16px 0}.history-pagination>span{font-size:12px;color:var(--ink-3)}
 
-.ma-drawer-content,.modal .modal-body{scrollbar-width:thin;scrollbar-color:var(--border) transparent}.ma-drawer-content::-webkit-scrollbar,.modal .modal-body::-webkit-scrollbar{display:block;width:6px;height:6px}.ma-drawer-content::-webkit-scrollbar-thumb,.modal .modal-body::-webkit-scrollbar-thumb{background:var(--border);border-radius:6px}
+@supports not selector(::-webkit-scrollbar){.ma-drawer-content,.modal .modal-body{scrollbar-width:thin;scrollbar-color:transparent transparent}.ma-drawer-content:hover,.modal .modal-body:hover{scrollbar-color:var(--hairline-strong,var(--border)) transparent}}.ma-drawer-content::-webkit-scrollbar,.modal .modal-body::-webkit-scrollbar{display:block;width:6px;height:6px}.ma-drawer-content::-webkit-scrollbar-track,.modal .modal-body::-webkit-scrollbar-track{background:transparent}.ma-drawer-content::-webkit-scrollbar-thumb,.modal .modal-body::-webkit-scrollbar-thumb{background:transparent;border-radius:var(--r-pill,999px)}.ma-drawer-content:hover::-webkit-scrollbar-thumb,.modal .modal-body:hover::-webkit-scrollbar-thumb{background:var(--hairline-strong,var(--border))}
 
 .settings-model-routing{min-width:0;font-size:13px}
 .settings-model-routing>summary{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;list-style:none;font-weight:600}
@@ -1261,9 +1261,32 @@ select,.select-trigger{box-sizing:border-box;min-width:0}
   border-top: 1px solid var(--hairline, var(--border));
   background: transparent;
 }
-:is(.app-shell, .modal, .select-menu) {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--ink-3) 32%, transparent) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  :is(.app-shell, .modal, .select-menu) {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--ink-3) 32%, transparent) transparent;
+  }
+  :is(.workspace-scroll, .settings-pages, .context-scroll, .modal) {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  :is(.workspace-scroll, .settings-pages, .context-scroll, .modal):hover {
+    scrollbar-color: var(--hairline-strong, rgba(23, 23, 22, 0.13)) transparent;
+  }
+}
+:is(.workspace-scroll, .settings-pages, .context-scroll, .modal)::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+:is(.workspace-scroll, .settings-pages, .context-scroll, .modal)::-webkit-scrollbar-track {
+  background: transparent;
+}
+:is(.workspace-scroll, .settings-pages, .context-scroll, .modal)::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: var(--r-pill, 999px);
+}
+:is(.workspace-scroll, .settings-pages, .context-scroll, .modal):hover::-webkit-scrollbar-thumb {
+  background: var(--hairline-strong, rgba(23, 23, 22, 0.13));
 }
 :is(.app-shell, .modal) :is(.model-capabilities, .settings-model-routing) > summary { color: var(--ink-1); }
 .app-shell :is(time, .record-meta, .record-duration-pill, .studio-periods, .token-activity, .settings-version, .rail-version) {

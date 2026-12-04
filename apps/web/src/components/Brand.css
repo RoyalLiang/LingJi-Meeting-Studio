@@ -1,13 +1,49 @@
 .brand .brand-mark.app-icon {
-  width: 40px;
-  height: 40px;
-  padding: 3px;
+  width: 28px;
+  height: 28px;
+  padding: 2px;
   flex-shrink: 0;
   overflow: visible;
   border: 0;
-  border-radius: 11px;
+  border-radius: var(--r-micro, 8px);
   background: transparent;
   box-shadow: none;
+}
+
+.brand.brand-symbol {
+  height: auto;
+}
+
+.brand.brand-symbol .brand-mark.app-icon {
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  border-radius: var(--r-micro, 8px);
+  background: var(--brand-soft, var(--accent-soft));
+}
+
+.app-shell .v10-sidebar .workspace-picker-card .brand.brand-symbol .brand-mark.app-icon {
+  width: 22px;
+  height: 22px;
+  padding: 3px;
+  border-radius: var(--r-micro, 8px);
+  background: var(--brand-soft, var(--accent-soft));
+}
+
+.app-shell :is(.workbench-page-identity, .meeting-project-identity, .settings-back) .brand .brand-mark.app-icon {
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  border-radius: var(--r-micro, 8px);
+  background: var(--brand-soft, var(--accent-soft));
+}
+
+.app-shell .v10-sidebar .rail-brand .brand .brand-mark.app-icon {
+  width: 24px;
+  height: 24px;
+  padding: 1px;
+  border-radius: var(--r-micro, 8px);
+  background: transparent;
 }
 
 .brand .brand-mark.app-icon img {

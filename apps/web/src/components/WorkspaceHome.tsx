@@ -2,6 +2,7 @@ import {TokenActivity} from './TokenActivity';
 import { SearchHighlights } from './SearchHighlights';
 import { KnowledgeLibrary } from './KnowledgeLibrary';
 import {FeedbackNotice} from './FeedbackNotice';
+import { GlassNavigation } from './AccountNavigation';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArrowUpRight, ChartBar, MagnifyingGlass, CheckCircle, Clock, FileText, Folder, FolderPlus, PencilSimple, Plus, Sparkle, Stop } from '@phosphor-icons/react';
 import { api, messageOf } from '../api';
@@ -13,6 +14,19 @@ const compact = new Intl.NumberFormat('en', {notation:'compact',maximumFractionD
 const duration = (seconds:number) => seconds>=3600?`${(seconds/3600).toFixed(1)} 小时`:`${Math.ceil(seconds/60)} 分钟`;
 const chartDuration=(seconds:number)=>seconds>=3600?`${(seconds/3600).toFixed(1)}h`:`${Math.ceil(seconds/60)}m`;
 const labels:Record<string,string>={idle:'待开始',recording:'记录中',paused:'已暂停',sealed:'整理中',completed:'已完成'};
+const periodTabs = [
+  { id: 'day', label: '日' },
+  { id: 'week', label: '周' },
+  { id: 'month', label: '月' },
+  { id: 'year', label: '年' },
+] as const;
+type OverviewPeriod = typeof periodTabs[number]['id'];
+const periodLabels: Record<OverviewPeriod, string> = {
+  day: '今日',
+  week: '近 7 天',
+  month: '近 30 天',
+  year: '近一年',
+};
 function Sources({sources,open}:{sources:MeetingReference[];open:(id:string)=>void}) {
   return <div className="workspace-sources">{sources.map(s=><button key={`${s.recordId}:${s.minutesRevision}:${s.transcriptRevision}`} onClick={()=>open(s.recordId)} title={`转录 v${s.transcriptRevision} · 纪要 v${s.minutesRevision}`}><FileText size={12}/><span>{s.title}</span><ArrowUpRight size={12}/></button>)}</div>;
 }
@@ -21,7 +35,9 @@ function AnalysisItems({items,open}:{items:WorkspaceAnalysisItem[];open:(id:stri
 function draftSummary(preview:string) {const match=preview.match(/"summary"\s*:\s*\{\s*"(?:title|text)"\s*:\s*"((?:[^"\\]|\\.)*)/);return match?.[1]?.replace(/\\n/g,'\n').replace(/\\"/g,'"').replace(/\\\\/g,'\\')||'';}
 export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceName,changeQuery,overviewChanged,scope,section='overview',records,query,modelReady,disabled,open,archive,create,edit,quick,browseAll}:{active?:boolean;workspaceName?:(id:string|null|undefined)=>string;changeQuery?:(query:string)=>void;overviewChanged?:(view:WorkspaceOverview)=>void;browseAll?:()=>void;scope:string;section?:'overview'|'meetings'|'knowledge';records:RecordListItem[];query:string;modelReady:boolean;disabled:boolean;open:(id:string,reference?:KnowledgeReference)=>void;archive:(ids:string[])=>void;create:()=>void;edit:()=>void;quick:()=>void}) {
   const [analyticsOpen,setAnalyticsOpen]=useState(false);
+  const [period,setPeriod]=useState<OverviewPeriod>('week');
   const [selectedDay,setSelectedDay]=useState('');
+  const [hoveredDay,setHoveredDay]=useState('');
   const [view,setView]=useState<WorkspaceOverview|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState<string[]>([]),[tab,setTab]=useState<'themes'|'decisions'|'actions'|'questions'>('themes');
   const mounted=useRef(true), request=useRef<AbortController|null>(null);
   const refresh=useCallback(async()=>{request.current?.abort();const controller=new AbortController();request.current=controller;try{const data=await api<WorkspaceOverview>(`/workspaces/${scope}/overview`,'GET',undefined,controller.signal);if(!controller.signal.aborted&&mounted.current){setView(data);overviewChanged?.(data);setError('');}}catch(e){if(!controller.signal.aborted&&mounted.current)setError(messageOf(e));}},[scope,overviewChanged]);
@@ -38,11 +54,24 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
   const weekTotalSeconds=week.reduce((seconds,day)=>seconds+day.seconds,0);
   const weekTotalMeetings=week.reduce((sum,day)=>sum+day.meetings,0);
   const activeDay=week.find(day=>day.day===selectedDay)||[...week].reverse().find(day=>day.seconds>0)||week[week.length-1];
-  const periods=[
-    {label:'今日',days:activity.slice(-1),Icon:Clock},
-    {label:'近 7 天',days:week,Icon:FileText},
-    {label:'近 30 天',days:activity,Icon:ChartBar},
-  ];
+  const previewDay=(hoveredDay?week.find(day=>day.day===hoveredDay):undefined)||activeDay;
+  const selectedPeriod=view.periods?.find(p=>p.id===period);
+  const periodDays=period==='day'?activity.slice(-1):period==='week'?week:activity;
+  const periodSeconds=period==='year'?totals.seconds:periodDays.reduce((sum,day)=>sum+day.seconds,0);
+  const periodMeetings=period==='year'?totals.meetings:activity.length?periodDays.reduce((sum,day)=>sum+day.meetings,0):(selectedPeriod?.meetings??0);
+  let periodTokens:number|null=null;
+  let periodUsageIncomplete=false;
+  if(view.tokenActivity?.length){
+    const tokenWindow=period==='day'?view.tokenActivity.slice(-1):period==='week'?view.tokenActivity.slice(-7):period==='month'?view.tokenActivity.slice(-30):view.tokenActivity;
+    periodUsageIncomplete=tokenWindow.some(day=>day.usageIncomplete);
+    const knownDays=tokenWindow.filter(day=>day.minutesTokens!==null);
+    periodTokens=knownDays.length?knownDays.reduce((sum,day)=>sum+(day.minutesTokens||0),0):null;
+  }else if(selectedPeriod){
+    periodTokens=selectedPeriod.minutesTokens;
+    periodUsageIncomplete=selectedPeriod.usageIncomplete;
+  }
+  const tokenDisplay=periodTokens===null||(periodUsageIncomplete&&!periodTokens)?'—':`${compact.format(periodTokens)}${periodUsageIncomplete?'+':''}`;
+  const usageStatusText=periodUsageIncomplete&&periodTokens!==null?'部分估算 +':periodUsageIncomplete?'含未统计区间':'Token 精确统计';
   return <section className="workspace-home" data-view={section} data-analytics={analyticsOpen} aria-label="工作目录首页"><header className="directory-heading studio-page-heading">
       <div><h1>{section==='meetings'?'会议记录':section==='knowledge'?'知识与问答':view.workspace.name}</h1>
         {section==='overview'&&<span className="studio-meta">{totals.meetings} 场会议</span>}
@@ -57,19 +86,34 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
       </div>
     </header>
     {section==='overview'&&<>
+      <div className="studio-period-bar">
+        <GlassNavigation tabs={periodTabs} value={period} change={setPeriod} label="统计周期" className="studio-period-tabs"/>
+        <span className="studio-period-status">{usageStatusText}</span>
+      </div>
       <div className="studio-periods" aria-label="会议统计">
-        {periods.map(({label,days,Icon})=>{
-          const secs=days.reduce((sum,day)=>sum+day.seconds,0),count=days.reduce((sum,day)=>sum+day.meetings,0);
-          return <article className="studio-kpi-card" key={label}>
-            <div className="studio-kpi-top"><span className="studio-kpi-label">{label}</span><span className="studio-kpi-icon" aria-hidden="true"><Icon size={15}/></span></div>
-            <strong className="studio-kpi-value">{secs?chartDuration(secs):'0m'}</strong>
-            <span className="studio-kpi-sub">{count} 场会议</span>
-          </article>;
-        })}
         <article className="studio-kpi-card">
-          <div className="studio-kpi-top"><span className="studio-kpi-label">累计</span><span className="studio-kpi-icon" aria-hidden="true"><CheckCircle size={15}/></span></div>
-          <strong className="studio-kpi-value">{totals.meetings} 场</strong>
-          <span className="studio-kpi-sub">{totals.meetings?Math.round(totals.withMinutes/totals.meetings*100):0}% 纪要覆盖</span>
+          <div className="studio-kpi-top">
+            <span className="studio-kpi-label">录制时长</span>
+            <span className="studio-kpi-period">{periodLabels[period]}</span>
+            <span className="studio-kpi-icon" aria-hidden="true"><Clock size={15}/></span>
+          </div>
+          <strong className="studio-kpi-value">{periodSeconds?chartDuration(periodSeconds):'0m'}</strong>
+          <span className="studio-kpi-sub">{periodMeetings} 场会议</span>
+        </article>
+        <article className="studio-kpi-card">
+          <div className="studio-kpi-top"><span className="studio-kpi-label">Token 用量</span><span className="studio-kpi-icon" aria-hidden="true"><Sparkle size={15}/></span></div>
+          <strong className="studio-kpi-value">{tokenDisplay}</strong>
+          <span className="studio-kpi-sub">纪要与分析消耗</span>
+        </article>
+        <article className="studio-kpi-card">
+          <div className="studio-kpi-top"><span className="studio-kpi-label">会议记录</span><span className="studio-kpi-icon" aria-hidden="true"><FileText size={15}/></span></div>
+          <strong className="studio-kpi-value">{totals.completed}/{totals.meetings}</strong>
+          <span className="studio-kpi-sub">{totals.withTranscript} 场已转录</span>
+        </article>
+        <article className="studio-kpi-card">
+          <div className="studio-kpi-top"><span className="studio-kpi-label">纪要覆盖</span><span className="studio-kpi-icon" aria-hidden="true"><CheckCircle size={15}/></span></div>
+          <strong className="studio-kpi-value">{totals.meetings?Math.round(totals.withMinutes/totals.meetings*100):0}%</strong>
+          <span className="studio-kpi-sub">{totals.withMinutes} / {totals.meetings} 场已有纪要</span>
         </article>
       </div>
       <section className="week-activity studio-overview-chart" aria-label="最近七天录制时长">
@@ -78,15 +122,15 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
             <h2>最近 7 天录制时长</h2>
             <span className="studio-overview-pill">合计 {weekTotalSeconds?duration(weekTotalSeconds):'0 分钟'} · {weekTotalMeetings} 场</span>
           </div>
-          {activeDay&&<span className="studio-overview-pill studio-overview-readout">{Number(activeDay.day.slice(5,7))}/{Number(activeDay.day.slice(8))} · {activeDay.meetings} 场 · {activeDay.seconds?chartDuration(activeDay.seconds):'0m'}</span>}
+          {previewDay&&<span className="studio-overview-pill studio-overview-readout">{Number(previewDay.day.slice(5,7))}/{Number(previewDay.day.slice(8))} · {previewDay.meetings} 场 · {previewDay.seconds?chartDuration(previewDay.seconds):'0m'}</span>}
         </header>
-        <div className="week-bars">{week.map((day,index)=>{
+        <div className="week-bars" onPointerLeave={()=>setHoveredDay('')}>{week.map((day,index)=>{
           const isToday=index===week.length-1;
           const isSelected=activeDay?.day===day.day;
-          const heightPct=day.seconds?Math.max(12,Math.round(day.seconds/weekMaximum*84)):0;
-          return <button type="button" className="week-day" data-today={isToday} data-selected={isSelected} data-has-value={day.seconds>0} key={day.day} aria-pressed={isSelected} onClick={()=>setSelectedDay(day.day)} onPointerEnter={()=>setSelectedDay(day.day)} title={`${day.day} · ${day.meetings} 场 · ${duration(day.seconds)}`}>
-            <span className="week-amount" data-zero={!day.seconds}>{day.seconds?chartDuration(day.seconds):'0'}</span>
+          const heightPct=day.seconds?Math.max(12,Math.round(day.seconds/weekMaximum*78)):0;
+          return <button type="button" className="week-day" data-today={isToday} data-selected={isSelected} data-has-value={day.seconds>0} key={day.day} aria-pressed={isSelected} onClick={()=>setSelectedDay(day.day)} onPointerEnter={()=>setHoveredDay(day.day)} onPointerLeave={()=>setHoveredDay(current=>current===day.day?'':current)} title={`${day.day} · ${day.meetings} 场 · ${duration(day.seconds)}`}>
             <div className="week-bar-track">
+              <span className="week-amount" data-zero={!day.seconds}>{day.seconds?chartDuration(day.seconds):'0'}</span>
               {day.seconds>0&&<span className="week-bar-stick" style={{height:`${heightPct}%`}}/>}
             </div>
             <time dateTime={day.day}>{Number(day.day.slice(5,7))}/{Number(day.day.slice(8))}</time>

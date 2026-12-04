@@ -199,3 +199,40 @@ test('v5.3 prefers-contrast:more gates, [open] dialog gating, CSS hygiene, and r
   assert.match(tokens, /:root\.recording-capsule-mode\{color-scheme:light;--page:#e8efeb;--bg:#f7faf8;[^}]*--accent:#286249;[^}]*--on-accent:#f8fcf9;/);
   assert.match(tokens, /:root\.recording-capsule-mode\[data-theme=dark\]\{color-scheme:dark;--page:#121c17;--bg:#1b2821;[^}]*--accent:#a6d9b7;[^}]*--on-accent:#143421;/);
 });
+
+test('Wave-6 desktop overlay chrome, gutter-free workspace, and thin scrollbars stay intact', async () => {
+  const [mainRs, layoutCss, studioCss, controlsCss] = await Promise.all([
+    readFile(new URL('../apps/desktop/src-tauri/src/main.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/layout.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/controls.css', import.meta.url), 'utf8'),
+  ]);
+
+  // 1. Tauri macOS overlay titlebar + Light/Dark window canvas colors
+  assert.match(mainRs, /title_bar_style\(\s*tauri::TitleBarStyle::Overlay\s*\)/);
+  assert.match(mainRs, /\.hidden_title\(\s*true\s*\)/);
+  assert.match(mainRs, /tauri::webview::Color\(\s*255,\s*255,\s*255,\s*255\s*\)/);
+  assert.match(mainRs, /tauri::webview::Color\(\s*17,\s*18,\s*20,\s*255\s*\)/);
+  assert.doesNotMatch(mainRs, /TitleBarStyle::Transparent/);
+  assert.doesNotMatch(mainRs, /Color\(\s*234,\s*240,\s*236\b/);
+  assert.doesNotMatch(mainRs, /Color\(\s*27,\s*36,\s*33\b/);
+
+  // 2. .app-shell > .workspace has no non-none box-shadow in layout.css (no gray gutter leak)
+  const workspaceRules = [...layoutCss.matchAll(/\.app-shell\s*>\s*\.workspace\s*\{([^}]*)\}/g)];
+  assert.ok(workspaceRules.length > 0, 'Expected .app-shell > .workspace rules in layout.css');
+  for (const [, body] of workspaceRules) {
+    for (const shadowMatch of body.matchAll(/box-shadow\s*:\s*([^;]+)/g)) {
+      assert.equal(shadowMatch[1].trim(), 'none', `.app-shell > .workspace must not set box-shadow (${shadowMatch[1]})`);
+    }
+  }
+  // html & body share --bg-canvas, and fixed desktop sidebar resets height:auto
+  assert.match(layoutCss, /html:not\(\.recording-capsule-mode\):has\(\.app-shell\)/);
+  assert.match(studioCss, /\.app-shell\s*>\s*\.v10-sidebar\s*\{[^}]*height:\s*auto\b/);
+
+  // 3. controls.css defines custom thin 6px ::-webkit-scrollbar (without overriding it via scrollbar-width:thin in Blink)
+  assert.match(
+    controlsCss,
+    /::-webkit-scrollbar\s*\{[^}]*width:\s*6px\b[^}]*height:\s*6px\b/,
+  );
+  assert.match(controlsCss, /@supports not selector\(::-webkit-scrollbar\)/);
+});

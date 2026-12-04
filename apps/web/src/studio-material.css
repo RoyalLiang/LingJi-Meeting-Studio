@@ -62,7 +62,7 @@
 
 :root .modal.liquid-sheet > .modal-header {
   background: transparent;
-  border-color: var(--hairline, var(--liquid-line));
+  border-bottom: 0;
 }
 :root .modal.liquid-sheet .modal-close {
   border-radius: 50%;
