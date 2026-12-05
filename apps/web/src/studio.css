@@ -472,7 +472,7 @@ html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-co
 .meeting-playback-dock .audio-player { border: 0; padding: 0; }
 .meeting-playback-dock .audio-player .player-timeline { padding-top: 8px; }
 
-.app-shell .surface-tabs, .app-shell .context-tabs {
+.app-shell :is(.surface-tabs, .context-tabs):not(.account-navigation) {
   width: fit-content;
   max-width: 100%;
   gap: 4px;
@@ -480,6 +480,33 @@ html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-co
   border: 0;
   border-radius: var(--r-pill);
   background: var(--lg-track);
+}
+.app-shell .account-navigation {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(var(--account-nav-count, 3), minmax(0, 1fr));
+  align-items: stretch;
+  gap: 0;
+  padding: 4px;
+  min-height: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  overflow: visible;
+}
+.app-shell .account-navigation:not(.studio-period-tabs, .meeting-navigation) > button {
+  align-self: stretch;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-pill);
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.app-shell .account-navigation > button:hover {
+  color: var(--ink-1);
 }
 .app-shell :is(.surface-tabs, .context-tabs, .studio-section-tabs, .meeting-navigation) > button,
 .app-shell .account-navigation > button {
@@ -489,7 +516,8 @@ html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-co
 }
 .app-shell :is(.surface-tabs, .context-tabs, .studio-section-tabs, .meeting-navigation) > button[aria-current=page],
 .app-shell .account-navigation > button[aria-current=page] {
-  font-weight: 560;
+  font-weight: 600;
+  color: var(--ink-1);
 }
 .app-shell :is(.surface-tabs, .context-tabs):not(.account-navigation) > button[aria-current=page] {
   background: var(--lg-lens);
@@ -649,13 +677,17 @@ html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-co
 .app-shell .studio-meeting-table .meeting-table-meta small { padding: 0; background: transparent; font: .8125rem var(--mono); }
 
 .app-shell :is(.meeting-agent-center,.settings-page) .studio-section-tabs {
+  flex: 0 1 auto;
   margin-inline: 0;
-  max-width: 100%;
   width: fit-content;
+  max-width: 100%;
+  min-height: 0;
+  gap: 0;
   padding: 4px;
+  overflow: visible;
 }
-.app-shell .studio-section-tabs button { min-height: 36px; padding-inline: 10px; white-space: nowrap; }
-.app-shell .account-navigation:is(.studio-section-tabs,.context-tabs) > button[aria-current=page] { background: transparent; box-shadow: none; }
+.app-shell .studio-section-tabs > button { min-height: 36px; padding: 0 14px; font-size: 13px; white-space: nowrap; }
+.app-shell .account-navigation:is(.studio-section-tabs,.context-tabs) > button[aria-current=page] { background: transparent; box-shadow: none; color: var(--ink-1); }
 .app-shell .meeting-agent-center > .studio-page-title { margin: 16px 0; }
 .app-shell .meeting-agent-center .ma-capability,
 .app-shell .settings-page .settings-section:not(.provider-settings-surface),
@@ -722,7 +754,7 @@ html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-co
   .app-shell .studio-meeting-table .meeting-table-head { grid-template-columns: minmax(70px,1fr) 66px 45px; }
   .app-shell .studio-meeting-table .meeting-table-row { grid-template-columns: 30px minmax(0,1fr) 66px 45px; }
   .studio-meeting-table .studio-workspace-chip, .studio-meeting-table .meeting-table-head > span:nth-child(2) { display: none; }
-  .app-shell .studio-section-tabs button { padding-inline: 4px; font-size: .75rem; }
+  .app-shell .studio-section-tabs > button { padding-inline: 8px; font-size: 12px; }
   .studio-note-formats { flex-basis: 100%; }
   .audio-player[data-dock=compact] .player-rate svg { display: none; }
 }

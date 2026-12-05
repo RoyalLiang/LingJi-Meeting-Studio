@@ -1,19 +1,29 @@
 .ma-heading {
-  position: sticky;
-  top: 0;
-  z-index: 5;
+  position: static;
   display: flex;
   align-items: center;
-  gap: 20px;
-  min-height: 64px;
-  background: color-mix(in srgb, var(--bg-canvas, var(--bg)) 84%, transparent);
-  -webkit-backdrop-filter: blur(var(--lg-blur, 24px)) saturate(var(--lg-sat, 215%));
-  backdrop-filter: blur(var(--lg-blur, 24px)) saturate(var(--lg-sat, 215%));
-  border-bottom: 1px solid var(--ma-border);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  min-height: 44px;
+  margin: 0 0 20px;
+  padding: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-bottom: 0;
 }
 .ma-heading > .button { flex-shrink: 0; }
-.ma-navigation { flex: 1; min-width: 0; overscroll-behavior-inline: contain; padding: 0; border: 0; }
-@media (max-width: 700px) { .ma-heading { gap: 12px; } }
+.ma-navigation {
+  position: relative;
+  flex: 0 1 auto;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  overscroll-behavior-inline: contain;
+  border: 0;
+}
+@media (max-width: 700px) { .ma-heading { gap: 10px 12px; } }
 /* Extension content uses the shared workspace shell and theme. */
 .meeting-agent-center,
 .ma-layer {
@@ -46,8 +56,8 @@
 .meeting-agent-center textarea:focus-visible,
 .ma-layer button:focus-visible,
 .ma-layer input:focus-visible { outline: 2px solid var(--focus-ring, var(--ma-accent)); outline-offset: 3px; }
-.ma-navigation button:hover { color: var(--ma-ink); }
-.ma-navigation [aria-current=page] { color: var(--ma-accent); font-weight: 560; }
+.ma-navigation button:hover { color: var(--ink-1, var(--ma-ink)); }
+.ma-navigation [aria-current=page] { color: var(--ink-1, var(--ma-ink)); font-weight: 600; }
 .ma-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 88px; }
 .ma-toolbar h2,
 .ma-result-heading h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
@@ -253,7 +263,6 @@
   .ma-run-summary > div { padding: 18px; }
 }
 @media (max-width: 700px) {
-  .ma-navigation button { min-height: 44px; }
   .ma-capability { grid-template-columns: 36px minmax(0, 1fr) 32px; gap: 12px; min-height: 110px; }
   .ma-capability > .ma-muted,
   .ma-capability > .ma-state { display: none; }
@@ -294,14 +303,12 @@
 }
 @media (prefers-reduced-motion: reduce) { .meeting-agent-center *, .ma-layer * { transition: none !important; animation: none !important; } }
 @media (prefers-reduced-transparency: reduce) {
-  .ma-heading,
   .ma-layer .modal.glass[open] {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     background: var(--ma-bg);
   }
 }
-:root[data-studio-opaque] .ma-heading,
 :root[data-studio-opaque] .ma-layer .modal.glass[open] {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;

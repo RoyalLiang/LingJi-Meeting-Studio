@@ -236,3 +236,16 @@ test('Wave-6 desktop overlay chrome, gutter-free workspace, and thin scrollbars 
   );
   assert.match(controlsCss, /@supports not selector\(::-webkit-scrollbar\)/);
 });
+
+test('Settings and Extensions GlassNavigation menus share geometry and keep relative lens anchor', async () => {
+  const [agentCss, layoutCss, studioCss] = await Promise.all([
+    readFile(new URL('../apps/web/src/components/MeetingAgentCenter.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/layout.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio.css', import.meta.url), 'utf8'),
+  ]);
+  assert.match(agentCss, /\.ma-navigation\s*\{[^}]*position:\s*relative\b[^}]*flex:\s*0 1 auto\b[^}]*width:\s*fit-content\b/);
+  assert.doesNotMatch(agentCss, /\.ma-navigation\s*\{[^}]*flex:\s*1\b/);
+  assert.doesNotMatch(layoutCss, /\.ma-navigation\s*\{[^}]*position:\s*(?:static|sticky)\b/);
+  assert.match(layoutCss, /\.workspace\s+\.workspace-scroll\s*\{[^}]*scrollbar-gutter:\s*stable\b/);
+  assert.match(studioCss, /\.app-shell\s+\.account-navigation\s*\{[^}]*align-items:\s*stretch\b[^}]*gap:\s*0\b[^}]*padding:\s*4px\b/);
+});
