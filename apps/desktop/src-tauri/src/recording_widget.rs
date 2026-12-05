@@ -7,7 +7,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 pub fn native_heartbeat(app: &AppHandle) {
     let client = app.state::<Client>();
     let Some(status) = client.captures.native_status() else { return; };
-    let report = Report { recording:status.recording,microphone_on:status.microphone_on,paused:status.paused,can_resume:status.can_resume,busy:false,duration_ms:status.duration_ms,rms:status.rms };
+    let report = Report { recording:status.recording,microphone_on:status.microphone_on,paused:status.paused,can_resume:status.can_resume,busy:false,suppress_auto_minimize:false,duration_ms:status.duration_ms,rms:status.rms };
     { let widget = app.state::<RecordingWidget>(); if let Ok(mut widget) = widget.0.lock() { widget.update(report.clone()); }; }
     if !report.recording && !report.paused { if let Some(floating)=app.get_webview_window("recording-widget") { let _=floating.hide(); } }
     let _ = app.emit_to("recording-widget", "recording-widget-state", report);
@@ -48,6 +48,8 @@ pub struct Report {
     pub paused: bool,
     pub can_resume: bool,
     pub busy: bool,
+    #[serde(default)]
+    pub suppress_auto_minimize: bool,
     pub duration_ms: u64,
     pub rms: f64,
 }
@@ -62,13 +64,13 @@ struct Widget {
 }
 impl Widget {
     fn update(&mut self, report: Report) -> bool {
-        if report.recording && !self.report.recording {
+        if report.recording && !self.report.recording && !report.suppress_auto_minimize {
             self.pending_start = true;
         }
-        if !report.recording && !report.paused {
+        if report.suppress_auto_minimize || (!report.recording && !report.paused) {
             self.pending_start = false;
         }
-        let open = self.pending_start && self.ready && !report.busy;
+        let open = self.pending_start && self.ready && !report.busy && !report.suppress_auto_minimize;
         self.report = report;
         open
     }
@@ -110,6 +112,15 @@ impl RecordingWidget {
     }
 }
 
+fn hide_floating(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(floating) = handle.get_webview_window("recording-widget") {
+            let _ = floating.hide();
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn recording_widget_update(
     app: AppHandle,
@@ -139,11 +150,7 @@ pub async fn recording_widget_update(
         show_when_ready(&app).await?;
     }
     if !report.recording && !report.paused && !report.busy {
-        if let Some(floating) = app.get_webview_window("recording-widget") {
-            if floating.is_visible().unwrap_or(false) {
-                resident::show(&app);
-            }
-        }
+        hide_floating(&app);
     }
     Ok(())
 }
@@ -313,7 +320,6 @@ pub async fn native_action(app: &AppHandle, action: &str) -> Result<bool, String
             if tauri::async_runtime::spawn_blocking(move || dialog.blocking_show()).await.map_err(|error|error.to_string())? {
                 let captures=client.captures.clone(); let id=status.record_id;
                 tauri::async_runtime::spawn_blocking(move || captures.stop_record(&id,"seal")).await.map_err(|error|error.to_string())??;
-                resident::show(app);
             }
         }
         "toggle" | "pause" if status.can_resume => { client.resident.queue_action("status-resume"); resident::show(app); }
@@ -499,5 +505,28 @@ mod tests {
             ..Report::default()
         }));
         assert!(!widget.update(Report::default()));
+    }
+    #[test]
+    fn suppress_auto_minimize_keeps_main_visible_for_partial_capture_errors() {
+        let mut widget = Widget {
+            ready: true,
+            ..Widget::default()
+        };
+        assert!(!widget.update(Report {
+            recording: true,
+            suppress_auto_minimize: true,
+            ..Report::default()
+        }));
+        assert!(!widget.pending_start);
+        assert!(!widget.update(Report {
+            recording: true,
+            suppress_auto_minimize: false,
+            ..Report::default()
+        }));
+        assert!(!widget.update(Report::default()));
+        assert!(widget.update(Report {
+            recording: true,
+            ..Report::default()
+        }));
     }
 }

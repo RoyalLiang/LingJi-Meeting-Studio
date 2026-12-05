@@ -1207,8 +1207,8 @@ html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-co
 @container (width < 690px) {
   .app-shell .meeting-glass-topbar .meeting-navigation { width: 188px; }
   .app-shell .meeting-glass-actions .context-toggle > span { display: none; }
-  .meeting-glass-topbar .meeting-glass-actions :is(.meeting-icon, .minutes-document-actions > .button) {
-    width: 32px; min-width: 32px; padding-inline: 4px;
+  .meeting-glass-topbar .meeting-glass-actions :is(.meeting-icon, .minutes-document-actions > .button, .scroll-top) {
+    width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding-inline: 4px;
   }
   .meeting-glass-topbar .meeting-glass-actions .meeting-views-slot .select-trigger { padding-inline: 5px; }
 }

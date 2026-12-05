@@ -28,14 +28,14 @@ export function RecordingProgress({record,recording,signals,manifests}:{
   return <time className="record-duration" aria-label="录音进度，含本机待保存音频">{timecode(durationMs)}</time>;
 }
 
-export function RecordingRuntime({record,recording,busy,signals,manifests,onError}:{
-  record:RecordDetail|null;recording:boolean;busy:boolean;signals:ReturnType<typeof createCaptureSignals>;
+export function RecordingRuntime({record,recording,busy,suppressAutoMinimize=false,signals,manifests,onError}:{
+  record:RecordDetail|null;recording:boolean;busy:boolean;suppressAutoMinimize?:boolean;signals:ReturnType<typeof createCaptureSignals>;
   manifests:Parameters<typeof capturedDurationMs>[3];onError:(message:string)=>void;
 }) {
   const current=useSyncExternalStore(signals.subscribe,signals.read);
   const saved=capturedDurationMs(record?.durationMs||0,record?.sources||[],current,manifests);
   const durationMs=useRecordingDuration(record?.id||'',saved,recording);
-  useRecordingWidget({recording,microphoneOn:current.some(signal=>signal.kind==='microphone'),paused:!recording&&record?.capture==='paused',canResume:record?.capture==='paused'&&record.sources.every(source=>source.watermark===source.lastSequence),busy,durationMs,rms:Math.max(0,...current.map(signal=>Math.min(1,signal.rms)))},onError,record?.id||'');
+  useRecordingWidget({recording,microphoneOn:current.some(signal=>signal.kind==='microphone'),paused:!recording&&record?.capture==='paused',canResume:record?.capture==='paused'&&record.sources.every(source=>source.watermark===source.lastSequence),busy,suppressAutoMinimize:Boolean(suppressAutoMinimize),durationMs,rms:Math.max(0,...current.map(signal=>Math.min(1,signal.rms)))},onError,record?.id||'');
   return null;
 }
 

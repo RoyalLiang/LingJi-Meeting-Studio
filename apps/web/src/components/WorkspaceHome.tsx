@@ -47,7 +47,7 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
   useEffect(()=>{setSelected(ids=>ids.filter(id=>records.some(r=>r.id===id&&r.capture!=='recording')));},[records]);
   async function analyze(cancel=false) {setBusy(true);setError('');try{await api(`/workspaces/${scope}/analysis${cancel?'/cancel':''}`,'POST',cancel?{runId:view?.analysis?.runId}:{});await refresh();}catch(e){setError(messageOf(e));}finally{setBusy(false);}}
   if(!active)return null;
-  if(!view)return <section className="workspace-home">{error?<FeedbackNotice key={error} message={error} error action={{label:'重试',run:()=>void refresh()}}/>:<p className="muted" role="status">正在整理工作目录…</p>}</section>;
+  if(!view)return <section className="workspace-home">{error?<FeedbackNotice key={error} message={error} error action={{label:'重试',run:()=>void refresh()}}/>:<p className="muted" role="status">正在整理工作空间…</p>}</section>;
   const {totals,activity,analysis}=view, maximum=Math.max(1,...activity.map(d=>d.meetings)), selectable=records.filter(r=>r.capture!=='recording'), allSelected=selectable.length>0&&selectable.every(r=>selected.includes(r.id));
   const draft=analysis?draftSummary(analysis.preview):'';
   const week=activity.slice(-7),weekMaximum=Math.max(1,...week.map(day=>day.seconds));
@@ -72,7 +72,7 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
   }
   const tokenDisplay=periodTokens===null||(periodUsageIncomplete&&!periodTokens)?'—':`${compact.format(periodTokens)}${periodUsageIncomplete?'+':''}`;
   const usageStatusText=periodUsageIncomplete&&periodTokens!==null?'部分估算 +':periodUsageIncomplete?'含未统计区间':'Token 精确统计';
-  return <section className="workspace-home" data-view={section} data-analytics={analyticsOpen} aria-label="工作目录首页"><header className="directory-heading studio-page-heading">
+  return <section className="workspace-home" data-view={section} data-analytics={analyticsOpen} aria-label="工作空间首页"><header className="directory-heading studio-page-heading">
       <div><h1>{section==='meetings'?'会议记录':section==='knowledge'?'知识与问答':view.workspace.name}</h1>
         {section==='overview'&&<span className="studio-meta">{totals.meetings} 场会议</span>}
       </div>
@@ -81,7 +81,7 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
         {section==='meetings'&&selected.length>0&&<Button disabled={disabled} onClick={()=>archive(selected)}><Archive size={17}/>归档 {selected.length} 场</Button>}
         {section==='overview'&&<Button aria-pressed={analyticsOpen} disabled={!totals.meetings} onClick={()=>setAnalyticsOpen(!analyticsOpen)}><ChartBar size={16}/>{analyticsOpen?'收起分析':'项目分析'}</Button>}
         {section==='overview'&&!['all','inbox'].includes(scope)&&<Button aria-label="项目设置" disabled={disabled} onClick={edit}><PencilSimple size={17}/></Button>}
-        {section==='overview'&&<Button onClick={create} disabled={disabled}><FolderPlus size={17}/>新建空间</Button>}
+        {section==='overview'&&<Button onClick={create} disabled={disabled}><FolderPlus size={17}/>新建工作空间</Button>}
       </div>
     </header>
     {section==='overview'&&<>

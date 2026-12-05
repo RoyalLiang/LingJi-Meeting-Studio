@@ -80,7 +80,7 @@ function SamplePicker({person,available,busy,save,cancel}:{person:Person;availab
     {recordId&&<label><span>已确认归属的片段</span><Select label="已确认声音片段" value={clipId} onChange={value=>{setClipId(value);setConsent(false);requestId.current=createUuid();}} readOnly={!clips} options={[{value:'',label:clips?'选择片段':'正在读取…'},...(clips||[]).map(clip=>({value:clip.id,label:`${time(clip.startMs)}–${time(clip.endMs)} · ${clip.text}`}))]}/></label>}
     {clip&&<blockquote>{clip.text}</blockquote>}
     {recordId&&clips?.length===0&&<p className="muted">没有可用片段。请先在会议原文中将独立发言标注为此人，并保留原音；可学习片段为 2–30 秒。</p>}
-    <label className="voice-consent"><input type="checkbox" checked={consent} disabled={!clip||!available} onChange={event=>setConsent(event.target.checked)}/><span>已确认归属，并已获本人同意保存此声音，用于当前账户所有工作目录的跨会议识别</span></label>
+    <label className="voice-consent"><input type="checkbox" checked={consent} disabled={!clip||!available} onChange={event=>setConsent(event.target.checked)}/><span>已确认归属，并已获本人同意保存此声音，用于当前账户所有工作空间的跨会议识别</span></label>
     {person.recognitionEnabled===false&&<p className="muted">此人物已停止识别，添加声音不会自动启用。</p>}
     {error&&<FeedbackNotice message={error} error inline persistent/>}
     <div className="actions"><Button type="submit" variant="primary" disabled={busy||!available||!clip||!consent}>添加片段</Button><Button type="button" onClick={cancel}>取消</Button></div>
@@ -201,7 +201,7 @@ export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?
                 </div>
 
                 {(mode==='consent'||mode==='stop')&&<div className="voice-confirm">
-                  <p>{mode==='stop'?'停止后保留人物、声音来源与人工称谓；新的学习任务也不会自动重新启用识别。':'将这些声音用于当前账户所有工作目录的匹配。'}</p>
+                  <p>{mode==='stop'?'停止后保留人物、声音来源与人工称谓；新的学习任务也不会自动重新启用识别。':'将这些声音用于当前账户所有工作空间的匹配。'}</p>
                   {mode==='consent'&&<label className="voice-consent"><input type="checkbox" checked={consent} onChange={event=>setConsent(event.target.checked)}/><span>已获本人对此范围的同意</span></label>}
                   <div className="actions">
                     <Button variant="primary" disabled={mode==='consent'&&!consent} onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/recognition`,'PATCH',{enabled:mode==='consent',consent:mode==='consent'&&consent,libraryRevision:bank?.revision}),()=>setMode('detail'))}>{mode==='stop'?'确认停止':'确认授权'}</Button>

@@ -8,6 +8,15 @@ import { Button } from './ui';
 import { CitationSources } from './CitationSources';
 
 const meetingContextTabs = ['重点','行动','来源'].map(label=>({id:label,label}));
+const reviewedStorageKey = 'lingji:action-reviewed';
+function readReviewed(): Record<string, boolean> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(reviewedStorageKey) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, boolean> : {};
+  } catch {
+    return {};
+  }
+}
 
 export function WorkbenchContext({record,records,overview,account,mode,open,close,cite,selectRecord,children,tasksRef,playSource,translation=false}:{record:RecordDetail|null;records:RecordListItem[];overview:WorkspaceOverview|null;account?:AccountOverview;name:string;mode:'meeting'|'workspace'|'settings'|'account'|'extensions'|'automation';open:boolean;playSource?:(segment:Segment)=>void;close:()=>void;cite:(ref:Evidence,snapshot?:Segment[],revision?:number)=>void;selectRecord:(id:string)=>void;children?:ReactNode;tasksRef?:(node:HTMLDivElement|null)=>void;translation?:boolean}) {
   const [tab,setTab]=useState('重点');
@@ -47,7 +56,7 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
   const sourceItems=[...points,...actions];
   const evidenceVersions=new Map((minutes?.evidenceSnapshot||[]).map(segment=>[`${segment.id}:${segment.revision}`,segment]));
   const sourceRefs=[...new Map(sourceItems.flatMap(item=>item.evidence).map(ref=>[`${ref.segmentId}:${ref.revision}`,ref])).entries()];
-  const [reviewed,setReviewed]=useState<Record<string,boolean>>({});
+  const [reviewed,setReviewed]=useState<Record<string,boolean>>(readReviewed);
   const actionKey=(index:number)=>`${record?.id}:${minutes?.revision}:${index}`;
   const items=(list:MinutesItem[])=>list.length?list.map((item,index)=><article className="context-item" key={index}><p>{item.text}</p>{item.evidence.length>0&&<CitationSources evidence={item.evidence} cite={citeSelected} compact/>}</article>):<p className="context-empty">{record?.capture==='recording'?'正在记录…':'暂无内容'}</p>;
   const localSpace = account?.status === 'local' || account?.status === 'offline';
@@ -60,7 +69,17 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
       {translation?children:mode==='meeting'?<><GlassNavigation tabs={meetingContextTabs} value={tab} change={setTab} className="context-tabs" label="会议上下文分类"/>{tab==='重点'?<>{children}{items(points)}</>:tab==='行动'?(actions.length?actions.map((action,index)=>{
       const key=actionKey(index);
       return <article className="context-item studio-action-row" key={key}>
-        <label><input type="checkbox" aria-label={`标记已核对：${action.text}`} checked={Boolean(reviewed[key])} onChange={event=>setReviewed({...reviewed,[key]:event.target.checked})}/><span>{action.text}</span></label>
+        <label><input type="checkbox" aria-label={`标记已核对：${action.text}`} checked={Boolean(reviewed[key])} onChange={event=>{
+          const checked=event.target.checked;
+          setReviewed(current=>{
+            const next={...current};
+            if(checked)next[key]=true;else delete next[key];
+            const keys=Object.keys(next);
+            if(keys.length>500)for(const stale of keys.slice(0,keys.length-500))delete next[stale];
+            try{localStorage.setItem(reviewedStorageKey,JSON.stringify(next));}catch{}
+            return next;
+          });
+        }}/><span>{action.text}</span></label>
         {action.evidence.length>0&&<CitationSources evidence={action.evidence} cite={citeSelected} compact/>}
       </article>;
     }):items(actions)):sourceRefs.length?sourceRefs.map(([key,ref])=>{

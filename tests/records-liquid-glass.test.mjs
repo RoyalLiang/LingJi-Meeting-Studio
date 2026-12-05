@@ -284,3 +284,25 @@ test('Direct 1-click quick record, tooltip visibility checks, and dark recording
   assert.match(studioCss, /\.audio-player\[data-dock=expanded\]\s+\.studio-player-expand\s*\{[^}]*grid-column:\s*3/);
   assert.match(studioCss, /\.meeting-playback-dock:has\(\[data-dock=expanded\]\)\s*\{[^}]*z-index:\s*30/);
 });
+
+test('Post-meeting finish never raises main window, partial errors stay visible, orphan quick records clean up, and P2 polish holds', async () => {
+  const [widgetRs, statusRs, appTsx, contextTsx, highlightsTsx] = await Promise.all([
+    readFile(new URL('../apps/desktop/src-tauri/src/recording_widget.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/desktop/src-tauri/src/status_bar.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/WorkbenchContext.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingHighlights.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(widgetRs, /pub suppress_auto_minimize:\s*bool/);
+  assert.match(widgetRs, /fn hide_floating\(/);
+  const updateBody = widgetRs.slice(widgetRs.indexOf('pub async fn recording_widget_update'), widgetRs.indexOf('pub fn prepare('));
+  assert.doesNotMatch(updateBody, /resident::show/);
+  const nativeFinish = widgetRs.slice(widgetRs.indexOf('"finish" =>'), widgetRs.indexOf('"toggle" | "pause" if status.can_resume'));
+  assert.doesNotMatch(nativeFinish, /resident::show/);
+  assert.match(statusRs, /if event\.id\.as_ref\(\) == "status-resume" \{ show\(app\); \}/);
+  assert.match(appTsx, /suppressAutoMinimize=\{captureIssues\.length>0\}/);
+  assert.match(appTsx, /pendingQuickCleanup\.current\s*=\s*true/);
+  assert.match(contextTsx, /lingji:action-reviewed/);
+  assert.match(highlightsTsx, /<Button type="button" variant="ghost"/);
+});
