@@ -1,4 +1,7 @@
 /* Overview Editorial KPI Cards & Apple Screen Time 7-Day Recording Chart */
+.app-shell .workspace-home[data-view="overview"] {
+  container-type: inline-size;
+}
 .app-shell .workspace-home[data-view="overview"] > .studio-period-bar {
   display: flex;
   align-items: center;
@@ -319,6 +322,11 @@
   font-weight: 620;
 }
 
+@container (max-width: 680px) {
+  .app-shell .workspace-home[data-view="overview"] > .studio-periods {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 780px) {
   .app-shell .workspace-home[data-view="overview"] > .studio-periods {
     grid-template-columns: repeat(2, minmax(0, 1fr));

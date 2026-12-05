@@ -46,7 +46,7 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
     }
   }
 
-  return <nav className={`account-navigation liquid-material ${className}`.trim()} role="tablist" aria-label={label}
+  return <nav className={`account-navigation liquid-material ${className}`.trim()} role="tablist" aria-label={label} data-tauri-drag-region="false"
     style={{ '--account-nav-index': index, '--account-nav-count': tabs.length, '--account-nav-filter': blink ? `url("#${id}")` : undefined } as CSSProperties}
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0) return;

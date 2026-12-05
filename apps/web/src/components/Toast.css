@@ -26,9 +26,26 @@
   animation: toast-arrive 220ms var(--studio-spring, cubic-bezier(0.22, 1.16, 0.36, 1));
 }
 
+:root:has(.app-shell) .toast.feedback-toast {
+  left: calc(var(--studio-pad-l, 0px) + 16px);
+  right: calc(var(--studio-pad-r, 0px) + 16px);
+  max-width: min(680px, calc(100vw - var(--studio-pad-l, 0px) - var(--studio-pad-r, 0px) - 32px));
+}
+
+:root:has(.workspace-reading-row > .minutes-usage) .toast.feedback-toast {
+  bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+}
+
 :root:has(.workspace-reading-row .recording-playback) .toast.feedback-toast,
 :root:has(.meeting-playback-dock .recording-playback) .toast.feedback-toast {
-  bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(116px + env(safe-area-inset-bottom, 0px));
+}
+
+.toast.feedback-toast ~ .toast.feedback-toast {
+  transform: translateY(-64px);
+}
+.toast.feedback-toast ~ .toast.feedback-toast ~ .toast.feedback-toast {
+  transform: translateY(-128px);
 }
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {

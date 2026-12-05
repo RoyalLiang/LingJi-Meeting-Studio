@@ -249,3 +249,19 @@ test('Settings and Extensions GlassNavigation menus share geometry and keep rela
   assert.match(layoutCss, /\.workspace\s+\.workspace-scroll\s*\{[^}]*scrollbar-gutter:\s*stable\b/);
   assert.match(studioCss, /\.app-shell\s+\.account-navigation\s*\{[^}]*align-items:\s*stretch\b[^}]*gap:\s*0\b[^}]*padding:\s*4px\b/);
 });
+
+test('Option B isolates macOS overlay traffic lights, enables main drag, and fixes overlays/Toasts', async () => {
+  const [mainRs, studioCss, layoutCss, toastCss] = await Promise.all([
+    readFile(new URL('../apps/desktop/src-tauri/src/main.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/layout.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Toast.css', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(mainRs, /CapabilityBuilder::new\("local-capture"\)\.window\("main"\)[\s\S]*core:window:allow-start-dragging[\s\S]*core:window:allow-internal-toggle-maximize/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.v10-sidebar\s*\{\s*top:\s*38px/);
+  assert.match(studioCss, /\.macos-traffic-rail/);
+  assert.doesNotMatch(layoutCss, /\.rail-brand\s+\.brand\s+b\s*\{\s*display:\s*none\s*\}/);
+  assert.match(layoutCss, /\.workspace\s+\.meeting-highlights-slot\s*\{[^}]*inset:\s*72px\s+20px\s+auto\s+auto/);
+  assert.match(toastCss, /bottom:\s*calc\(116px\s*\+/);
+});

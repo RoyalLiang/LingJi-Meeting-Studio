@@ -111,7 +111,7 @@ export const Transcript = memo(function Transcript({ record, highlighted, save, 
 
   useEffect(()=>setVoiceId(''),[record.id]);
   const previews = record.sources.filter(source=>source.asr?.preview?.text);
-  const follow = useTranscriptFollow(`${record.transcriptRevision}:${previews.map(source=>source.asr!.preview!.text).join('|')}`, Boolean(!visible || query || editing || voiceId));
+  const follow = useTranscriptFollow(`${record.transcriptRevision}:${previews.map(source=>source.asr!.preview!.text).join('|')}`, Boolean(!visible || record.capture !== 'recording' || query || editing || voiceId));
   useEffect(() => { if(highlighted)follow.pause(); }, [highlighted,follow.pause]);
   useEffect(() => { if(record.capture==='recording')follow.enable(); }, [record.capture,follow.enable]);
   const sorted=useMemo(()=>[...record.segments].sort((a,b)=>a.startMs-b.startMs),[record.segments]);
