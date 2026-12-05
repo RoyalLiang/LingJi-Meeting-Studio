@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { FileText, Phone, Shield, SignOut, User } from '@phosphor-icons/react';
+import { ArrowLeft, FileText, Phone, Shield, SignOut, User } from '@phosphor-icons/react';
 import { api, ApiError, messageOf } from '../api';
 import type { RecordDetail, RecordListItem } from '../model';
 import { createVault, recoverVault, type Envelope, type Vault } from '../sync/vault';
@@ -714,7 +714,6 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
           <div className="sync-actions">
             <Button variant="primary" type="submit" disabled={busy}>{busy ? '请稍候…' : register ? '注册并登录' : legacyPrompt ? '使用旧账号登录' : '登录'}</Button>
             <Button type="button" variant="ghost" disabled={busy} onClick={() => { setRegister(!register); setLegacyPrompt(false); setError(''); setNotice(''); }}>{register ? '返回登录' : '注册账号'}</Button>
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => { setShowLogin(false); setRegister(false); setLegacyPrompt(false); setError(''); }}>返回本地空间</Button>
           </div>
           {feedback}
         </form>
@@ -838,12 +837,14 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       </section>
       <section className="account-overview-card">
         <header><h2>账号安全</h2><Button variant="ghost" onClick={() => setTab('security')}>安全设置</Button></header>
+        <p className="account-card-empty">{unlocked ? '端到端加密已解锁' : '解锁后管理恢复密钥与验证'}</p>
       </section>
     </div>}
     {feedback}
     {oversized > 0 && <p className="account-feedback" role="status">{oversized} 场会议超过同步大小上限，仅保存在本机。</p>}
       {backgroundIssue && <p className="account-feedback" role="status">{backgroundIssue}。将自动重试。</p>}
     <div hidden={tab !== 'account'}>
+      {desktop && <div className="account-subpage-back"><Button variant="ghost" onClick={() => setTab('overview')}><ArrowLeft size={15}/>返回概览</Button></div>}
       <AccountSection title="账号资料">
         <div className="sync-account">
           <div className="account-identity">
@@ -859,6 +860,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       </AccountSection>
     </div>
     <div hidden={tab !== (desktop ? 'sync' : 'account')}>
+      {desktop && <div className="account-subpage-back"><Button variant="ghost" onClick={() => setTab('overview')}><ArrowLeft size={15}/>返回概览</Button></div>}
       {upgradeForm}
       {!upgradingHere && recoverAccess}
       {!vault && <AccountSection title="会议同步">
@@ -914,6 +916,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       </div>}
     </AccountSection>}
     <div hidden={tab !== 'security'}>
+      {desktop && <div className="account-subpage-back"><Button variant="ghost" onClick={() => setTab('overview')}><ArrowLeft size={15}/>返回概览</Button></div>}
       {desktop && tab === 'security' && visible && online && accountEmail && <AccountSection title="双重验证">
         <MobileAccountFactor email={accountEmail} desktop legacy={legacyAccount} done={() => setNotice('双重验证设置已更新')}/>
       </AccountSection>}

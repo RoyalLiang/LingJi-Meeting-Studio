@@ -40,6 +40,9 @@
 :root:has(.meeting-playback-dock .recording-playback) .toast.feedback-toast {
   bottom: calc(116px + env(safe-area-inset-bottom, 0px));
 }
+:root:has(.content-follow-actions:not(:empty)) .toast.feedback-toast {
+  bottom: calc(168px + env(safe-area-inset-bottom, 0px));
+}
 
 .toast.feedback-toast ~ .toast.feedback-toast {
   transform: translateY(-64px);

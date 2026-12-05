@@ -509,7 +509,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           }}><BookmarkSimple size={17} weight={lastMark === elapsed ? 'fill' : 'regular'}/></button>}
       </div>}
       <div className="quick-mobile-feedback">
-        {error ? <p className="quick-mobile-issue" role="alert">{error}</p> : capturing && feedback && <p role="status">{feedback}</p>}
+        {error ? <p className="quick-mobile-issue" role="alert">{error}</p> : (capturing || (phase === 'idle' && Boolean(recovery))) && feedback && <p role="status">{feedback}</p>}
       </div>
     </div>
   </section>;

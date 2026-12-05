@@ -1,10 +1,9 @@
 import { GlassNavigation } from './AccountNavigation';
-import { Brand } from './Brand';
 import { ModuleConnectionCheck } from './ModuleConnectionCheck';
 import { api } from '../api';
 import { traceEnabled, setTraceEnabled } from '../telemetry';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { SidebarSimple, Translate } from '@phosphor-icons/react';
+import { ArrowLeft, SidebarSimple, Translate } from '@phosphor-icons/react';
 import type { Bootstrap, RecordDetail } from '../model';
 import type { useClientUpdates } from '../useClientUpdates';
 import { NetworkSettings } from './NetworkSettings';
@@ -21,7 +20,7 @@ const tabs = [['models','模型与转录'], ['audio','音频与原音'], ['vocab
 const settingsTabs = tabs.map(([id,label])=>({id,label}));
 export type SettingsTab = typeof tabs[number][0] | 'account';
 type Props={reduceTransparency?:boolean;setReduceTransparency?:(value:boolean)=>void;tab:SettingsTab;setTab:(tab:SettingsTab)=>void;voices?:()=>void;openContext?:()=>void;close:()=>void;boot:Bootstrap;record:RecordDetail|null;recording:boolean;busy:boolean;updates:ReturnType<typeof useClientUpdates>;saved:(state:Pick<Bootstrap,'providers'|'meetingAutomation'|'audioMinutesDefault'>)=>void;language:(value:string)=>Promise<void>;translated:(value:string)=>void;diagnostics:()=>void;backup:()=>void;sidebarCollapsed?:boolean;toggleSidebar?:()=>void;openMobileSidebar?:()=>void};
-export function SettingsPage({reduceTransparency,setReduceTransparency,tab,setTab,voices,close,boot,record,recording,busy,updates,saved,language,translated,diagnostics,backup,sidebarCollapsed,toggleSidebar,openMobileSidebar}:Props) {
+export function SettingsPage({reduceTransparency,setReduceTransparency,tab,setTab,close,boot,record,recording,busy,updates,saved,language,translated,diagnostics,backup,sidebarCollapsed,toggleSidebar,openMobileSidebar}:Props) {
   const [collectTrace,setCollectTrace]=useState(traceEnabled);
   const [actions,setActions]=useState<HTMLDivElement|null>(null);
   const pagesRef=useRef<HTMLDivElement|null>(null);
@@ -34,7 +33,7 @@ export function SettingsPage({reduceTransparency,setReduceTransparency,tab,setTa
   const savePendingSettings=useCallback(async()=>{await networkSave.current?.();await backupSave.current?.();await vocabularySave.current?.();},[]);
   const activeTab=tab==='account'?'models':tab;
   useEffect(()=>{if(pagesRef.current)pagesRef.current.scrollTop=0;},[activeTab]);
-  return <section className="settings-page" aria-label="设置与诊断" onKeyDown={event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open],[role=listbox]:popover-open,[role=menu]:popover-open')){event.preventDefault();close();}}}><header className="surface-heading" data-tauri-drag-region="deep">{openMobileSidebar&&<Button variant="ghost" className="mobile-navigation" aria-label="打开项目导航" aria-controls="project-sidebar" onClick={openMobileSidebar}><SidebarSimple size={18}/></Button>}{sidebarCollapsed&&toggleSidebar&&<Button variant="ghost" className="meeting-sidebar-toggle" aria-label="展开项目导航" aria-controls="project-sidebar" aria-expanded={false} onClick={toggleSidebar}><SidebarSimple size={18}/></Button>}<Button variant="ghost" className="settings-back" aria-label="返回工作台" onClick={close}><Brand markOnly/></Button><div><h1>设置</h1></div><div className="surface-actions">{voices&&<Button onClick={voices}>声纹库</Button>}<div className="settings-action-slot" ref={setActions}/></div></header>
+  return <section className="settings-page" aria-label="设置与诊断" onKeyDown={event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open],[role=listbox]:popover-open,[role=menu]:popover-open')){event.preventDefault();close();}}}><header className="surface-heading" data-tauri-drag-region="deep">{openMobileSidebar&&<Button variant="ghost" className="mobile-navigation" aria-label="打开项目导航" aria-controls="project-sidebar" onClick={openMobileSidebar}><SidebarSimple size={18}/></Button>}{toggleSidebar&&<Button variant="ghost" className="meeting-sidebar-toggle" aria-label={sidebarCollapsed?'展开项目导航':'折叠项目导航'} aria-controls="project-sidebar" aria-expanded={!sidebarCollapsed} onClick={toggleSidebar}><SidebarSimple size={18}/></Button>}<Button variant="ghost" className="settings-back" aria-label="返回工作台" title="返回工作台" onClick={close}><ArrowLeft size={17}/></Button><div><h1>设置</h1></div><div className="surface-actions"><div className="settings-action-slot" ref={setActions}/></div></header>
     <GlassNavigation tabs={settingsTabs} value={activeTab} change={setTab} className="studio-section-tabs surface-tabs" label="设置分类"/>
     <div ref={pagesRef} data-active-tab={activeTab} className={activeTab==='vocabulary'?'settings-pages settings-language':'settings-pages'}>
       <div className="settings-tab-panel" hidden={activeTab!=='models'&&activeTab!=='vocabulary'}>{boot.canConfigure?<ProviderSettings section={activeTab==='vocabulary'?'translation':'models'} saved={saved} actionsTarget={activeTab==='models'||activeTab==='vocabulary'?actions:null} beforeSave={savePendingSettings} initialProvider={boot.providers.asrProvider==='doubao-audio-only'?undefined:boot.providers.asrProvider} initialMinutesMode={boot.providers.minutesMode}/>:<p className="muted">当前账户无权修改模型配置。</p>}</div>

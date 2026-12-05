@@ -24,11 +24,17 @@ export function Button({ children, variant = 'secondary', className = '', title,
     const show=()=>{
       clearTimeout(timer);
       if (!anchor.isConnected) return;
+      const chunks:string[]=[];
       const text = document.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
       while (text.nextNode()) {
         const node = text.currentNode;
-        if (node.textContent?.trim() && !node.parentElement?.closest('svg,.sr-only,[hidden]')) return;
+        const parent = node.parentElement;
+        if (!node.textContent?.trim() || parent?.closest('svg,.sr-only,[hidden]')) continue;
+        if (parent && (getComputedStyle(parent).display === 'none' || getComputedStyle(parent).visibility === 'hidden' || parent.getClientRects().length === 0)) continue;
+        chunks.push(node.textContent.trim());
       }
+      const visibleText = chunks.join(' ').trim();
+      if (visibleText && (!title || visibleText === label)) return;
       const el=ensurePopup();el.textContent=label;
       document.querySelectorAll<HTMLElement>('.button-tooltip:popover-open').forEach(other=>{if(other!==el)other.hidePopover();});
       if(!el.matches(':popover-open'))el.showPopover();const a=anchor.getBoundingClientRect(),p=el.getBoundingClientRect();
@@ -42,9 +48,9 @@ export function Button({ children, variant = 'secondary', className = '', title,
     const toggled=()=>{if(popup&&!popup.matches(':popover-open'))hide();};
     anchor.addEventListener('pointerenter',enter);anchor.addEventListener('pointerleave',hide);
     anchor.addEventListener('focus',focus);anchor.addEventListener('blur',hide);anchor.addEventListener('click',hide);
-    return()=>{hide();if(popup){popup.removeEventListener('toggle',toggled);popup.remove();popup=null;}anchor.removeEventListener('pointerenter',enter);anchor.removeEventListener('pointerleave',hide);anchor.removeEventListener('focus',focus);anchor.removeEventListener('blur',hide);anchor.removeEventListener('click',hide);};
-  },[id,label]);
-  return <button className={`button ${variant} ${className}`} data-tooltip={label} {...props} ref={button}>{children}</button>;
+    return()=>{hide();if(popup){popup.removeEventListener('toggle',toggled);popup.remove();popup=null;}const described=anchor.getAttribute('aria-describedby')?.split(/\s+/).filter(token=>token&&token!==id)||[];if(described.length)anchor.setAttribute('aria-describedby',described.join(' '));else anchor.removeAttribute('aria-describedby');anchor.removeEventListener('pointerenter',enter);anchor.removeEventListener('pointerleave',hide);anchor.removeEventListener('focus',focus);anchor.removeEventListener('blur',hide);anchor.removeEventListener('click',hide);};
+  },[id,label,title]);
+  return <button className={`button ${variant} ${className}`} data-tooltip={label} title={props.disabled ? label : undefined} {...props} ref={button}>{children}</button>;
 }
 export function CloseButton({ label = '关闭', className = '', ...props }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { label?: string }) {
   return <Button type="button" variant="ghost" className={`close-button ${className}`} aria-label={label} title={label} {...props}>

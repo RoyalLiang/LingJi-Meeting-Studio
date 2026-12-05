@@ -137,7 +137,6 @@ export const Transcript = memo(function Transcript({ record, highlighted, save, 
   const sourceLabels=useMemo(()=>{const labels=new Map<string,string>();for(const [id,label] of JSON.parse(sourceLabelsKey) as [string,string][])if(!labels.has(id))labels.set(id,label);return labels;},[sourceLabelsKey]);
   return <section ref={follow.root} className="transcript" aria-label="会议转录">
     <div className="section-heading"><div><h2>逐字记录 <span>{record.segments.length}</span></h2></div>{record.segments.length>0 && <><Button variant="ghost" onClick={()=>setConcise(!concise)}>{concise ? '显示识别原文' : '简洁阅读'}</Button><input className="transcript-search" aria-label="搜索本次转录" placeholder="查找本次会议…" value={query} disabled={Boolean(editing||voiceId)} onChange={e=>setQuery(e.target.value)}/></>}</div>
-    {record.sources.some(s=>s.asr) && <p className="speaker-help">同一音轨复用说话人编号。重连或新音轨无法确认的身份，可在片段中指定。</p>}
     {record.sources.some(source=>source.asr?.identityWarning==='local_diarization_unavailable')&&<p className="speaker-help" role="status">说话人识别暂时不可用，正文会继续更新，可手动指定发言人。</p>}
       {record.sources.some(source=>source.asr?.previewError)&&<p className="speaker-help" role="status">实时草稿暂时不可用，音频已保留。正文会按识别结果更新。</p>}
     {!segments.length && !previews.length && <Empty icon={<TextAlignLeft size={32}/>} title={query ? '没有匹配片段' : record.capture==='recording' ? '正在聆听' : '对话，留在这里'}>{record.capture === 'recording' ? '收到语音后会显示转录。' : '开始录音或导入文件，文字会在这里出现。'}</Empty>}

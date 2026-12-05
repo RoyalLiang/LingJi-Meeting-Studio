@@ -13,7 +13,7 @@ import { Button } from './ui';
 export type WorkspacePage = 'overview' | 'meetings' | 'knowledge' | 'workspaces';
 type Props = {
   directories: WorkspaceDirectory[]; scope: string; records: RecordListItem[]; syncedCopies?: CopySummary[]; openSyncedCopy?: (copy: CopySummary) => void; recordId: string;
-  page: WorkspacePage; extensionOpen: boolean; settingsOpen: boolean; voiceOpen?:boolean; quickOpen?:boolean; open: boolean; disabled: boolean; canRecord: boolean;
+  page: WorkspacePage; extensionOpen: boolean; settingsOpen: boolean; voiceOpen?:boolean; starting?:boolean; open: boolean; disabled: boolean; canRecord: boolean;
   name: string; account: string; version: ReactNode; tools?: ReactNode; notice?: ReactNode;
   openAccount?: () => void; accountOpen?: boolean;
   chooseScope: (id: string) => void; navigate: (page: WorkspacePage) => void; selectRecord: (id: string) => void;
@@ -49,11 +49,11 @@ export function AppSidebar(props: Props) {
     ...props.records.slice(0, 8).map(record => ({ at: Date.parse(record.createdAt), record })),
     ...synced.map(copy => ({ at: copyMeetingTime(copy), copy })),
   ].sort((left, right) => right.at - left.at).slice(0, 8);
-  const active=!props.recordId&&!props.extensionOpen&&!props.settingsOpen&&!props.voiceOpen&&!props.quickOpen;
+  const active=!props.recordId&&!props.extensionOpen&&!props.settingsOpen&&!props.voiceOpen;
   return <><aside ref={ref} id="project-sidebar" className={`sidebar v10-sidebar liquid-material liquid-rail ${props.open?'is-open':''}`} aria-label="项目与会议导航">
-    <div className="sidebar-head"><div className="macos-drag-strip" data-tauri-drag-region aria-hidden="true"/><div className="rail-brand"><div className="rail-identity"><Brand/></div><div className="rail-top-actions"><Button variant="ghost" aria-label="快速搜索" disabled={props.disabled} onClick={props.search}><MagnifyingGlass size={17}/></Button><Button variant="ghost" aria-label="提前准备会议" disabled={props.disabled} onClick={props.prepare}><Plus size={19}/></Button><Button variant="ghost" aria-label="设置与诊断" aria-current={props.settingsOpen?'page':undefined} onClick={props.settings}><GearSix size={17}/></Button><ThemeToggle/><Button variant="ghost" className="sidebar-close" aria-label="关闭项目导航" onClick={props.close}><X size={18}/></Button></div></div>
+    <div className="sidebar-head"><div className="macos-drag-strip" data-tauri-drag-region aria-hidden="true"/><div className="rail-brand"><div className="rail-identity"><Brand/></div><div className="rail-top-actions"><Button variant="ghost" aria-label="快速搜索" disabled={props.disabled} onClick={props.search}><MagnifyingGlass size={17}/></Button><Button variant="ghost" aria-label="提前准备会议" disabled={props.disabled} onClick={props.prepare}><Plus size={17}/></Button><Button variant="ghost" aria-label="设置与诊断" aria-current={props.settingsOpen?'page':undefined} onClick={props.settings}><GearSix size={17}/></Button><ThemeToggle/><Button variant="ghost" className="sidebar-close" aria-label="关闭项目导航" onClick={props.close}><X size={18}/></Button></div></div>
       <div className="workspace-picker-card"><Select label="选择工作目录" glass value={props.scope} onChange={value=>value==='manage'?props.navigate('workspaces'):props.chooseScope(value)} disabled={props.disabled} options={[{value:'all',label:'所有会议'},...props.directories.map(w=>({value:w.id,label:w.name})),{value:'manage',label:'管理工作空间'}]} compact singleLine triggerContent={<><span className="workspace-picker-glyph" aria-hidden="true"><Folder size={16}/></span><span className="workspace-picker-name">{props.scope==='all'?'所有会议':props.directories.find(w=>w.id===props.scope)?.name||'工作空间'}</span></>}/></div>
-      <Button className="new-record" onClick={props.quick} disabled={props.disabled||!props.canRecord}><span className="studio-record-dot" aria-hidden="true"/>快速记录</Button>
+      <Button className="new-record" onClick={props.quick} disabled={props.disabled||!props.canRecord} aria-busy={props.starting||undefined}><span className="studio-record-dot" aria-hidden="true"/>{props.starting?'正在接入声音…':'快速记录'}</Button>
     </div>
     <nav className="project-navigation sidebar-projects" aria-label="当前项目">
       <Button variant="ghost" aria-current={active&&props.page==='overview'?'page':undefined} disabled={props.disabled} onClick={()=>props.navigate('overview')}><House size={17}/>项目概览</Button>

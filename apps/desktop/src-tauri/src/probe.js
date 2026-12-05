@@ -88,8 +88,6 @@ async function verifyNativeUiLanes(record, queued) {
   const startQuickRecord=async()=>{
     const entry=await until(()=>document.querySelector('button.new-record:not(:disabled)'),16000,'quick recording entry');
     entry.click();
-    const start=await until(()=>Array.from(document.querySelectorAll('section[aria-label="快速记录"] button:not(:disabled)')).find(button=>button.textContent.trim()==='开始录制'),16000,'quick recording start');
-    start.click();
   };
   const previousSelection=new URLSearchParams(location.search).get('record');
     await invoke('client_probe',{result:{widgetAction:'hold-ready'}});

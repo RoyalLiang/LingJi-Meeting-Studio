@@ -265,3 +265,22 @@ test('Option B isolates macOS overlay traffic lights, enables main drag, and fix
   assert.match(layoutCss, /\.workspace\s+\.meeting-highlights-slot\s*\{[^}]*inset:\s*72px\s+20px\s+auto\s+auto/);
   assert.match(toastCss, /bottom:\s*calc\(116px\s*\+/);
 });
+
+test('Direct 1-click quick record, tooltip visibility checks, and dark recording card tokens', async () => {
+  const [appTsx, probeJs, uiTsx, studioCss] = await Promise.all([
+    readFile(new URL('../apps/web/src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/desktop/src-tauri/src/probe.js', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/ui.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio.css', import.meta.url), 'utf8'),
+  ]);
+
+  assert.match(appTsx, /quick=\{startQuickRecord\}/);
+  assert.doesNotMatch(appTsx, /studio-record-stage|openQuickPage/);
+  assert.doesNotMatch(probeJs, /section\[aria-label="快速记录"\]/);
+  assert.match(uiTsx, /getComputedStyle\(parent\)\.display\s*===\s*'none'/);
+  assert.match(uiTsx, /anchor\.removeAttribute\('aria-describedby'\)/);
+  assert.match(uiTsx, /title=\{props\.disabled\s*\?\s*label\s*:\s*undefined\}/);
+  assert.match(studioCss, /\.meeting-header:is\(\[data-capture=recording\],\[data-capture=paused\]\)\s*>\s*\.meeting-controls\s*\{[^}]*--ink-3:\s*#b4b5bd/);
+  assert.match(studioCss, /\.audio-player\[data-dock=expanded\]\s+\.studio-player-expand\s*\{[^}]*grid-column:\s*3/);
+  assert.match(studioCss, /\.meeting-playback-dock:has\(\[data-dock=expanded\]\)\s*\{[^}]*z-index:\s*30/);
+});

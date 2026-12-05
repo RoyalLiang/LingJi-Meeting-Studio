@@ -440,6 +440,11 @@
   align-items: start;
   margin: 0 26px 16px;
 }
+.account-subpage-back {
+  display: flex;
+  align-items: center;
+  margin: 0 26px 12px;
+}
 .account-overview-card {
   border: 0;
   border-radius: var(--r-card, 18px);

@@ -46,7 +46,7 @@
   grid-template-columns: minmax(0, 1fr);
   align-content: space-between;
   gap: 10px;
-  padding: 16px 18px;
+  padding: 16px;
   border: 0;
   border-radius: var(--r-card, 18px);
   background: var(--bg-surface-1, var(--panel-2));
@@ -66,7 +66,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
 }
@@ -81,12 +81,12 @@
 .studio-periods .studio-kpi-top .studio-kpi-period {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
+  height: 19px;
+  padding: 0 6px;
   border-radius: var(--r-pill, 999px);
   background: var(--brand-soft, var(--accent-soft));
   color: var(--brand, var(--accent));
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
