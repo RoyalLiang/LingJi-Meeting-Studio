@@ -1,12 +1,31 @@
-.account-page.settings-pages { padding: 0; container-type: inline-size; scrollbar-gutter: stable; overscroll-behavior: contain; }
-.account-page.settings-pages > div { max-width: 960px; margin-inline: auto; }
+.account-page.settings-pages { padding: 0; container-type: inline-size; overflow-x: hidden; overflow-y: scroll; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.account-page.settings-pages > div { max-width: var(--studio-account-w, 1160px); margin-inline: auto; }
 .account-surface > .surface-heading { flex: none; padding-inline: 26px; }
 .account-context-toggle { margin-inline-start: auto; }
 .sync-settings { min-width: 0; padding-block-end: 28px; }
 .sync-settings [hidden] { display: none; }
 .sync-settings p { overflow-wrap: anywhere; }
 .sync-settings > .account-muted { margin: 20px 26px; }
-.sync-settings > .account-feedback { margin: 16px 26px; }
+.sync-settings > .account-feedback {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 26px 14px;
+  padding: 10px 14px;
+  border-radius: var(--r-item, 13px);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.sync-settings > .account-feedback::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
 
 .account-tabs.surface-tabs {
   position: sticky;
@@ -15,7 +34,7 @@
   gap: 24px;
   min-height: 48px;
   padding-inline: 26px;
-  background: var(--bg);
+  background: transparent;
 }
 .sync-settings .account-tabs > button {
   align-self: stretch;
@@ -32,10 +51,19 @@
 }
 .sync-settings .account-tabs > button:focus-visible { outline-offset: -4px; }
 
-/* Apple iCloud-Style Personal Center Hero Banner (Logged-in & Local Space) */
+/* Apple iCloud-Style Personal Center Sticky Header & Hero Banner (Logged-in & Local Space) */
+.account-desktop .account-sticky-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  padding: 12px 26px 14px;
+  margin: 0 0 14px;
+  background: var(--bg-canvas, var(--bg));
+  border-bottom: 0;
+}
 .account-overview-banner {
   margin: 20px 26px 0;
-  padding: 22px 24px;
+  padding: 20px 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -43,14 +71,31 @@
   flex-wrap: wrap;
   border: 0;
   border-radius: var(--r-sheet, 24px);
-  background: linear-gradient(155deg, var(--bg-elev, var(--bg)) 0%, var(--bg-surface-1, var(--panel-2)) 100%);
-  box-shadow: var(--elev-tile-shadow, 0 1px 4px rgba(18, 20, 26, 0.05)), inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.85));
+  background:
+    radial-gradient(360px circle at 0% 0%, color-mix(in srgb, var(--brand, var(--accent)) 8%, transparent), transparent 68%),
+    linear-gradient(155deg, var(--bg-surface-1, var(--panel-2)) 0%, color-mix(in srgb, var(--bg-surface-2, var(--panel-2)) 78%, var(--bg-surface-1, var(--panel-2))) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 0 0 0.5px var(--hairline-strong, var(--border)), 0 8px 22px -14px rgba(18, 20, 26, 0.12);
   color: var(--ink-1);
+}
+.account-desktop .account-sticky-header .account-overview-banner {
+  margin: 0;
+  padding: 18px 22px;
 }
 .account-overview-banner.is-local {
   background:
-    radial-gradient(280px circle at 92% 8%, var(--brand-tint, rgba(28, 102, 72, 0.065)), transparent 72%),
-    linear-gradient(155deg, var(--bg-elev, var(--bg)) 0%, var(--bg-surface-1, var(--panel-2)) 100%);
+    radial-gradient(320px circle at 92% 8%, color-mix(in srgb, var(--brand, var(--accent)) 9%, transparent), transparent 72%),
+    linear-gradient(155deg, var(--bg-surface-1, var(--panel-2)) 0%, color-mix(in srgb, var(--bg-surface-2, var(--panel-2)) 78%, var(--bg-surface-1, var(--panel-2))) 100%);
+}
+:root[data-theme=dark] .account-overview-banner {
+  background:
+    radial-gradient(360px circle at 0% 0%, color-mix(in srgb, var(--brand, var(--accent)) 14%, transparent), transparent 68%),
+    linear-gradient(155deg, var(--bg-surface-2, var(--panel-2)) 0%, var(--bg-surface-1, var(--panel-2)) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 0.5px var(--hairline-strong, var(--border)), 0 10px 26px -14px rgba(5, 6, 9, 0.42);
+}
+:root[data-theme=dark] .account-overview-banner.is-local {
+  background:
+    radial-gradient(320px circle at 92% 8%, color-mix(in srgb, var(--brand, var(--accent)) 14%, transparent), transparent 72%),
+    linear-gradient(155deg, var(--bg-surface-2, var(--panel-2)) 0%, var(--bg-surface-1, var(--panel-2)) 100%);
 }
 .account-overview-banner .account-identity {
   display: flex;
@@ -147,7 +192,7 @@
   border: 0;
   border-radius: var(--r-item, 13px);
   background: var(--bg-elev, var(--bg));
-  box-shadow: var(--elev-tile-shadow, 0 1px 3px rgba(18, 20, 26, 0.06)), inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.85));
+  box-shadow: var(--elev-tile-shadow, 0 1px 3px rgba(18, 20, 26, 0.06)), 0 0 0 0.5px var(--hairline, transparent), inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.85));
   color: var(--ink-1);
   text-align: left;
   cursor: pointer;
@@ -178,25 +223,39 @@
   position: sticky;
   top: 0;
   z-index: 3;
-  margin: 0;
-  padding: 14px 26px 20px;
+  margin: 0 0 16px;
+  padding: 14px 26px 14px;
   background: var(--bg);
+  border-bottom: 1px solid var(--hairline, transparent);
+}
+.account-desktop .account-sticky-header .account-navigation-row {
+  position: static;
+  margin: 12px 0 0;
+  padding: 0;
+  background: transparent;
+  border-bottom: 0;
 }
 
-/* Sections & Borderless Tonal Cards (zero nested same-bg invisible boxes) */
+/* Unified Full-Width Sections & Borderless Tonal Cards */
 .account-section {
   display: grid;
-  grid-template-columns: clamp(112px, 22%, 168px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 20px;
+  gap: 10px;
   margin-inline: 26px;
-  padding-block: 20px;
+  padding-block: 0 18px;
 }
-.account-section + .account-section { border-top: 1px solid var(--hairline, var(--border)); }
+.account-section + .account-section { border-top: 0; }
+.account-section > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 4px;
+}
 .account-section > header h2 {
-  margin: 6px 0 0;
-  font-size: 0.92rem;
-  font-weight: 620;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 640;
   color: var(--ink-1);
   text-align: left;
 }
@@ -204,15 +263,17 @@
   min-width: 0;
   padding: 18px 20px;
   border: 0;
-  border-radius: var(--r-card, 18px);
+  border-radius: var(--r-card, 20px);
   background: var(--bg-surface-1, var(--panel-2));
+  box-shadow: var(--elev-tile-shadow);
   text-align: left;
 }
 .account-panel > :first-child { margin-block-start: 0; }
 .account-panel > :last-child { margin-block-end: 0; }
 .account-panel p { font-size: 0.85rem; line-height: 1.55; color: var(--ink-2); }
+.account-panel > .account-scope + .sync-actions { margin-top: 14px; }
 .account-muted { color: var(--ink-3); }
-.account-feedback { color: var(--ink-2); font-size: 0.85rem; }
+.account-feedback { color: var(--warn); font-size: 12.5px; }
 
 .sync-account,
 .account-identity,
@@ -317,6 +378,40 @@
 
 /* Direct Receive Pill Output */
 .account-direct { display: grid; gap: 10px; }
+.account-direct > p { margin: 0; font-size: 0.82rem; color: var(--ink-2); }
+.account-direct-invite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.account-direct-qr {
+  width: 112px;
+  height: 112px;
+  padding: 6px;
+  border-radius: var(--r-item, 13px);
+  background: #ffffff;
+  box-shadow: var(--elev-tile-shadow, 0 1px 4px rgba(18, 20, 26, 0.06));
+  flex: none;
+}
+.account-direct-details {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  min-width: 0;
+}
+.account-direct-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.account-direct-timer {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
 .account-direct output {
   display: inline-flex;
   align-items: center;
@@ -437,21 +532,26 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
   margin: 0 26px 16px;
+}
+.account-overview-card {
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: var(--r-card, 18px);
+  background: var(--bg-surface-1, var(--panel-2));
+  padding: 16px 18px 18px;
+  min-width: 0;
+  text-align: left;
+}
+.account-overview-card.account-overview-security:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 .account-subpage-back {
   display: flex;
   align-items: center;
   margin: 0 26px 12px;
-}
-.account-overview-card {
-  border: 0;
-  border-radius: var(--r-card, 18px);
-  background: var(--bg-surface-1, var(--panel-2));
-  padding: 14px 16px 16px;
-  min-width: 0;
-  text-align: left;
 }
 .account-overview-card > header {
   display: flex;
@@ -553,11 +653,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
   padding-top: 14px;
   margin-top: 14px;
   border-top: 1px solid var(--hairline, var(--border));
+}
+.storage-management.has-reclaim {
+  justify-content: space-between;
 }
 .storage-management > span { font-size: 0.82rem; color: var(--ink-2); }
 
@@ -585,6 +688,23 @@
 .account-mobile-qr { flex: none; border: 0; border-radius: var(--r-item, 13px); background: #fff; box-shadow: var(--elev-tile-shadow, 0 1px 3px rgba(18, 20, 26, 0.04)); }
 .account-entry a { display: inline-block; margin-block-start: 8px; color: var(--brand, var(--accent)); }
 
+@media (max-height: 620px), (max-width: 640px) {
+  .account-desktop .account-sticky-header {
+    position: static;
+    padding-bottom: 0;
+    margin-bottom: 0;
+    border-bottom: 0;
+  }
+  .account-desktop .account-sticky-header .account-navigation-row {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    margin: 8px 0 12px;
+    padding: 10px 0;
+    background: var(--bg-canvas, var(--bg));
+    border-bottom: 1px solid var(--hairline, var(--border));
+  }
+}
 @container (max-width: 620px) {
   .account-overview-grid { grid-template-columns: 1fr; }
   .account-metrics { grid-template-columns: 1fr; }

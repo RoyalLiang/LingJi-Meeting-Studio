@@ -136,7 +136,7 @@ export const WorkspaceHome = memo(function WorkspaceHome({active=true,workspaceN
           </button>;
         })}</div>
       </section>
-      {view.tokenActivity&&<TokenActivity days={view.tokenActivity} defaultExpanded={analyticsOpen}/>}
+      {view.tokenActivity&&<TokenActivity days={view.tokenActivity}/>}
     </>}
     {error&&<FeedbackNotice key={error} message={error} error/>}
     {!totals.meetings?<div className="directory-empty"><span className="empty-project-icon"><Folder size={28}/></span><div><h2>还没有会议</h2></div><div className="actions"><Button variant="primary" disabled={disabled} onClick={quick}><Plus size={15}/>开始记录</Button>{scope!=='all'&&browseAll&&<Button disabled={disabled} onClick={browseAll}><Folder size={15}/>归档已有会议</Button>}</div></div>:<>

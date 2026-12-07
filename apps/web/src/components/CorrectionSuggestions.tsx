@@ -36,7 +36,7 @@ export function CorrectionSuggestions({ record, changed, active: visible = true 
     finally { pending.current = false; if (active.current) setBusy(false); }
   }
   const candidates = review?.candidates.filter(c => record.segments.some(s => s.id === c.segmentId && s.revision === c.revision && (!s.edited || s.correction?.revision === s.revision))) || [];
-  return <section className="correction-review" aria-label="词表辅助纠错"><div className="actions"><BookOpenText size={18}/><Button disabled={busy} onClick={() => void check(false)}>检查词表纠错</Button><Button variant="ghost" disabled={busy} onClick={() => void check(true)}>使用模型检查（发送原文与词表）</Button>{busy && <span role="status">正在检查…</span>}</div>
+  return <section className="correction-review" aria-label="词表辅助纠错"><div className="actions"><span className="correction-review-icon" aria-hidden="true"><BookOpenText size={16}/></span><Button disabled={busy} onClick={() => void check(false)}>检查词表纠错</Button><Button variant="ghost" className="correction-model-check" disabled={busy} onClick={() => void check(true)}>使用模型检查（发送原文与词表）</Button><span className="correction-status" role="status">{busy ? '正在检查…' : ''}</span></div>
     <Toast message={visible ? message : ''} error={Boolean(message)} dismiss={()=>setMessage('')}/>
     {review && !candidates.length && <p role="status">没有待确认候选。可在设置中补充词语、名称和误识别写法。</p>}
     {review && review.totalSegments > review.reviewedSegments && <p>别名检查覆盖最近 {review.reviewedSegments} 段，共 {review.totalSegments} 段。</p>}

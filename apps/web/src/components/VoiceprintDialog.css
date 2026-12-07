@@ -186,6 +186,7 @@ dialog.voice-people-modal[open] {
 }
 
 .voice-person-list > button.voice-person-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -208,9 +209,18 @@ dialog.voice-people-modal[open] {
 }
 .voice-person-list > button.voice-person-row:active { transform: scale(0.975); }
 .voice-person-list > button.voice-person-row[aria-pressed="true"] {
-  background: var(--lg-lens, var(--bg));
+  background: color-mix(in srgb, var(--brand, var(--accent)) 12%, var(--bg-elev, #ffffff));
   color: var(--ink-1);
-  box-shadow: inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.8)), var(--lg-shadow-lens, 0 3px 10px -3px rgba(18, 20, 26, 0.12));
+  box-shadow: inset 3px 0 0 var(--brand, var(--accent)), inset 0 0 0 1px color-mix(in srgb, var(--brand, var(--accent)) 28%, transparent), 0 4px 12px -4px color-mix(in srgb, var(--brand, var(--accent)) 22%, transparent);
+}
+:root[data-theme=dark] .voice-person-list > button.voice-person-row[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--brand-bright, var(--accent)) 18%, var(--bg-surface-2, #22252d));
+  box-shadow: inset 3px 0 0 var(--brand-bright, var(--accent)), inset 0 0 0 1px color-mix(in srgb, var(--brand-bright, var(--accent)) 36%, transparent), 0 6px 14px -4px rgba(5, 6, 9, 0.42);
+}
+.voice-person-row[aria-pressed="true"] .voice-person-avatar {
+  background: var(--brand, var(--accent));
+  color: var(--on-accent, #ffffff);
+  opacity: 1;
 }
 .voice-person-list > button.voice-person-row:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -252,7 +262,8 @@ dialog.voice-people-modal[open] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.voice-person-row[aria-pressed="true"] .voice-person-meta strong { font-weight: 640; }
+.voice-person-row[aria-pressed="true"] .voice-person-meta strong { color: var(--brand, var(--accent)); font-weight: 660; }
+:root[data-theme=dark] .voice-person-row[aria-pressed="true"] .voice-person-meta strong { color: var(--ink-1); }
 .voice-person-row.is-disabled .voice-person-meta strong { color: var(--ink-2); }
 
 .voice-person-sub {

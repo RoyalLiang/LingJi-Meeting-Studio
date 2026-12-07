@@ -1,10 +1,10 @@
-import { GlassNavigation } from './AccountNavigation';
+import { SectionNavigation, type GlassTab } from './AccountNavigation';
 import {KnowledgeAnswer} from './KnowledgeQuestion';
 import type {KnowledgeReference} from '../model';
 import {TaskTimeline,type TaskMetric,type TaskLedger} from './TaskTimeline';
 import {FeedbackNotice} from './FeedbackNotice';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowClockwise, ArrowRight, ArrowUpRight,  CaretRight, Check, FileText, Plus, ShieldCheck, Sparkle, Stack, Stop } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowRight, ArrowUpRight, CaretRight, Check, FileText, Lightning, ListChecks, Plug, Plus, ShieldCheck, Sparkle, Stack, Stop } from '@phosphor-icons/react';
 import { api, ApiError } from '../api';
 import type { RecordListItem } from '../model';
 import { Button, Modal } from './ui';
@@ -29,8 +29,12 @@ type Task = {kernelId?:string;timeline?:TaskMetric[];ledger?:TaskLedger;
 type RequestBody = { recordIds:string[]; prompt:string; requestId:string; scopeConfirmed:true;skillId:string;skillVersion:string;pluginVersions:Record<string,string>;pluginIds:string[];includeNotes:boolean;remoteToolsConfirmed:true };
 type Submission = { body:RequestBody; attempted:boolean; conflict:boolean };
 type Drawer = { kind:'skill'|'plugin'|'sources'|'confirm'|'task'; id?:string };
-const navigation:{id:View;label:string}[] = [
-  {id:'skills',label:'Skills'},{id:'plugins',label:'插件'},{id:'runs',label:'运行任务'},{id:'schedule',label:'自动化'},{id:'assistant',label:'会议助手'},
+const navigation: readonly GlassTab<View>[] = [
+  {id:'skills',label:'Skills',Icon:Stack},
+  {id:'plugins',label:'插件',Icon:Plug},
+  {id:'runs',label:'运行任务',Icon:ListChecks},
+  {id:'schedule',label:'自动化',Icon:Lightning},
+  {id:'assistant',label:'会议助手',Icon:Sparkle},
 ];
 const labels:Record<TaskStatus,string> = {queued:'排队中',running:'整理中',blocked:'等待处理',cancelling:'正在取消',cancelled:'已取消',completed:'已完成',failed:'失败'};
 const working = (task:Task) => ['queued','running','cancelling'].includes(task.status);
@@ -114,7 +118,7 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
   const [selected,setSelected]=useState<string[]>([]),[draftSelected,setDraftSelected]=useState<string[]>([]),[prompt,setPrompt]=useState('');
   const [pending,setPendingState]=useState<Submission|null>(null),[confirmed,setConfirmed]=useState(false),[posting,setPosting]=useState(false),[submitError,setSubmitError]=useState(''),[cancelling,setCancelling]=useState('');
   useEffect(()=>{if(!isVisible)setDrawer(null);},[isVisible]);
-  const runTable=useRef<HTMLDivElement>(null);
+  const sectionRef=useRef<HTMLElement>(null),runTable=useRef<HTMLDivElement>(null);
   const pendingRef=useRef<Submission|null>(null),tasksRef=useRef<Task[]>([]),mounted=useRef(true),mutation=useRef<AbortController|null>(null),detailRequest=useRef<AbortController|null>(null);
   const chosen=records.filter(record=>selected.includes(record.id)),active=tasks.find(task=>task.id===(drawer?.kind==='task'?drawer.id:activeId));
   const available=records.filter(record=>record.capture!=='recording'&&record.segments>0);
@@ -158,7 +162,7 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
   },[refresh,activeId,isVisible]);
   useEffect(()=>{const open=()=>setView('schedule');window.addEventListener('lingji:git-configure',open);return()=>window.removeEventListener('lingji:git-configure',open);},[]);
   function changeTaskPage(page:number){setTaskPage(page);const node=runTable.current,root=node?.closest<HTMLElement>('.workspace-scroll');if(node&&root)root.scrollTop+=node.getBoundingClientRect().top-root.getBoundingClientRect().top;node?.focus({preventScroll:true});}
-  function navigate(next:View) { setView(next);setDrawer(null);setDetailError('');setFilter('all');setTaskPage(0); }
+  function navigate(next:View) { setView(next);setDrawer(null);setDetailError('');setFilter('all');setTaskPage(0);sectionRef.current?.closest<HTMLElement>('.workspace-scroll')?.scrollTo({top:0,behavior:'instant'}); }
   function showSources() {setDraftSelected(selected);setDrawer({kind:'sources'});}
   async function showTask(id:string) {
     detailRequest.current?.abort();const controller=new AbortController();detailRequest.current=controller;
@@ -200,15 +204,15 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
   const lastPage=Math.max(0,Math.ceil(visible.length/20)-1),currentPage=Math.min(taskPage,lastPage);
   const drawerTitle=drawer?.kind==='skill'?'会议复盘':drawer?.kind==='plugin'?'会议资料':drawer?.kind==='sources'?'选择会议':drawer?.kind==='confirm'?'确认运行':'任务详情';
   const pendingTitles=pending?.body.recordIds.map(id=>({id,title:records.find(record=>record.id===id)?.title||'所选会议'}))||[];
-  return <section className="meeting-agent-center" aria-label="扩展中心">
+  return <section ref={sectionRef} className="meeting-agent-center" aria-label="扩展中心">
     <h1 className="studio-page-title">扩展与助手</h1><header className="ma-heading">
-      <GlassNavigation tabs={navigation} value={view} change={navigate} className="ma-navigation surface-tabs studio-section-tabs" label="扩展中心导航"/>
+      <SectionNavigation tabs={navigation} value={view} change={navigate} className="ma-navigation studio-section-tabs" label="扩展中心导航"/>
       {view==='runs'&&<Button onClick={()=>navigate('assistant')}><Plus size={16}/>新建任务</Button>}
     </header>
     {extensionError&&<FeedbackNotice key={extensionError} message={extensionError} error action={{label:'重试',run:()=>setExtensionRefresh(value=>value+1)}}/>}
     {view==='skills'&&<><div className="ma-toolbar"><h2>内置 Skill <span>1</span></h2></div><article className="ma-capability ma-skill-row"><div className="ma-icon"><Stack size={22}/></div><button type="button" className="ma-item-name" onClick={()=>setDrawer({kind:'skill'})}><strong>会议复盘</strong></button><span className="ma-muted">v1.0.0</span><span className="ma-state">{builtin?.ready===true?'已验证':builtin?.ready===false?'待验证':'加载中'}</span><Button variant="ghost" aria-label="查看会议复盘" onClick={()=>setDrawer({kind:'skill'})}><CaretRight size={17}/></Button></article><RemoteExtensions type="skill" items={extensions.filter(item=>item.type==='skill')} changed={()=>setExtensionRefresh(value=>value+1)}/></>}
     {view==='plugins'&&<><div className="ma-toolbar"><h2>内置工具 <span>1</span></h2></div><article className="ma-capability"><div className="ma-icon"><FileText size={22}/></div><button type="button" className="ma-item-name" onClick={()=>setDrawer({kind:'plugin'})}><strong>会议资料</strong><span>只读本次选择的会议文字与来源引用。</span></button><span className="ma-muted">聆记</span><span className="ma-state">按任务授权</span><Button variant="ghost" aria-label="查看会议资料工具" onClick={()=>setDrawer({kind:'plugin'})}><CaretRight size={17}/></Button></article><div className="ma-permission"><ShieldCheck size={20}/><div><strong>运行前确认会议范围</strong><p>不读取其他会议，不修改纪要，不对外写入。</p></div></div><RemoteExtensions type="mcp" items={extensions.filter(item=>item.type==='mcp')} changed={()=>setExtensionRefresh(value=>value+1)}/></>}
-    {view==='schedule'&&<MeetingAutomation extensions={extensions} footerTarget={footerTarget} tasksTarget={tasksTarget}/>}
+    {view==='schedule'&&<MeetingAutomation active={isVisible&&view==='schedule'} extensions={extensions} footerTarget={footerTarget} tasksTarget={tasksTarget}/>}
     {view==='runs'&&<>
       <div className="ma-run-summary">{[{name:'进行中',count:tasks.filter(working).length},{name:'等待处理',count:tasks.filter(task=>['blocked','failed'].includes(task.status)).length},{name:'已完成',count:tasks.filter(task=>task.status==='completed').length}].map(item=><div key={item.name}><span>{item.name}</span><strong>{loading?'—':item.count}</strong></div>)}</div>
       <div className="ma-toolbar"><h2>全部任务 <span>{loading?'':tasks.length}</span></h2><div className="ma-tools"><Select menuMinWidth={168} label="筛选任务状态" value={filter} onChange={value=>{setFilter(value);setTaskPage(0);}} options={[{value:'all',label:'全部状态'},{value:'active',label:'进行中'},{value:'attention',label:'等待处理'},{value:'completed',label:'已完成'}]}/><Button variant="ghost" aria-label="刷新任务" onClick={()=>setRefresh(value=>value+1)}><ArrowClockwise size={16}/></Button></div></div>

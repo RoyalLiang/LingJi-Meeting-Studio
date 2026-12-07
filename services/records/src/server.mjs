@@ -88,6 +88,25 @@ export function exportRecord(record, format = 'markdown') {
       ...(/^\d{4}-\d{2}-\d{2}$/.test(a.due || '') ? [`DUE;VALUE=DATE:${a.due.replace(/-/g, '')}`] : []), 'STATUS:NEEDS-ACTION', 'END:VTODO']), 'END:VCALENDAR', ''].join('\r\n');
   return exportMinutesMarkdown(record);
 }
+const virtualInterfacePattern = /^(?:docker|br-|veth|utun|tun|tap|vmnet|vboxnet|tailscale|awdl|llw|feth|lo)/i;
+const physicalInterfacePattern = /^(?:en|eth|wlan)/i;
+const privateIpv4Pattern = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/;
+
+export function selectDirectAddresses(interfaces = networkInterfaces()) {
+  const candidates = [];
+  for (const [name, entries] of Object.entries(interfaces || {})) {
+    if (virtualInterfacePattern.test(name) || !Array.isArray(entries)) continue;
+    const priority = physicalInterfacePattern.test(name) ? 0 : 1;
+    for (const entry of entries) {
+      if (entry?.family === 'IPv4' && !entry.internal && privateIpv4Pattern.test(entry.address)) {
+        candidates.push({ address: entry.address, priority });
+      }
+    }
+  }
+  candidates.sort((left, right) => left.priority - right.priority);
+  return [...new Set(candidates.map(item => item.address))].slice(0, 4);
+}
+
 export async function createRecordServer(options = {}) {
   const repo = options.repo || await createRepository(options); const nativeAudio = options.localAccount && options.nativeInstance ? await createNativeAudio(repo, { instanceId: options.nativeInstance }) : null;
   await nativeAudio?.idle();
@@ -245,9 +264,7 @@ export async function createRecordServer(options = {}) {
           return;
         }
         if (options.localAccount && path === '/api/private-sync/direct-addresses' && req.method === 'GET') {
-          const addresses = Object.values(networkInterfaces()).flat().filter(entry => entry?.family === 'IPv4' && !entry.internal
-            && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(entry.address)).map(entry => entry.address);
-          send(res, 200, { addresses: [...new Set(addresses)].slice(0, 2) });
+          send(res, 200, { addresses: selectDirectAddresses(networkInterfaces()) });
           return;
         }
         if (path === '/api/private-sync/recording' && req.method === 'POST') {

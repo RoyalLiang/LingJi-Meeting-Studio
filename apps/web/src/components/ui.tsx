@@ -12,7 +12,7 @@ export function Button({ children, variant = 'secondary', className = '', title,
   useEffect(()=>{
     const anchor=button.current;if(!anchor||!label||typeof document==='undefined')return;
     let timer:number|undefined,popup:HTMLSpanElement|null=null;
-    const hide=()=>{clearTimeout(timer);if(popup?.matches(':popover-open'))popup.hidePopover();removeEventListener('scroll',hide,true);removeEventListener('resize',hide);document.removeEventListener('keydown',key,true);};
+    const hide=()=>{clearTimeout(timer);if(popup?.matches(':popover-open'))popup.hidePopover();removeEventListener('scroll',hide,true);removeEventListener('resize',hide);window.visualViewport?.removeEventListener('resize',hide);window.visualViewport?.removeEventListener('scroll',hide);document.removeEventListener('keydown',key,true);};
     const ensurePopup=()=>{
       if(popup)return popup;
       popup=document.createElement('span');popup.id=id;popup.setAttribute('role','tooltip');popup.setAttribute('popover','manual');popup.className='button-tooltip';popup.textContent=label;
@@ -37,11 +37,21 @@ export function Button({ children, variant = 'secondary', className = '', title,
       if (visibleText && (!title || visibleText === label)) return;
       const el=ensurePopup();el.textContent=label;
       document.querySelectorAll<HTMLElement>('.button-tooltip:popover-open').forEach(other=>{if(other!==el)other.hidePopover();});
-      if(!el.matches(':popover-open'))el.showPopover();const a=anchor.getBoundingClientRect(),p=el.getBoundingClientRect();
-      const top=a.top-p.height-8;
-      el.style.left=`${Math.max(8,Math.min(innerWidth-p.width-8,a.left+(a.width-p.width)/2))}px`;
-      el.style.top=`${Math.max(8,Math.min(innerHeight-p.height-8,top>=8?top:a.bottom+8))}px`;
-      addEventListener('scroll',hide,true);addEventListener('resize',hide);document.addEventListener('keydown',key,true);
+      const a=anchor.getBoundingClientRect();
+      const vv=window.visualViewport;
+      const vLeft=vv?.offsetLeft??0,vTop=vv?.offsetTop??0,vWidth=vv?.width??innerWidth,vHeight=vv?.height??innerHeight;
+      el.dataset.placement=a.top-vTop<56?'bottom':'top';
+      el.style.left='0px';el.style.top='0px';
+      if(!el.matches(':popover-open'))el.showPopover();
+      const p=el.getBoundingClientRect();
+      const minLeft=vLeft+8,maxLeft=Math.max(minLeft,vLeft+vWidth-p.width-8);
+      const minTop=vTop+8,maxTop=Math.max(minTop,vTop+vHeight-p.height-8);
+      const above=a.top-p.height-8;
+      const placement=above>=minTop?'top':'bottom';
+      el.dataset.placement=placement;
+      el.style.left=`${Math.max(minLeft,Math.min(maxLeft,a.left+(a.width-p.width)/2))}px`;
+      el.style.top=`${Math.max(minTop,Math.min(maxTop,placement==='top'?above:a.bottom+8))}px`;
+      addEventListener('scroll',hide,true);addEventListener('resize',hide);vv?.addEventListener('resize',hide);vv?.addEventListener('scroll',hide);document.addEventListener('keydown',key,true);
     };
     const enter=()=>{timer=window.setTimeout(show,300);},key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&popup?.matches(':popover-open')){hide();if(document.querySelector('dialog[open],.workbench-context.is-open,[popover]:popover-open:not([role=tooltip])'))return;e.preventDefault();e.stopPropagation();}};
     const focus=()=>{if(anchor.matches(':focus-visible'))show();};

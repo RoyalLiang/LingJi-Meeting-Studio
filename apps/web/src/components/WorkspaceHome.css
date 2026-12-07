@@ -48,17 +48,15 @@
   gap: 10px;
   padding: 16px;
   border: 0;
-  border-radius: var(--r-card, 18px);
+  border-radius: var(--r-card, 20px);
   background: var(--bg-surface-1, var(--panel-2));
-  box-shadow: inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.75));
+  box-shadow: var(--elev-tile-shadow);
   text-align: left;
-  transition: transform 170ms var(--studio-spring-snappy, cubic-bezier(0.25, 1.08, 0.35, 1)), background-color 140ms ease;
-}
-:root[data-theme="dark"] .app-shell .workspace-home[data-view="overview"] > .studio-periods > article.studio-kpi-card {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 170ms var(--studio-spring-snappy, cubic-bezier(0.25, 1.08, 0.35, 1)), background-color 140ms ease, box-shadow 170ms ease;
 }
 .app-shell .workspace-home[data-view="overview"] > .studio-periods > article.studio-kpi-card:hover {
-  background: var(--bg-surface-2, color-mix(in srgb, var(--panel-2) 72%, var(--border)));
+  background: var(--bg-elev, var(--bg));
+  box-shadow: var(--lg-shadow-lens);
   transform: translateY(-1px);
 }
 
@@ -127,12 +125,9 @@
   padding: 18px 20px 16px;
   margin: 0 0 14px;
   border: 0;
-  border-radius: var(--r-card, 18px);
+  border-radius: var(--r-card, 20px);
   background: var(--bg-surface-1, var(--panel-2));
-  box-shadow: inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.75));
-}
-:root[data-theme="dark"] .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: var(--elev-tile-shadow);
 }
 
 .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart > header {
@@ -230,6 +225,8 @@
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
+  background: transparent;
+  box-shadow: none;
   overflow: visible;
 }
 .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-bar-track::before {
@@ -296,7 +293,8 @@
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.34),
     0 4px 12px -6px color-mix(in srgb, var(--brand, var(--accent)) 32%, transparent);
-  transition: height 320ms var(--studio-spring, cubic-bezier(0.22, 1.16, 0.36, 1)), background 160ms ease, box-shadow 180ms ease;
+  transform-origin: bottom;
+  transition: transform 220ms var(--studio-spring, cubic-bezier(0.22, 1.16, 0.36, 1)), background 160ms ease, box-shadow 180ms ease;
 }
 .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:is([data-today="true"], [data-selected="true"]) .week-bar-track .week-bar-stick,
 .app-shell .workspace-home[data-view="overview"] > .studio-overview-chart .week-day:hover .week-bar-track .week-bar-stick {
@@ -320,6 +318,105 @@
   background: var(--brand-soft, var(--accent-soft));
   color: var(--brand, var(--accent));
   font-weight: 620;
+}
+
+/* Overview Project Analytics Cards (项目分析展开区) */
+.app-shell .workspace-home[data-view="overview"] > .directory-charts {
+  margin: 14px 0;
+  gap: 14px;
+}
+.app-shell .workspace-home[data-view="overview"] > .directory-charts > section,
+.app-shell .workspace-home[data-view="overview"] > .workspace-analysis,
+.app-shell .workspace-home[data-view="overview"] > .directory-history > section,
+.app-shell .workspace-home[data-view="overview"] > .directory-history > .directory-outcomes {
+  padding: 20px 22px;
+  border: 0;
+  border-radius: var(--r-card, 20px);
+  background: var(--bg-elev, var(--bg));
+  box-shadow: var(--elev-tile-shadow);
+  min-width: 0;
+  overflow: hidden;
+}
+.app-shell .workspace-home[data-view="overview"] .section-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.app-shell .workspace-home[data-view="overview"] .section-heading h2 {
+  font-size: 15px;
+  font-weight: 640;
+  color: var(--ink-1);
+}
+.app-shell .workspace-home[data-view="overview"] .section-heading > .muted,
+.app-shell .workspace-home[data-view="overview"] .section-heading > svg {
+  flex: none;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+.app-shell .workspace-home[data-view="overview"] .activity-chart {
+  height: 146px;
+  gap: 4px;
+  padding-top: 12px;
+  border-bottom: 1px solid var(--hairline, var(--border));
+}
+.app-shell .workspace-home[data-view="overview"] .activity-day.has-meetings > span {
+  background: var(--brand, var(--accent));
+  opacity: 0.78;
+}
+.app-shell .workspace-home[data-view="overview"] .topic-distribution ol {
+  margin: 0;
+  padding: 0;
+  gap: 12px;
+}
+.app-shell .workspace-home[data-view="overview"] .topic-distribution li {
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 10px;
+}
+.app-shell .workspace-home[data-view="overview"] .topic-distribution b {
+  font-size: 13px;
+  color: var(--ink-1);
+  margin-bottom: 6px;
+}
+.app-shell .workspace-home[data-view="overview"] .topic-track {
+  height: 5px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--bg-subtle, var(--panel-2));
+}
+.app-shell .workspace-home[data-view="overview"] .topic-track span {
+  min-width: 8px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--brand, var(--accent));
+  opacity: 0.72;
+}
+.app-shell .workspace-home[data-view="overview"] .topic-distribution li button {
+  padding: 4px 8px;
+  border-radius: var(--r-pill, 999px);
+  color: var(--ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.app-shell .workspace-home[data-view="overview"] .topic-distribution li button:hover {
+  background: var(--bg-subtle-hover, color-mix(in srgb, var(--ink-1) 6%, transparent));
+  color: var(--brand, var(--accent));
+}
+.app-shell .workspace-home[data-view="overview"] > .workspace-analysis {
+  margin: 0 0 14px;
+}
+.app-shell .workspace-home[data-view="overview"] > .directory-history {
+  gap: 14px;
+  margin: 0 0 24px;
+}
+.app-shell .workspace-home[data-view="overview"] .history-summaries {
+  gap: 10px;
+}
+.app-shell .workspace-home[data-view="overview"] .history-summaries article {
+  padding: 14px 16px;
+  border: 0;
+  border-radius: var(--r-item, 14px);
+  background: var(--bg-surface-1, var(--panel-2));
 }
 
 @container (max-width: 680px) {

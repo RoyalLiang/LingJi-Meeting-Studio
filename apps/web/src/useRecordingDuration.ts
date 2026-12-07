@@ -9,7 +9,7 @@ export function useRecordingDuration(id: string, savedMs: number, active: boolea
     const update = () => setDuration(Math.floor(clock.read(id, saved.current, active, performance.now()) / 1000) * 1000);
     update();
     if (!active) return;
-    const timer = setInterval(update, 100);
+    const timer = setInterval(update, 250);
     return () => clearInterval(timer);
   }, [id, active, clock]);
   return active ? duration : savedMs;

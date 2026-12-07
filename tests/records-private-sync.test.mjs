@@ -1413,3 +1413,67 @@ test('direct ICE credentials are room-scoped and stable across reconnects', asyn
   assert.equal((await exchange(legacyGuest, 1, 'x'.repeat(6001))).status, 400);
   assert.equal((await exchange(legacyGuest, 1, 'x'.repeat(6000))).status, 200);
 });
+
+test('selectDirectAddresses prioritizes physical interfaces, filters virtual adapters, and caps at four RFC1918 addresses', async () => {
+  const { selectDirectAddresses } = await import('../services/records/src/server.mjs');
+  const addresses = selectDirectAddresses({
+    lo0: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+    docker0: [{ family: 'IPv4', internal: false, address: '172.17.0.1' }],
+    utun0: [{ family: 'IPv4', internal: false, address: '10.8.0.2' }],
+    awdl0: [{ family: 'IPv4', internal: false, address: '169.254.1.5' }],
+    usb0: [{ family: 'IPv4', internal: false, address: '192.168.50.10' }],
+    en0: [
+      { family: 'IPv6', internal: false, address: 'fe80::1' },
+      { family: 'IPv4', internal: false, address: '8.8.8.8' },
+      { family: 'IPv4', internal: false, address: '192.168.1.25' },
+    ],
+    eth0: [{ family: 'IPv4', internal: false, address: '10.0.0.12' }],
+    wlan0: [{ family: 'IPv4', internal: false, address: '172.16.4.8' }],
+    en1: [
+      { family: 'IPv4', internal: false, address: '192.168.1.25' },
+      { family: 'IPv4', internal: false, address: '192.168.2.30' },
+    ],
+  });
+  assert.deepEqual(addresses, ['192.168.1.25', '10.0.0.12', '172.16.4.8', '192.168.2.30']);
+});
+
+test('createMobileAudioReceiver fast-skips already-persisted duplicate chunks without re-uploading', async t => {
+  const bundled = await build({
+    stdin: { contents: "export * from './apps/web/src/sync/mobile-desktop';", resolveDir: process.cwd() },
+    bundle: true, write: false, format: 'esm', platform: 'node',
+  });
+  const { createMobileAudioReceiver } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+  const { vault } = await createVault();
+  const id = randomUUID(), recordId = randomUUID(), sourceId = randomUUID(), sessionId = randomUUID(), epoch = randomUUID();
+  const signal = new AbortController().signal;
+  const audioUploads = [];
+  let recordingCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const target = new URL(url, fixtureOrigin);
+    if (target.pathname === '/api/private-sync/recording') {
+      recordingCalls += 1;
+      return Response.json({
+        id: recordId,
+        capture: 'recording',
+        sources: [{ kind: 'import', id: sourceId, sessionId, epoch, watermark: 1 }],
+      });
+    }
+    if (target.pathname === `/api/records/${recordId}/audio`) {
+      const body = JSON.parse(options.body);
+      audioUploads.push(body.sequence);
+      return Response.json({ durable: true, watermark: body.sequence });
+    }
+    throw new Error(`Unexpected fetch ${target.pathname}`);
+  });
+
+  const receive = createMobileAudioReceiver(vault, signal);
+  const pcm = { codec: 'pcm', length: 32_000, bytes: new Uint8Array(32_000) };
+  assert.deepEqual(await receive({ kind: 'pcm', id, title: '手机录音', sequence: 0, offset: 0, pcm }), { next: 2, done: false });
+  assert.deepEqual(await receive({ kind: 'pcm', id, title: '手机录音', sequence: 1, offset: 16_000, pcm }), { next: 2, done: false });
+  assert.equal(recordingCalls, 1);
+  assert.deepEqual(audioUploads, []);
+
+  assert.deepEqual(await receive({ kind: 'pcm', id, title: '手机录音', sequence: 2, offset: 32_000, pcm }), { next: 3, done: false, stored: true });
+  assert.deepEqual(await receive({ kind: 'pcm', id, title: '手机录音', sequence: 2, offset: 32_000, pcm }), { next: 3, done: false });
+  assert.deepEqual(audioUploads, [2]);
+});

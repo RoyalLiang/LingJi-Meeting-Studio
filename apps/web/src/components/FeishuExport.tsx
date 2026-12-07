@@ -33,8 +33,11 @@ export function FeishuExport({record,footerTarget}:{record:RecordDetail;footerTa
   const picturesReady=!receipt?.includeScreenshots || Boolean(receipt.pictureSlots?.length&&frames.length===receipt.source.visualRevision);
   useEffect(()=>{
     if(receipt?.status!=='publishing')return;let active=true,loading=false;
-    const timer=setInterval(()=>{if(loading)return;loading=true;api<Receipt>(`${endpoint}/exports/${receipt.id}`).then(value=>{if(active){setReceipt(value);setError('');}}).catch(failure=>{if(active)setError(messageOf(failure));}).finally(()=>{loading=false;});},1500);
-    return()=>{active=false;clearInterval(timer);};
+    const poll=()=>{if(loading||document.visibilityState==='hidden')return;loading=true;api<Receipt>(`${endpoint}/exports/${receipt.id}`).then(value=>{if(active){setReceipt(value);setError('');}}).catch(failure=>{if(active)setError(messageOf(failure));}).finally(()=>{loading=false;});};
+    const timer=setInterval(poll,1500);
+    const visible=()=>{if(document.visibilityState==='visible')poll();};
+    document.addEventListener('visibilitychange',visible);
+    return()=>{active=false;clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
   },[receipt?.id,receipt?.status]);
   const perform=async(action:()=>Promise<void>)=>{if(pending.current)return;pending.current=true;setBusy(true);setError('');try{await action();}catch(failure){setError(messageOf(failure));}finally{pending.current=false;setBusy(false);}};
   const actions=(content:ReactNode)=>footerTarget?createPortal(content,footerTarget):content;

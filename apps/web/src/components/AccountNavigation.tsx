@@ -1,6 +1,5 @@
-import { useId, useRef, type CSSProperties, type PointerEvent } from 'react';
+import { useRef, type CSSProperties, type PointerEvent } from 'react';
 import { Desktop, HardDrive, SquaresFour } from '@phosphor-icons/react';
-import rim from './account-navigation-rim.png?url';
 import './AccountNavigation.css';
 
 const tabs = [
@@ -12,10 +11,20 @@ const tabs = [
 export type AccountTab = typeof tabs[number]['id'];
 
 export function AccountNavigation({ value, change }: { value: AccountTab; change: (tab: AccountTab) => void }) {
-  return <GlassNavigation tabs={tabs} value={value} change={change} label="个人中心分类"/>;
+  return <SectionNavigation tabs={tabs} value={value} change={change} label="个人中心分类"/>;
 }
 
-type GlassTab<T extends string> = { id: T; label: string; Icon?: typeof Desktop };
+export type GlassTab<T extends string> = { id: T; label: string; Icon?: typeof Desktop };
+
+export function SectionNavigation<T extends string>({ tabs, value, change, label, className = '' }: {
+  tabs: readonly GlassTab<T>[];
+  value: T;
+  change: (tab: T) => void;
+  label: string;
+  className?: string;
+}) {
+  return <GlassNavigation tabs={tabs} value={value} change={change} label={label} className={`section-navigation ${className}`.trim()}/>;
+}
 
 export function GlassNavigation<T extends string>({ tabs, value, change, label, className = '' }: {
   tabs: readonly GlassTab<T>[];
@@ -24,11 +33,9 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
   label: string;
   className?: string;
 }) {
-  const id = useId();
-  const blink = /\b(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent);
   const drag = useRef<{ pointer: number; x: number; y: number; start: number; index: number; width: number; active: boolean } | undefined>(undefined);
   const suppressClick = useRef(false);
-  const index = tabs.findIndex(tab => tab.id === value);
+  const index = Math.max(0, tabs.findIndex(tab => tab.id === value));
 
   function finishDrag(event: PointerEvent<HTMLElement>) {
     const point = drag.current;
@@ -47,7 +54,7 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
   }
 
   return <nav className={`account-navigation liquid-material ${className}`.trim()} role="tablist" aria-label={label} data-tauri-drag-region="false"
-    style={{ '--account-nav-index': index, '--account-nav-count': tabs.length, '--account-nav-filter': blink ? `url("#${id}")` : undefined } as CSSProperties}
+    style={{ '--account-nav-index': index, '--account-nav-count': tabs.length } as CSSProperties}
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0) return;
         const pressed = (event.target as Element).closest('button');
@@ -92,14 +99,6 @@ export function GlassNavigation<T extends string>({ tabs, value, change, label, 
       change(tabs[next].id);
       buttons[next].focus();
     }}>
-    <svg width="0" height="0" className="account-navigation-filter" aria-hidden="true">
-      <filter id={id} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
-        <feGaussianBlur in="SourceGraphic" stdDeviation="4.6" edgeMode="duplicate" result="scene"/>
-        <feImage href={rim} width="100%" height="100%" preserveAspectRatio="none" result="rim"/>
-        <feDisplacementMap in="scene" in2="rim" scale="20" xChannelSelector="R" yChannelSelector="G"/>
-        <feColorMatrix type="saturate" values="1.24"/>
-      </filter>
-    </svg>
     <span className="account-navigation-lens" aria-hidden="true"/>
     {tabs.map(({ id: tab, label, Icon }) => <button type="button" role="tab" aria-selected={value===tab} key={tab} tabIndex={value===tab?0:-1} aria-current={value === tab ? 'page' : undefined}
       onClick={event => {

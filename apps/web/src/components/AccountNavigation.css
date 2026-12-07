@@ -54,6 +54,18 @@
   touch-action: pan-y;
   user-select: none;
 }
+.account-navigation.section-navigation {
+  width: fit-content;
+  min-width: min(304px, 100%);
+  max-width: 100%;
+}
+.account-navigation.section-navigation button {
+  min-height: 36px;
+  padding: 6px 14px;
+  gap: 7px;
+  font-size: 0.84rem;
+  font-weight: 560;
+}
 .account-navigation-filter { position: absolute; pointer-events: none; }
 .account-navigation button {
   display: flex;
@@ -77,6 +89,9 @@
   color: var(--ink-1, var(--account-nav-accent));
   font-weight: 560;
 }
+.account-navigation:not([data-dragging]) > button[aria-current="page"] {
+  background: var(--lg-lens, var(--accent-soft));
+}
 .account-navigation button:focus-visible { outline: 2px solid var(--account-nav-accent); outline-offset: -2px; }
 .account-navigation-lens {
   position: absolute;
@@ -86,11 +101,12 @@
   width: calc((100% - 8px) / var(--account-nav-count, 3));
   border-radius: inherit;
   pointer-events: none;
+  opacity: 0;
   background: var(--lg-lens, var(--accent-soft));
   transform: translateX(calc(var(--account-nav-drag, var(--account-nav-index)) * 100%)) scaleX(var(--account-nav-compression, 1));
-  transition: transform 0.36s var(--studio-spring, cubic-bezier(0.21, 0.78, 0.27, 1.08));
+  transition: none;
 }
-.account-navigation[data-dragging] .account-navigation-lens { transition: none; }
+.account-navigation[data-dragging] .account-navigation-lens { opacity: 1; transition: none; }
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .account-navigation::before {
@@ -102,6 +118,7 @@
     background: radial-gradient(88px 15px at 35% 0, var(--lg-rim-top, var(--account-nav-rim)), transparent);
     pointer-events: none;
   }
+  .account-navigation:not([data-dragging]) > button[aria-current="page"],
   .account-navigation-lens {
     background: var(--lg-lens, linear-gradient(var(--account-nav-rim), color-mix(in srgb, var(--account-nav-base) 70%, var(--accent-soft))));
     box-shadow: inset 0 1px 0 var(--lg-rim-top, var(--account-nav-rim)), var(--lg-shadow-lens, 0 3px 9px -4px #183d315e);
@@ -123,6 +140,7 @@
     box-shadow: 0 0 0 1px var(--account-nav-ink);
   }
   .account-navigation::before { display: none; }
+  .account-navigation:not([data-dragging]) > button[aria-current="page"],
   .account-navigation-lens { background: var(--accent-soft); box-shadow: none; }
 }
 

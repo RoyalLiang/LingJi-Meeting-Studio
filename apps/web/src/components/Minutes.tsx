@@ -71,6 +71,13 @@ export function MinutesPanel({ contextVisible = false, viewTarget, openTranscrip
   const [historical, setHistorical] = useState<MinutesModel | null>(null), [historyError, setHistoryError] = useState('');
   const [view,setView] = useState('ai');
   const [expanded,setExpanded] = useState(false);
+  useEffect(() => {
+    if (!expanded || inline) return;
+    const workspace = panel.current?.closest<HTMLElement>('.workspace');
+    if (!workspace) return;
+    workspace.dataset.minutesExpanded = 'true';
+    return () => { delete workspace.dataset.minutesExpanded; };
+  }, [expanded, inline]);
   const [previewOpen,setPreviewOpen] = useState(false);
   const ended = record.capture === 'sealed' || record.capture === 'completed';
   const [focusCollapsed,setFocusCollapsed] = useState(record.capture==='completed');

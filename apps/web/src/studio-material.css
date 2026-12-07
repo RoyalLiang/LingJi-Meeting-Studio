@@ -74,8 +74,9 @@
   :root .modal.liquid-sheet .modal-close { width: 44px; min-height: 44px; }
 }
 
-/* Apple macOS 26 Four-Tier Liquid Glass & Frosted Glass Optics */
-:root:has(.app-shell) {
+/* Apple macOS 26 Four-Tier Liquid Glass & Frosted Glass Optics (applies to body-portaled menus too via data-studio-shell) */
+:root[data-studio-shell="true"],
+.app-shell {
   --liquid-solid: #f6f6f5;
   --liquid-line: rgba(18, 20, 26, 0.06);
   --liquid-highlight: rgba(255, 255, 255, 0.96);
@@ -83,7 +84,8 @@
   --liquid-shadow: var(--lg-shadow);
   --liquid-lift: var(--lg-shadow-menu);
 }
-:root[data-theme=dark]:has(.app-shell) {
+:root[data-theme=dark][data-studio-shell="true"],
+:root[data-theme=dark] .app-shell {
   --liquid-solid: #1e2027;
   --liquid-line: rgba(255, 255, 255, 0.08);
   --liquid-highlight: rgba(255, 255, 255, 0.24);
@@ -92,10 +94,10 @@
   --liquid-lift: var(--lg-shadow-menu);
 }
 
-/* Tier B default: Floating topbar button clusters & glass pills (exclude embedded track troughs) */
-:root:has(.app-shell) .liquid-material:where(:not(.account-navigation:not(.meeting-navigation), .surface-tabs, .context-tabs, .studio-section-tabs)) {
+/* Tier B default: Floating topbar button clusters & glass pills (exclude embedded track troughs & flat topbar tools) */
+.app-shell .liquid-material:where(:not(.account-navigation:not(.meeting-navigation), .surface-tabs, .context-tabs, .studio-section-tabs, .studio-page-tools)) {
   --material-gradient: var(--lg-surface);
-  --material-filter: blur(var(--lg-blur, 24px)) saturate(var(--lg-sat, 215%)) brightness(var(--lg-menu-bright, 1.03));
+  --material-filter: blur(var(--lg-blur, 22px)) saturate(var(--lg-sat, 215%)) brightness(var(--lg-menu-bright, 1.03));
   --material-shadow: var(--lg-shadow);
   --material-edge: var(--lg-menu-edge);
   border: 0;
@@ -103,7 +105,7 @@
 }
 
 /* Embedded navigation tracks stay recessed troughs without floating drop shadows */
-:root:has(.app-shell) :is(.account-navigation:not(.meeting-navigation), .surface-tabs, .context-tabs, .studio-section-tabs).liquid-material {
+.app-shell :is(.account-navigation:not(.meeting-navigation), .surface-tabs, .context-tabs, .studio-section-tabs).liquid-material {
   background: var(--lg-track);
   border: 0;
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ink-1) 6%, transparent);
@@ -111,22 +113,33 @@
   backdrop-filter: none;
 }
 
-/* Tier A: Architectural frosted sidebar & right inspector sheet */
-:root:has(.app-shell) .liquid-rail {
+/* Tier A: Architectural frosted floating sidebar & right inspector sheet */
+.app-shell .liquid-rail {
+  --liquid-solid: var(--sidebar-bg, #eef2ef);
   --material-gradient: var(--lg-sidebar);
-  --material-filter: blur(var(--lg-blur-chrome, 32px)) saturate(var(--lg-sat, 215%));
-  --material-shadow: var(--lg-shadow);
-  --material-edge: var(--lg-edge);
+  --material-filter: blur(var(--lg-blur-chrome, 28px)) saturate(var(--lg-sat, 195%)) brightness(1.02);
+  --material-shadow: var(--lg-sidebar-shadow);
+  --material-edge: none;
+  border: 0;
+  box-shadow: var(--lg-sidebar-shadow);
 }
-:root:has(.app-shell) .workbench-context.liquid-sheet {
+.app-shell .studio-page-topbar .studio-page-tools.liquid-material {
+  background: var(--lg-pill-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(var(--lg-sat, 195%));
+  backdrop-filter: blur(24px) saturate(var(--lg-sat, 195%));
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  box-shadow: var(--lg-pill-shadow);
+}
+.app-shell .workbench-context.liquid-sheet {
   --material-gradient: var(--lg-inspector);
-  --material-filter: blur(var(--lg-blur-chrome, 32px)) saturate(var(--lg-sat, 215%));
+  --material-filter: blur(var(--lg-blur-chrome, 28px)) saturate(var(--lg-sat, 215%));
   --material-shadow: var(--lg-shadow-float);
   --material-edge: var(--lg-edge);
 }
 
 /* Tier B/C: Floating playback dock */
-:root:has(.app-shell) .liquid-material.liquid-dock {
+.app-shell .liquid-material.liquid-dock {
   --material-gradient: var(--lg-dock);
   --material-filter: blur(var(--lg-blur-menu, 36px)) saturate(var(--lg-sat-menu, 215%)) brightness(var(--lg-menu-bright, 1.03));
   --material-shadow: var(--lg-shadow-menu);
@@ -134,19 +147,21 @@
 }
 
 /* Tier C: Elevated translucent floating menus, popovers & select dropdowns */
-:root:has(.app-shell) .liquid-material[popover],
-:root:has(.app-shell) .select-menu.liquid-material,
-:root:has(.app-shell) .meeting-more-actions.liquid-material {
+:root[data-studio-shell="true"] .liquid-material[popover],
+:root[data-studio-shell="true"] .select-menu.liquid-material,
+.app-shell .meeting-more-actions.liquid-material {
   --material-gradient: var(--lg-menu);
   --material-filter: blur(var(--lg-blur-menu, 36px)) saturate(var(--lg-sat-menu, 215%)) brightness(var(--lg-menu-bright, 1.03));
   --material-shadow: var(--lg-shadow-menu);
   --material-edge: var(--lg-menu-edge);
+  border: 0;
+  box-shadow: var(--material-shadow), var(--material-edge);
 }
 
 /* Frosted Liquid Glass Modals */
-:root:has(.app-shell) .modal.liquid-sheet {
+.app-shell .modal.liquid-sheet {
   --material-gradient: var(--lg-modal);
-  --material-filter: blur(var(--lg-blur-chrome, 32px)) saturate(var(--lg-sat, 215%));
+  --material-filter: blur(var(--lg-blur-chrome, 28px)) saturate(var(--lg-sat, 215%));
   --material-shadow: var(--lg-shadow-menu);
   --material-edge: var(--lg-menu-edge);
   border-radius: var(--r-sheet, 24px);
@@ -154,18 +169,18 @@
 
 @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    :root:not([data-studio-opaque]):has(.app-shell) .account-navigation-lens {
+    :root:not([data-studio-opaque]) .app-shell .account-navigation:not([data-dragging]) > button[aria-current="page"],
+    :root:not([data-studio-opaque]) .app-shell .account-navigation-lens {
       background: var(--lg-lens);
       box-shadow: inset 0 1.25px 0 var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom), var(--lg-shadow-lens);
-      transition-timing-function: var(--studio-spring);
     }
   }
 }
 
 /* 5-Level Accessibility Gates (Always win over desktop glass overrides) */
 @media (prefers-reduced-transparency: reduce) {
-  :root .liquid-material,
-  :root:has(.app-shell) .liquid-material {
+  :root .liquid-material:not(.studio-page-tools),
+  .app-shell .liquid-material:not(.studio-page-tools) {
     background: var(--liquid-solid) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
@@ -174,8 +189,8 @@
   }
 }
 
-:root[data-studio-opaque] .liquid-material,
-:root[data-studio-opaque]:has(.app-shell) .liquid-material {
+:root[data-studio-opaque] .liquid-material:not(.studio-page-tools),
+:root[data-studio-opaque] .app-shell .liquid-material:not(.studio-page-tools) {
   background: var(--liquid-solid) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -183,6 +198,7 @@
   box-shadow: none !important;
 }
 :root[data-studio-opaque] .account-navigation::before { display: none; }
+:root[data-studio-opaque] .account-navigation:not([data-dragging]) > button[aria-current="page"],
 :root[data-studio-opaque] .account-navigation-lens { background: var(--accent-soft, var(--phone-selection)); box-shadow: none; }
 
 @media (prefers-contrast: more) {
@@ -198,8 +214,8 @@
     --lg-rim-outer: rgba(255, 255, 255, 0.46);
     --lg-menu-edge: inset 0 1px 0 var(--lg-rim-top), 0 0 0 1px var(--lg-rim-outer);
   }
-  :root .liquid-material,
-  :root:has(.app-shell) .liquid-material {
+  :root .liquid-material:not(.studio-page-tools),
+  :root:has(.app-shell) .liquid-material:not(.studio-page-tools) {
     background: var(--liquid-solid) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
@@ -209,8 +225,8 @@
 }
 
 @media (forced-colors: active) {
-  :root .liquid-material,
-  :root:has(.app-shell) .liquid-material {
+  :root .liquid-material:not(.studio-page-tools),
+  :root:has(.app-shell) .liquid-material:not(.studio-page-tools) {
     background: Canvas !important;
     color: CanvasText !important;
     border: 1px solid CanvasText !important;

@@ -1,5 +1,5 @@
 export const voiceprintEntryId=(bank,entry)=>{const value=createHash('sha256').update(`${bank.id}:${entry.id}`).digest('hex');return `${value.slice(0,8)}-${value.slice(8,12)}-${value.slice(12,16)}-${value.slice(16,20)}-${value.slice(20,32)}`;};
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { requireThat, digest } from '../../../packages/records/src/record.mjs';
 import { createSecretStore } from './integrations/secret-store.mjs';
 import { readConfig } from './config.mjs';
@@ -135,6 +135,10 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
       requireThat(!globalBank.deletedPeople?.includes(input.personId||globalId(current,entry)),'voiceprint_not_found',404);
       checkAutomaticSample(records.find(row=>row.id===input.personId),globalBank,source,automaticInput);
       if(globalBank.disabledPeople?.includes(input.personId||globalId(current,entry))||input.personId&&records.find(row=>row.id===input.personId).recognitionEnabled===false)entry.recognitionDisabled=true;
+      if(scope==='all'&&input.personId&&!autoLearnKey&&!entry.recognitionDisabled){
+        const personRow=records.find(row=>row.id===input.personId);
+        if(personRow&&personRow.autoLearnDisabled!==true)personRow.autoLearnKey||=randomUUID();
+      }
       requireThat(globalBank.revision===globalRevision,'voiceprint_library_changed',409);current.entries.push(entry);globalBank.revision=(globalBank.revision||0)+1;
       }); return scope==='all'?globalEntry(value,entry):publicEntry(entry);
     },

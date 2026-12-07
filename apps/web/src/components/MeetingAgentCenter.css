@@ -1,14 +1,16 @@
 .ma-heading {
-  position: static;
+  position: sticky;
+  top: 0;
+  z-index: 12;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 16px;
   min-height: 44px;
-  margin: 0 0 20px;
-  padding: 0;
-  background: transparent;
+  margin: 0 0 16px;
+  padding: 8px 0 10px;
+  background: var(--bg-canvas, var(--bg));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   border-bottom: 0;
@@ -123,7 +125,7 @@
 .ma-table-head,
 .ma-run-row { display: grid; grid-template-columns: minmax(140px, 1fr) 84px 76px 104px 16px; gap: 16px; align-items: center; text-align: left; }
 .ma-table-head { min-height: 44px; padding: 0 16px; background: var(--ma-panel); border-radius: var(--r-control, 12px); font-size: .75rem; color: var(--ma-muted); }
-.ma-run-row { width: 100%; min-height: 64px; padding: 10px 16px; line-height: 1.5; border: 0; border-bottom: 1px solid var(--ma-border); border-radius: var(--r-control, 12px); background: transparent; color: var(--ma-ink); transition: background-color 140ms ease; }
+.ma-run-row { width: 100%; min-height: 64px; padding: 10px 16px; line-height: 1.5; border: 0; border-bottom: 1px solid var(--ma-border); border-radius: var(--r-control, 12px); background: transparent; color: var(--ma-ink); content-visibility: auto; contain-intrinsic-block-size: auto 64px; transition: background-color 140ms ease; }
 .ma-run-row:hover { background: var(--bg-subtle-hover, var(--ma-panel)); }
 .ma-run-row > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ma-run-row > div > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -203,20 +205,20 @@
 .ma-task-actions { display: flex; justify-content: flex-end; margin-top: 24px; }
 .ma-layer .modal.glass[open] {
   position: fixed;
-  inset: 0 0 0 auto;
+  inset: 12px 12px 12px auto;
   display: flex;
   flex-direction: column;
   width: 500px;
-  max-width: 100vw;
-  height: 100dvh;
+  max-width: calc(100vw - 24px);
+  height: calc(100dvh - 24px);
   max-height: none;
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--r-shell, 26px);
   background: var(--lg-inspector, var(--lg-modal, var(--ma-bg)));
-  -webkit-backdrop-filter: blur(var(--lg-blur-chrome, 32px)) saturate(var(--lg-sat, 215%));
-  backdrop-filter: blur(var(--lg-blur-chrome, 32px)) saturate(var(--lg-sat, 215%));
+  -webkit-backdrop-filter: blur(var(--lg-blur-chrome, 28px)) saturate(var(--lg-sat, 215%));
+  backdrop-filter: blur(var(--lg-blur-chrome, 28px)) saturate(var(--lg-sat, 215%));
   color: var(--ma-ink);
   box-shadow: var(--lg-shadow-float, -12px 0 60px rgba(18, 20, 26, 0.14)), var(--lg-edge);
 }
@@ -292,7 +294,7 @@
   .ma-layer .button { height: 44px; min-height: 44px; }
   .ma-result-heading { gap: 8px; }
   .ma-task-state { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
-  .ma-layer .modal.glass[open] { width: 100vw; }
+  .ma-layer .modal.glass[open] { inset: 0 0 0 auto; width: 100vw; max-width: 100vw; height: 100dvh; border-radius: 0; }
   .ma-layer .modal > .modal-header { min-height: 68px; padding: 0 20px; }
   .ma-drawer-content { padding: 24px 20px; }
   .ma-drawer-footer { padding: 16px 20px max(16px, env(safe-area-inset-bottom)); flex-wrap: wrap; }
@@ -324,3 +326,10 @@
 .ma-result .markdown-preview { margin: 12px 0; }
 .ma-toolbar .select-trigger > span { white-space: nowrap; }
 .meeting-agent-center .ma-tools > .select { flex: none; }
+@keyframes automation-panel-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .automation-panel:not([hidden]) { animation: automation-panel-fade 140ms ease both; }
+}

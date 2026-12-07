@@ -1,13 +1,14 @@
 import { setReducedTransparency } from './native-theme';
 import { isTauri } from '@tauri-apps/api/core';
 import { MeetingActionsPopover } from './components/MeetingActionsPopover';
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { CopySummary } from './sync/journal';
 import type { AccountOverview } from './components/PrivateSyncSettings';
 import {useMeetingScreenshots} from './audio/meeting-screenshots';
 import { Auth, type AccountLogin } from './components/AccountLogin';
 const loadPrivateSyncSettings = () => import('./components/PrivateSyncSettings').then(module => ({ default: module.PrivateSyncSettings }));
-const PrivateSyncSettings = lazy(loadPrivateSyncSettings);
+const PrivateSyncSettings = memo(lazy(loadPrivateSyncSettings));
+const emptySyncedCopies: CopySummary[] = [];
 import type { SettingsTab } from './components/SettingsPage';
 const SettingsPage=lazy(()=>import('./components/SettingsPage').then(module=>({default:module.SettingsPage})));
 import {RecordingProgress,RecordingRuntime,createCaptureSignals} from './components/RecordingProgress';
@@ -20,6 +21,7 @@ import { AppSidebar, type WorkspacePage } from './components/AppSidebar';
 import { MinutesUsage } from './components/MinutesUsage';
 const VoiceprintDialog=lazy(()=>import('./components/VoiceprintDialog').then(module=>({default:module.VoiceprintDialog})));
 import { setNativeAudioTransport, nativeCaptureSessions } from './audio/native-runtime';
+import { recordingPlaybackState } from './audio/recording-playback';
 import { SearchHighlights } from './components/SearchHighlights';
 import {knowledgeCitationSelection} from './citation-context';
 import type {KnowledgeReference,Minutes as MinutesModel} from './model';
@@ -60,6 +62,7 @@ import { VocabularySettings as VocabularySettingsForm } from './components/Vocab
 import { TranslationSettings } from './components/TranslationSettings';
 import { DeviceSettings as DeviceSettingsForm } from './components/DeviceSettings';
 import { LiveMeetingControls as MeetingControls } from './components/RecordingProgress';
+import { MeetingControls as BaseMeetingControls } from './components/MeetingControls';
 import { MeetingFinish } from './components/MeetingFinish';
 import { RecordTitle } from './components/RecordTitle';
 import { LiveCaptureSetup as CaptureSetup } from './components/RecordingProgress';
@@ -74,7 +77,14 @@ import { clearRecordAudio, setLocalQueueBackend, drainQueue, resetAudioUploadBac
 
 const SharedMeeting=lazy(()=>import('./components/SharedMeeting').then(module=>({default:module.SharedMeeting})));
 const TranscriptHistory=lazy(()=>import('./components/Transcript').then(module=>({default:module.TranscriptHistory})));
-const MinutesPanel=lazy(()=>import('./components/Minutes').then(module=>({default:module.MinutesPanel})));
+const LazyMinutesPanel=lazy(()=>import('./components/Minutes').then(module=>({default:module.MinutesPanel})));
+const MinutesPanel=memo(LazyMinutesPanel,(prev,next)=>
+  prev.record===next.record&&prev.visible===next.visible&&prev.busy===next.busy&&prev.settingsOpen===next.settingsOpen&&
+  prev.modelReady===next.modelReady&&prev.realtimeMode===next.realtimeMode&&prev.audioOnly===next.audioOnly&&
+  prev.viewTarget===next.viewTarget&&prev.focusTarget===next.focusTarget&&prev.focusSuspended===next.focusSuspended&&
+  prev.cite===next.cite&&prev.openTranscript===next.openTranscript&&prev.seekSource===next.seekSource&&
+  prev.automate===next.automate&&prev.closeSettings===next.closeSettings&&prev.historyActionsRef===next.historyActionsRef
+);
 const CurrentDiscussion=lazy(()=>import('./components/CurrentDiscussion').then(module=>({default:module.CurrentDiscussion})));
 const TranslationPanel=lazy(()=>import('./components/TranslationPanel').then(module=>({default:module.TranslationPanel})));
 const LearningReview=lazy(()=>import('./components/LearningReview').then(module=>({default:module.LearningReview})));
@@ -82,6 +92,9 @@ const ProviderSettings = memo(lazy(() => import('./components/ProviderSettings')
 const VocabularySettings = memo(VocabularySettingsForm);
 const DeviceSettings = memo(DeviceSettingsForm);
 const AudioBackupSettings=lazy(()=>import('./components/AudioBackupSettings').then(module=>({default:module.AudioBackupSettings})));
+const MemoAppSidebar = memo(AppSidebar);
+const MemoWorkbenchContext = memo(WorkbenchContext);
+const MemoSettingsPage = memo(SettingsPage);
 
 
 function SharedView({ token }: { token: string }) {
@@ -94,8 +107,10 @@ function SharedView({ token }: { token: string }) {
       catch (error) { if (!controller.signal.aborted) { setError(messageOf(error)); setData(undefined); } }
       finally { loading = false; }
     };
-    void load(); const timer = setInterval(() => void load(), 15000);
-    return () => { clearInterval(timer); controller.abort(); };
+    void load(); const timer = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 15000);
+    const visible = () => { if (document.visibilityState === 'visible') void load(); };
+    document.addEventListener('visibilitychange', visible);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', visible); controller.abort(); };
   }, [token]);
   return <Suspense fallback={<p role="status">正在加载共享纪要…</p>}><SharedMeeting data={data} error={error}/></Suspense>;
 }
@@ -104,7 +119,7 @@ export default function App() {
   return shared ? <SharedView token={shared[1]}/> : <Workspace/>;
 }
 const ExportDialog = lazy(() => import('./components/ExportDialog').then(module=>({default:module.ExportDialog})));
-const MeetingAgentCenter = lazy(() => import('./components/MeetingAgentCenter'));
+const MeetingAgentCenter = memo(lazy(() => import('./components/MeetingAgentCenter')));
 
 const meetingTabs = [
   { id:'minutes', label:'纪要', Icon:TreeStructure },
@@ -136,6 +151,11 @@ function Workspace() {
   const [meetingViewsTarget,setMeetingViewsTarget]=useState<HTMLDivElement|null>(null);
   const [automationVisible,setAutomationVisible]=useState(false),[automationTasksTarget,setAutomationTasksTarget]=useState<HTMLDivElement|null>(null);
   const [agentOpen,setAgentOpen] = useState(() => new URLSearchParams(location.search).get('agent') === '1');
+  const prevAutomationVisible=useRef(false);
+  useEffect(()=>{
+    if(prevAutomationVisible.current&&!automationVisible&&agentOpen)setContextOpen(false);
+    prevAutomationVisible.current=automationVisible;
+  },[automationVisible,agentOpen]);
   const discardAccountLogin = useCallback((login?: AccountLogin) => { login?.material.fill(0); }, []);
   const [boot, setBoot] = useState<Bootstrap | null>(null), [authReady, setAuthReady] = useState(false), [loading, setLoading] = useState(true);
   const syncCompanion = Boolean(boot?.privateSync && !boot.localAccount);
@@ -354,8 +374,10 @@ function Workspace() {
       try { await api('/health', 'GET', undefined, controller.signal); if (!controller.signal.aborted) setConnectionState('connected'); }
       catch { if (!controller.signal.aborted) setConnectionState('unavailable'); }
     };
-    void probe(); const timer = setInterval(() => void probe(), 15000);
-    return () => { controller.abort(); clearInterval(timer); };
+    void probe(); const timer = setInterval(() => { if (document.visibilityState === 'visible') void probe(); }, 15000);
+    const visible = () => { if (document.visibilityState === 'visible') void probe(); };
+    document.addEventListener('visibilitychange', visible);
+    return () => { controller.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
   }, [authReady, id, online, retryVersion, syncCompanion]);
   const refreshLocalAudio = useCallback(async () => {
     const recordId=activeId.current;
@@ -374,7 +396,7 @@ function Workspace() {
   useEffect(()=>{if(authReady&&id)void refreshLocalAudio().catch(e=>setError(messageOf(e)));},[id,authReady,refreshLocalAudio]);
   useEffect(() => {
     if (!authReady) return; const network = () => { setOnline(navigator.onLine); if (navigator.onLine) resetAudioUploadBackoff(); if (navigator.onLine || localBackend) void upload(); };
-    addEventListener('online', network); addEventListener('offline', network); const timer = setInterval(upload, recording || pending ? 2500 : 15000);
+    addEventListener('online', network); addEventListener('offline', network); const timer = setInterval(() => { if (recording || pending || document.visibilityState === 'visible') void upload(); }, recording || pending ? 2500 : 15000);
     const visible = () => { if (document.visibilityState === 'visible') void upload(); };
     document.addEventListener('visibilitychange', visible); void upload();
     return () => { removeEventListener('online', network); removeEventListener('offline', network); document.removeEventListener('visibilitychange', visible); clearInterval(timer); };
@@ -537,12 +559,63 @@ function Workspace() {
     setEvidence({ reference: { ...ref }, snapshot: structuredClone(snapshot), transcriptRevision });
   },[currentEvidenceSnapshot]);
   const directoryName = scope==='all'?'所有会议':directories.find(w=>w.id===scope)?.name || '工作空间';
-  const chooseScope = (next:string) => {
+  const workspaceNameOf = useCallback((workspaceId:string|null|undefined) => directories.find(directory=>directory.id===workspaceId)?.name || '未归档', [directories]);
+  const chooseScope = useCallback((next:string) => {
     if(recording)return;
     setWorkspacePage('overview');setSidebarOpen(false);setContextOpen(false);if(next!==scope)setWorkspaceOverview(null);setModal(null);setScope(next);selectRecord('');setQuery('');scrollRoot.current?.scrollTo({top:0,behavior:'instant'});
-  };
-  const newDirectory = () => {setEditingDirectory(undefined);setModal('directory');};
-  const openArchive = (ids:string[]) => {setArchiveIds(ids);setArchiveInitial(record?.workspaceId || (scope==='all'?null:scope));setModal('archive');};
+  }, [recording, scope, selectRecord]);
+  const browseAllMeetings = useCallback(() => { chooseScope('all'); setWorkspacePage('meetings'); }, [chooseScope]);
+  const newDirectory = useCallback(() => {setEditingDirectory(undefined);setModal('directory');}, []);
+  const editCurrentDirectory = useCallback(() => {setEditingDirectory(directories.find(w=>w.id===scope));setModal('directory');}, [directories, scope]);
+  const openArchive = useCallback((ids:string[]) => {setArchiveIds(ids);setArchiveInitial(record?.workspaceId || (scope==='all'?null:scope));setModal('archive');}, [record?.workspaceId, scope]);
+  const openAgentContext = useCallback(() => { setSidebarOpen(false); setContextOpen(true); }, []);
+  const closeModal = useCallback(() => setModal(null), []);
+  const toggleSidebarCollapsed = useCallback(() => setSidebarCollapsed(current => !current), []);
+  const openMobileSidebar = useCallback(() => { setContextOpen(false); setSidebarOpen(true); }, []);
+  const openVoices = useCallback(() => { setSidebarOpen(false); setVoiceOpen(true); }, []);
+  const openSearch = useCallback(() => { setSidebarOpen(false); closeContext(); setModal('search'); }, [closeContext]);
+  const openNewModal = useCallback(() => { setSidebarOpen(false); setModal('new'); }, []);
+  const openExtensions = useCallback(() => { setModal(null); setSidebarOpen(false); setTranslationOpen(false); setAgentOpen(true); }, []);
+  const closeMinutesSettings = useCallback(() => setMinutesSettingsOpen(false), []);
+  const openSettingsCallback = useCallback((tab?: SettingsTab) => {
+    closeContext();
+    closeTranslation();
+    setSidebarOpen(false);
+    setSettingsTab(current => tab ?? (current === 'account' ? 'models' : current));
+    setModal('settings');
+  }, [closeContext, closeTranslation]);
+  const openAccountSettings = useCallback(() => openSettingsCallback('account'), [openSettingsCallback]);
+  const openDefaultSettings = useCallback(() => openSettingsCallback(), [openSettingsCallback]);
+  const selectRecordFromSidebar = useCallback((next:string) => { setModal(null); setSidebarOpen(false); selectRecord(next); }, [selectRecord]);
+  const navigateSidebar = useCallback((page:WorkspacePage) => { chooseScope(page==='workspaces'?'all':scope); setWorkspacePage(page); }, [chooseScope, scope]);
+  const openSyncedCopyCallback = useCallback((copy:CopySummary) => { if(copyOpener.current) copyOpener.current(copy, setError); }, []);
+  const playSourceSegment = useCallback((segment:Segment) => setPlaybackSeek({recordId:activeId.current, ms:segment.startMs, play:true}), []);
+  const noopClose = useCallback(() => {}, []);
+  const startQuickRecordRef = useRef<() => void>(() => {});
+  const startQuickRecord = useCallback(() => startQuickRecordRef.current(), []);
+  const studioShellActive = Boolean(!loading && authReady && boot && !syncCompanion);
+  useEffect(() => {
+    if (!studioShellActive) return;
+    document.documentElement.dataset.studioShell = 'true';
+    return () => { delete document.documentElement.dataset.studioShell; };
+  }, [studioShellActive]);
+  const sidebarVersion = useMemo(() => <ClientVersion updates={updates} compact/>, [updates]);
+  const sidebarNotice = useMemo(() => boot?.providers.fixture ? <span className="fixture-badge">开发测试模式 · 测试数据</span> : undefined, [boot?.providers.fixture]);
+  const canLogout = Boolean(boot && !boot.localAccount);
+  const sidebarTools = useMemo(() => canLogout ? <Button aria-label="退出登录" disabled={recording} onClick={async()=>{try{await api('/auth/logout','POST');setCsrf('');setQueueRecords([]);setAuthReady(false);selectRecord('');}catch(e){setError(messageOf(e));}}}><SignOut size={16}/></Button> : undefined, [canLogout, recording, selectRecord]);
+  const changeRecordLanguage = useCallback(async (language: string) => { await mutate(`/records/${activeId.current}`, 'PATCH', { language }); }, [mutate]);
+  const handleRecordTranslated = useCallback((target: string) => { setRecord(current => current && current.id === activeId.current ? { ...current, translationTarget: target } : current); }, []);
+  const diagnosticsRef = useRef<() => void>(() => {});
+  const exportDiagnostics = useCallback(() => diagnosticsRef.current(), []);
+  const backupPendingAudio = useCallback(() => { const currentId = activeId.current; void (currentId ? downloadPendingAudio(currentId) : Promise.resolve(false)).then(downloaded => { if (!downloaded) showToast('当前没有待传音频。'); }).catch(e => setError(messageOf(e))); }, [showToast]);
+  const onPrivateSyncImported = useCallback(() => { void Promise.allSettled([loadList(), refresh()]); setHomeVersion(value => value + 1); }, [loadList, refresh]);
+  const onPrivateSyncRestored = useCallback((restoredId: string) => { setModal(null); selectRecord(restoredId); void loadList().catch(failure => setError(messageOf(failure))); }, [selectRecord, loadList]);
+  const minutesCallbacksRef = useRef<{
+    openTranscript: (segment: Segment) => void;
+    automate: (enabled: boolean, intervalSeconds: number) => Promise<void>;
+  }>({ openTranscript: () => {}, automate: async () => {} });
+  const openMinutesTranscript = useCallback((segment: Segment) => minutesCallbacksRef.current.openTranscript(segment), []);
+  const automateMinutes = useCallback((enabled: boolean, intervalSeconds: number) => minutesCallbacksRef.current.automate(enabled, intervalSeconds), []);
   async function saveDirectory(name:string,description:string) {
     try {
       const directory=await api<WorkspaceDirectory>(editingDirectory?`/workspaces/${editingDirectory.id}`:'/workspaces',editingDirectory?'PATCH':'POST',{name,description});
@@ -573,7 +646,7 @@ function Workspace() {
   </main>;
   if (!authReady || !boot) return <Auth ready={() => loadBoot()} accountLogin={discardAccountLogin} prepare={loadPrivateSyncSettings}/>;
   const sourceReady = boot.providers.asr || boot.providers.fixture;
-  const startQuickRecord=()=>{
+  startQuickRecordRef.current=()=>{
     if(recording||busy)return;
     setSidebarOpen(false);
     if(!captureAllowed())return;
@@ -585,13 +658,26 @@ function Workspace() {
     void quickRecord();
   };
   const showingMeeting=Boolean(record && !agentOpen && modal!=='settings');
+  const hasRecordingPlayback=Boolean(showingMeeting&&record&&['sealed','completed'].includes(record.capture)&&recordingPlaybackState(record).available);
+  const hasPlaybackDock=Boolean(hasRecordingPlayback&&!expandedPlayback);
   const showingTranslation=showingMeeting && translationOpen;
   const contextVisible=contextOpen || showingTranslation;
   const dismissContext=showingTranslation ? closeTranslation : closeContext;
   const documentHeading=record?.capture==='completed'||record?.capture==='sealed';
+  const controlsState=record?BaseMeetingControls.meetingControlsState(record):null;
+  const inlineHeader=Boolean(showingMeeting&&record&&(!documentHeading||(!receivingMobile&&(controlsState?.finishing||controlsState?.blocked))));
+  diagnosticsRef.current=()=>{const blob=new Blob([JSON.stringify({trace:diagnosticTrace(),capabilities:capabilities(),storage:boot.storage,providers:boot.providers,pending,capture:record?.capture,transcription:record?.transcription},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='meeting-diagnostics.json';link.click();URL.revokeObjectURL(url);};
+  minutesCallbacksRef.current={
+    openTranscript:segment=>{
+      if(record&&record.segments.some(current=>current.id===segment.id&&current.revision===segment.revision)){
+        setTranscriptTarget({recordId:record.id,segmentId:segment.id});switchMeetingPage('transcript');
+      }else if(record)cite({segmentId:segment.id,revision:segment.revision},[segment],record.transcriptRevision);
+    },
+    automate:async(enabled,intervalSeconds)=>{ await mutate(`/records/${id}/automation`,'PATCH',{enabled,intervalSeconds,realtimeAudioConsent:enabled&&(record?.realtimeAudioConsent||!boot.providers.textMinutes||boot.providers.minutesMode==='doubao-audio-only')&&['openai-realtime','doubao-audio','doubao-audio-only'].includes(boot.providers.minutesMode||'')}); },
+  };
   const meetingDate=new Date(record?.createdAt||records.find(item=>item.id===id)?.createdAt||Date.now());
   const meetingHeading=record&&(
-    <div className="meeting-heading-row"><div className="meeting-heading-title"><RecordTitle key={record.id} title={record.title} save={async title => { const saved = await mutate(`/records/${id}`, 'PATCH', {title}); if (saved) { await loadList(); showToast('会议标题已保存。'); } return saved; }}/>{boot.learning?.enabled && <Button className="meeting-learning" aria-label="学习评审" title={!learningService.available ? learningService.status==='checking' ? '正在检测学习评审服务' : '学习评审服务未连接，恢复后自动启用' : record.learning?.status==='ready' ? `学习评审 · ${record.learning.groups}` : record.learning?.status==='running' || record.learning?.status==='queued' ? '待标注准备中' : '学习评审'} disabled={busy || !learningService.available || record.capture!=='completed'} onClick={()=>setModal('learning')}><Sparkle size={17}/><span>学习评审</span></Button>}</div><div className="record-meta" title={`${meetingDate.toLocaleDateString('zh-CN')} · 转录 v${record.transcriptRevision} · ${record.retentionDays} 天留存 · ${new Date(record.deleteAt).toLocaleDateString('zh-CN')} 到期 · ${directories.find(w=>w.id===record.workspaceId)?.name || '未归档'}`}><Status tone={record.capture === 'recording' ? 'live' : ''}>{recording ? '正在记录' : record.capture === 'recording' ? receivingMobile ? '手机录音同步中' : '正在记录' : record.capture === 'completed' ? '已完成' : record.capture === 'sealed' ? '整理中' : record.capture === 'paused' ? '已暂停' : '待开始'}</Status>{['blocked','failed'].includes(record.transcription) && <Button className="record-warning" variant="ghost" aria-label="查看语音处理提示" title="查看语音处理提示" onClick={()=>setNoticeVersion(value=>value+1)}><WarningCircle size={15}/></Button>}<span className="record-start" title={meetingDate.toLocaleString('zh-CN')}>{meetingDate.toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'})} · {meetingDate.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}</span><RecordingProgress record={record} recording={recording} signals={signals} manifests={localAudio.recordId===record.id?localAudio.manifests:[]}/></div></div>
+    <div className="meeting-heading-row"><div className="meeting-heading-title"><RecordTitle key={record.id} title={record.title} save={async title => { const saved = await mutate(`/records/${id}`, 'PATCH', {title}); if (saved) { await loadList(); showToast('会议标题已保存。'); } return saved; }}/></div><div className="record-meta" title={`${meetingDate.toLocaleDateString('zh-CN')} · 转录 v${record.transcriptRevision} · ${record.retentionDays} 天留存 · ${new Date(record.deleteAt).toLocaleDateString('zh-CN')} 到期 · ${directories.find(w=>w.id===record.workspaceId)?.name || '未归档'}`}><Status tone={record.capture === 'recording' ? 'live' : ''}>{recording ? '正在记录' : record.capture === 'recording' ? receivingMobile ? '手机录音同步中' : '正在记录' : record.capture === 'completed' ? '已完成' : record.capture === 'sealed' ? '整理中' : record.capture === 'paused' ? '已暂停' : '待开始'}</Status>{['blocked','failed'].includes(record.transcription) && <Button className="record-warning" variant="ghost" aria-label="查看语音处理提示" title="查看语音处理提示" onClick={()=>setNoticeVersion(value=>value+1)}><WarningCircle size={15}/></Button>}<span className="record-start" title={meetingDate.toLocaleString('zh-CN')}>{meetingDate.toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'})} · {meetingDate.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}</span><RecordingProgress record={record} recording={recording} signals={signals} manifests={localAudio.recordId===record.id?localAudio.manifests:[]}/></div></div>
   );
   const screenshotStatus = record && (screenshots?.issue || record.visualRevision)
     ? <p className="meeting-screenshot-status" role="status">{screenshots?.issue || (record.minutes?.screenshotInput || record.liveMinutes?.screenshotInput
@@ -600,9 +686,9 @@ function Workspace() {
     : null;
   const showContextToggle = (homeActive || (agentOpen && automationVisible)) && modal !== 'settings';
   const contextLabel = agentOpen && automationVisible ? '自动化任务' : '速览';
-  return <div className={sidebarCollapsed?'app-shell is-sidebar-collapsed sidebar-collapsed':'app-shell'} data-context-open={contextVisible||undefined}><div className="macos-traffic-rail" data-tauri-drag-region="deep" aria-hidden="true"/><a className="skip-link" href="#workspace">跳到会议内容</a>
-    <RecordingRuntime record={record} recording={recording} busy={busy||stopping.current} suppressAutoMinimize={captureIssues.length>0} signals={signals} manifests={localAudio.recordId===record?.id?localAudio.manifests:[]} onError={setError}/><AppSidebar directories={directories} scope={scope} records={records} syncedCopies={syncEmail ? syncedCopies : []} openSyncedCopy={copy=>{if(copyOpener.current)copyOpener.current(copy,setError);}} recordId={id} page={workspacePage} extensionOpen={agentOpen} settingsOpen={modal==='settings'&&!accountOpen} voiceOpen={voiceOpen} starting={capturePhase==='starting'} open={sidebarOpen} disabled={recording||busy} canRecord={true} name={desktopAccount ? (online ? accountOverview?.displayName || syncEmail || '' : '') : localBackend ? '我的会议空间' : boot.email.split('@')[0]} account={desktopAccount ? (online ? syncEmail || '' : '') : localBackend ? '本机账户' : boot.email} openAccount={desktopAccount ? () => openSettings('account') : undefined} accountOpen={accountOpen} version={<ClientVersion updates={updates} compact/>} notice={boot.providers.fixture&&<span className="fixture-badge">开发测试模式 · 测试数据</span>} tools={!boot.localAccount ? <Button aria-label="退出登录" disabled={recording} onClick={async()=>{try{await api('/auth/logout','POST');setCsrf('');setQueueRecords([]);setAuthReady(false);selectRecord('');}catch(e){setError(messageOf(e));}}}><SignOut size={16}/></Button> : undefined} chooseScope={chooseScope} navigate={page=>{chooseScope(page==='workspaces'?'all':scope);setWorkspacePage(page);}} selectRecord={next=>{setModal(null);setSidebarOpen(false);selectRecord(next);}} prepare={()=>{setSidebarOpen(false);setModal('new');}} quick={startQuickRecord} extensions={()=>{setModal(null);setSidebarOpen(false);setTranslationOpen(false);setAgentOpen(true);}} settings={()=>openSettings()} voices={()=>{setSidebarOpen(false);setVoiceOpen(true);}} search={()=>{setSidebarOpen(false);closeContext();setModal('search');}} close={closeSidebar}/>
-    <main id="workspace" className={`workspace ${showingTranslation ? 'with-translation' : ''} ${modal==='settings'?'showing-settings':''} ${id&&!agentOpen?'showing-record':''} ${agentOpen?'showing-extensions':''} ${!id&&!agentOpen&&workspacePage==='meetings'?'is-meeting-list':''}`}><header className="topbar workbench-topbar studio-page-topbar" data-tauri-drag-region="deep">
+  return <div className={sidebarCollapsed?'app-shell is-sidebar-collapsed sidebar-collapsed':'app-shell'} data-context-open={contextVisible||undefined} data-showing-meeting={showingMeeting?'true':undefined} data-has-usage={showingMeeting?'true':undefined} data-has-playback={hasRecordingPlayback?'true':undefined}><div className="macos-traffic-rail" data-tauri-drag-region="deep" aria-hidden="true"/><Button variant="ghost" className="macos-sidebar-toggle" aria-label={sidebarCollapsed?'展开项目导航':'折叠项目导航'} aria-controls="project-sidebar" aria-expanded={!sidebarCollapsed} onClick={toggleSidebarCollapsed}><SidebarSimple size={17}/></Button><a className="skip-link" href="#workspace">跳到会议内容</a>
+    <RecordingRuntime record={record} recording={recording} busy={busy||stopping.current} suppressAutoMinimize={captureIssues.length>0} signals={signals} manifests={localAudio.recordId===record?.id?localAudio.manifests:[]} onError={setError}/><MemoAppSidebar directories={directories} scope={scope} records={records} syncedCopies={syncEmail ? syncedCopies : emptySyncedCopies} openSyncedCopy={openSyncedCopyCallback} recordId={id} page={workspacePage} extensionOpen={agentOpen} settingsOpen={modal==='settings'&&!accountOpen} voiceOpen={voiceOpen} starting={capturePhase==='starting'} open={sidebarOpen} disabled={recording||busy} canRecord={true} name={desktopAccount ? (online ? accountOverview?.displayName || syncEmail || '' : '') : localBackend ? '我的会议空间' : boot.email.split('@')[0]} account={desktopAccount ? (online ? syncEmail || '' : '') : localBackend ? '本机账户' : boot.email} openAccount={desktopAccount ? openAccountSettings : undefined} accountOpen={accountOpen} collapsed={sidebarCollapsed} toggleCollapse={toggleSidebarCollapsed} version={sidebarVersion} notice={sidebarNotice} tools={sidebarTools} chooseScope={chooseScope} navigate={navigateSidebar} selectRecord={selectRecordFromSidebar} prepare={openNewModal} quick={startQuickRecord} extensions={openExtensions} settings={openDefaultSettings} voices={openVoices} search={openSearch} close={closeSidebar}/>
+    <main id="workspace" data-inline-header={inlineHeader?'true':undefined} className={`workspace ${showingTranslation ? 'with-translation' : ''} ${modal==='settings'?'showing-settings':''} ${id&&!agentOpen?'showing-record':''} ${agentOpen?'showing-extensions':''} ${!id&&!agentOpen&&workspacePage==='meetings'?'is-meeting-list':''}`}><header className="topbar workbench-topbar studio-page-topbar" data-tauri-drag-region="deep">
       <div className="topbar-start">
         <Button className="mobile-navigation" aria-label="打开项目导航" aria-controls="project-sidebar" aria-expanded={sidebarOpen} onClick={()=>{closeContext();setSidebarOpen(true);}}><SidebarSimple size={18}/></Button>
         <Button className="meeting-sidebar-toggle" aria-label={sidebarCollapsed?'展开项目导航':'折叠项目导航'} aria-controls="project-sidebar" aria-expanded={!sidebarCollapsed} onClick={()=>setSidebarCollapsed(!sidebarCollapsed)}><SidebarSimple size={18}/></Button>
@@ -617,15 +703,15 @@ function Workspace() {
         <div className="sync-state" title="页面与记录服务的连接状态" data-connection-state={connectionState}><ConnectionStatus state={connectionState} localBackend={localBackend} online={online} pending={pending}/><ScrollToTop root={scrollRoot}/></div>
       </div>
     </header>
-      <div className="record-header-host" ref={setRecordHeaderTarget} hidden={!record||agentOpen||modal==='settings'}/><GitSyncNotifier/><div className="workspace-body">{desktopAccount&&<div className="settings-route" hidden={!accountOpen}><section className="settings-page account-surface" onKeyDown={event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open]'))setModal(null);}} aria-label={online&&syncEmail?'个人中心':'本地空间'}>
+      <div className="record-header-host" ref={setRecordHeaderTarget} hidden={!record||agentOpen||modal==='settings'}/><GitSyncNotifier/><div className="workspace-body" data-playback-dock={hasPlaybackDock?'true':undefined}>{desktopAccount&&<div className="settings-route" hidden={!accountOpen}><section className="settings-page account-surface" onKeyDown={event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open]'))setModal(null);}} aria-label={online&&syncEmail?'个人中心':'本地空间'}>
         <header className="surface-heading" data-tauri-drag-region="deep"><Button variant="ghost" className="mobile-navigation" aria-label="打开项目导航" aria-controls="project-sidebar" aria-expanded={sidebarOpen} onClick={()=>{setContextOpen(false);setSidebarOpen(true);}}><SidebarSimple size={18}/></Button><Button variant="ghost" className="meeting-sidebar-toggle" aria-label={sidebarCollapsed?'展开项目导航':'折叠项目导航'} aria-controls="project-sidebar" aria-expanded={!sidebarCollapsed} onClick={()=>setSidebarCollapsed(!sidebarCollapsed)}><SidebarSimple size={18}/></Button><Button variant="ghost" className="settings-back" aria-label="返回工作台" title="返回工作台" onClick={()=>setModal(null)}><ArrowLeft size={17}/></Button><div><h1>{online&&syncEmail?'个人中心':'本地空间'}</h1></div><Button className="context-toggle account-context-toggle" aria-controls="workbench-context" aria-expanded={contextOpen} onClick={()=>{setSidebarOpen(false);setContextOpen(!contextOpen);}}><SidebarSimple size={17} style={{transform:'scaleX(-1)'}}/><span>{online&&syncEmail?'同步概览':'本地概览'}</span></Button></header>
-        <div className="settings-pages account-page"><div><Suspense fallback={<p role="status" className="account-muted">正在加载账号…</p>}><PrivateSyncSettings desktop online={online} visible={accountOpen} record={record} recording={recording||busy} imported={()=>{void Promise.allSettled([loadList(),refresh()]);setHomeVersion(value=>value+1);}} restored={id=>{setModal(null);selectRecord(id);void loadList().catch(failure=>setError(messageOf(failure)));}} accountChanged={setSyncEmail} overviewChanged={setAccountOverview} onCopies={setSyncedCopies} copyOpener={copyOpener} localRecords={records} directories={directories}/></Suspense></div></div>
-      </section></div>}{(visited.settings||(modal==='settings'&&!accountOpen))&&<div className="settings-route" hidden={modal!=='settings'||accountOpen}><Suspense fallback={null}><SettingsPage sidebarCollapsed={sidebarCollapsed} toggleSidebar={()=>setSidebarCollapsed(!sidebarCollapsed)} openMobileSidebar={()=>{setContextOpen(false);setSidebarOpen(true);}} reduceTransparency={reduceTransparency} setReduceTransparency={setReduceTransparency} tab={settingsTab} setTab={setSettingsTab} voices={()=>setVoiceOpen(true)} openContext={()=>{setSidebarOpen(false);setContextOpen(true);}} close={()=>setModal(null)} boot={boot} record={record} recording={recording} busy={busy} updates={updates} saved={refreshProviders} language={async language=>{await mutate(`/records/${id}`,'PATCH',{language});}} translated={target=>setRecord(current=>current&&record&&current.id===record.id?{...current,translationTarget:target}:current)} diagnostics={()=>{const blob=new Blob([JSON.stringify({trace:diagnosticTrace(),capabilities:capabilities(),storage:boot.storage,providers:boot.providers,pending,capture:record?.capture,transcription:record?.transcription},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='meeting-diagnostics.json';link.click();URL.revokeObjectURL(url);}} backup={()=>void (record?downloadPendingAudio(record.id):Promise.resolve(false)).then(downloaded=>{if(!downloaded)showToast('当前没有待传音频。');}).catch(e=>setError(messageOf(e)))}/></Suspense></div>}<div className="workspace-reading-row" inert={modal==='settings'}><div className="meeting-highlights-slot" ref={setFocusTarget}/><div ref={scrollRoot} className={`workspace-scroll ${!agentOpen && record ? 'record-reading' : ''}`} tabIndex={0} aria-label="会议内容滚动区">
+        <div className="settings-pages account-page"><div><Suspense fallback={<p role="status" className="account-muted">正在加载账号…</p>}><PrivateSyncSettings desktop online={online} visible={accountOpen} record={record} recording={recording||busy} imported={onPrivateSyncImported} restored={onPrivateSyncRestored} accountChanged={setSyncEmail} overviewChanged={setAccountOverview} onCopies={setSyncedCopies} copyOpener={copyOpener} localRecords={records} directories={directories}/></Suspense></div></div>
+      </section></div>}{(visited.settings||(modal==='settings'&&!accountOpen))&&<div className="settings-route" hidden={modal!=='settings'||accountOpen}><Suspense fallback={null}><MemoSettingsPage sidebarCollapsed={sidebarCollapsed} toggleSidebar={toggleSidebarCollapsed} openMobileSidebar={openMobileSidebar} reduceTransparency={reduceTransparency} setReduceTransparency={setReduceTransparency} tab={settingsTab} setTab={setSettingsTab} voices={openVoices} openContext={openAgentContext} close={closeModal} boot={boot} record={record} recording={recording} busy={busy} updates={updates} saved={refreshProviders} language={changeRecordLanguage} translated={handleRecordTranslated} diagnostics={exportDiagnostics} backup={backupPendingAudio}/></Suspense></div>}<div className="workspace-reading-row" data-has-usage={showingMeeting?'true':undefined} data-has-playback={hasRecordingPlayback?'true':undefined} data-playback-dock={hasPlaybackDock?'true':undefined} inert={modal==='settings'}><div className="meeting-highlights-slot" ref={setFocusTarget}/><div ref={scrollRoot} className={`workspace-scroll ${!agentOpen && record ? 'record-reading' : ''}`} tabIndex={0} aria-label="会议内容滚动区">
       {uploadIssue && !error && <FeedbackNotice key="audio-upload-retry" message={uploadIssue} action={{label:'立即重试',run:()=>{resetAudioUploadBackoff();void upload();}}}/>}
       {id && !uploadIssue && connectionState==='reconnecting' && <FeedbackNotice key="connection-retry" message="实时更新暂时中断，正在重连记录服务。"/>}
       {id && record && connectionState==='unavailable' && <FeedbackNotice key="connection-unavailable" message="记录服务暂时不可用，正在自动重试。" action={{label: '重新连接', run: () => setRetryVersion(v=>v+1)}}/>}
 
-      {(visited.home||homeActive)&&<div className="workspace-surface" hidden={!homeActive}><WorkspaceHome workspaceName={workspaceId=>directories.find(directory=>directory.id===workspaceId)?.name||'未归档'} changeQuery={setQuery} active={homeActive} browseAll={()=>{chooseScope('all');setWorkspacePage('meetings');}} overviewChanged={setWorkspaceOverview} key={`${scope}:${homeVersion}`} scope={scope} section={workspacePage==='workspaces'?'overview':workspacePage} records={records} query={query} modelReady={boot.providers.textMinutes ?? minutesAvailable(boot.providers)} disabled={recording||busy} open={selectRecord} archive={openArchive} create={newDirectory} edit={()=>{setEditingDirectory(directories.find(w=>w.id===scope));setModal('directory');}} quick={startQuickRecord}/></div>}{(visited.agent||agentOpen)&&<div className="workspace-surface" hidden={!agentOpen}><Suspense fallback={<p role="status">正在打开扩展中心…</p>}><MeetingAgentCenter isVisible={agentOpen&&modal!=='settings'} automationChanged={setAutomationVisible} tasksTarget={agentOpen?automationTasksTarget:null} openContext={()=>{setSidebarOpen(false);setContextOpen(true);}} records={records} openRecord={selectRecord} footerTarget={agentOpen?gitActions:null}/></Suspense></div>}
+      {(visited.home||homeActive)&&<div className="workspace-surface" hidden={!homeActive}><WorkspaceHome workspaceName={workspaceNameOf} changeQuery={setQuery} active={homeActive} browseAll={browseAllMeetings} overviewChanged={setWorkspaceOverview} key={`${scope}:${homeVersion}`} scope={scope} section={workspacePage==='workspaces'?'overview':workspacePage} records={records} query={query} modelReady={boot.providers.textMinutes ?? minutesAvailable(boot.providers)} disabled={recording||busy} open={selectRecord} archive={openArchive} create={newDirectory} edit={editCurrentDirectory} quick={startQuickRecord}/></div>}{(visited.agent||agentOpen)&&<div className="workspace-surface" hidden={!agentOpen}><Suspense fallback={<p role="status">正在打开扩展中心…</p>}><MeetingAgentCenter isVisible={agentOpen&&modal!=='settings'} automationChanged={setAutomationVisible} tasksTarget={agentOpen?automationTasksTarget:null} openContext={openAgentContext} records={records} openRecord={selectRecord} footerTarget={agentOpen?gitActions:null}/></Suspense></div>}
       {agentOpen ? null : !id&&workspacePage==='workspaces' ? <section className="directory-gallery"><header className="surface-heading"><div><h1>所有工作空间</h1></div><Button disabled={recording||busy} onClick={newDirectory}><FolderPlus size={17}/>新建工作空间</Button></header><div className="directory-grid"><button onClick={()=>chooseScope('all')}><span className="studio-folder-card-head"><Folder size={23}/><span className="studio-meta">{records.length} 场</span></span><strong>所有会议</strong></button>{directories.map(directory=><button key={directory.id} onClick={()=>chooseScope(directory.id)}><span className="studio-folder-card-head"><Folder size={23}/><span className="studio-meta">{records.filter(item=>item.workspaceId===directory.id).length} 场</span></span><strong>{directory.name}</strong>{directory.description&&<span>{directory.description}</span>}</button>)}</div></section> : !id ? null : !record ? <div className="empty" role="status">{connectionState==='unavailable' ? <><p>记录服务暂时不可用，正在自动重试。</p><Button onClick={()=>setRetryVersion(v=>v+1)}>重新连接</Button></> : connectionState==='inaccessible' ? '当前记录不可访问，请选择其他记录。' : '正在读取记录…'}</div> : <>{recordHeaderTarget&&createPortal(<section className="meeting-header glass" data-capture={record.capture} aria-label="会议头部"><div className="meeting-glass-topbar" data-tauri-drag-region="deep">
              <div className="meeting-topbar-start">
                <Button className="mobile-navigation" aria-label="打开项目导航" aria-controls="project-sidebar" aria-expanded={sidebarOpen} onClick={()=>{closeContext();setSidebarOpen(true);}}><SidebarSimple size={18}/></Button>
@@ -638,7 +724,7 @@ function Workspace() {
                <ScrollToTop root={scrollRoot}/>
                <Button className="meeting-icon" aria-label="分享" title="分享" disabled={busy} onClick={()=>setModal('share')}><ShareNetwork size={17}/></Button>
                <MeetingActionsPopover>
-                 <Button className="meeting-icon" aria-label="导出" title="导出" disabled={busy} onClick={()=>setModal('export')}><ArrowDown size={17}/><span>导出</span></Button><Button className="meeting-icon" aria-label="实时翻译" title="实时翻译" aria-controls="workbench-context" aria-expanded={translationOpen} onClick={()=>{closeContext();setTranslationOpen(!translationOpen);}}><Translate size={17}/>{record.translationTarget && <span className="live-dot"/>}<span>实时翻译</span></Button><Button className="meeting-icon" aria-label="归档" title={recording ? '录音结束后可归档' : '归档'} disabled={recording||busy} onClick={()=>openArchive([id])}><Archive size={17}/><span>归档</span></Button><Button className="meeting-icon" aria-label="整理设置" title="整理设置" aria-expanded={minutesSettingsOpen} aria-controls="minutes-settings" onClick={()=>setMinutesSettingsOpen(!minutesSettingsOpen)}><GearSix size={17}/><span>整理设置</span></Button><Button className="meeting-icon" variant="danger" aria-label="删除本次记录" disabled={recording||busy} onClick={() => setModal('delete')}><Trash size={17}/><span>删除本次记录</span></Button>
+                 <Button className="meeting-icon" aria-label="导出" title="导出" disabled={busy} onClick={()=>setModal('export')}><ArrowDown size={17}/><span>导出</span></Button><Button className="meeting-icon" aria-label="实时翻译" title="实时翻译" aria-controls="workbench-context" aria-expanded={translationOpen} onClick={()=>{closeContext();setTranslationOpen(!translationOpen);}}><Translate size={17}/>{record.translationTarget && <span className="live-dot"/>}<span>实时翻译</span></Button><Button className="meeting-icon" aria-label="归档" title={recording ? '录音结束后可归档' : '归档'} disabled={recording||busy} onClick={()=>openArchive([id])}><Archive size={17}/><span>归档</span></Button><Button className="meeting-icon" aria-label="整理设置" title="整理设置" aria-expanded={minutesSettingsOpen} aria-controls="minutes-settings" onClick={()=>setMinutesSettingsOpen(!minutesSettingsOpen)}><GearSix size={17}/><span>整理设置</span></Button>{boot.learning?.enabled && <Button className="meeting-icon meeting-learning" aria-label="学习评审" title={!learningService.available ? learningService.status==='checking' ? '正在检测学习评审服务' : '学习评审服务未连接，恢复后自动启用' : record.learning?.status==='ready' ? `学习评审 · ${record.learning.groups}` : record.learning?.status==='running' || record.learning?.status==='queued' ? '待标注准备中' : '学习评审'} disabled={busy || !learningService.available || record.capture!=='completed'} onClick={()=>setModal('learning')}><Sparkle size={17}/>{record.learning?.status==='ready' && <span className="live-dot"/>}<span>学习评审</span></Button>}<Button className="meeting-icon" variant="danger" aria-label="删除本次记录" disabled={recording||busy} onClick={() => setModal('delete')}><Trash size={17}/><span>删除本次记录</span></Button>
                </MeetingActionsPopover>
                <Button className="meeting-icon context-toggle" aria-label="本场会议速览" aria-controls="workbench-context" aria-expanded={contextVisible} onClick={()=>{setSidebarOpen(false);dismissContext();if(!contextVisible)setContextOpen(true);}}><SidebarSimple size={17} style={{transform:'scaleX(-1)'}}/><span>速览</span></Button>
              </div>
@@ -655,13 +741,9 @@ function Workspace() {
           <TranscriptionNotice active={['blocked', 'failed'].includes(record.transcription)} key={`transcription:${record.id}`} recordId={record.id} issue={record.transcriptionIssue} reopenVersion={noticeVersion} audioOnly={boot.providers.minutesMode === 'doubao-audio-only'} busy={busy} retained={record.retainAudio && !record.audioPurged && record.usage.samples > 0} retry={() => mutate(`/records/${id}/retry`, 'POST')} configure={boot.canConfigure ? () => openSettings() : undefined}/>
     {!recording&&!receivingMobile&&!['sealed','completed'].includes(record.capture)&&<div className="record-processing"><Button variant="ghost" onClick={()=>setModal('import-text')}><FileText size={16}/>导入文字</Button></div>}
         {record.capture === 'completed' && record.usage.samples > 0 && record.pendingChunks === 0 && record.segments.length === 0 && <FeedbackNotice key={`empty:${id}:${record.transcriptRevision}`} message="音频已处理完成，但未识别出可用语音。请检查麦克风输入、系统权限或共享音轨，再开始一段试录。"/>}<div className="meeting-page-panels"><div hidden={meetingPage!=='minutes'}><Suspense fallback={<p className="meeting-loading" role="status">正在加载纪要…</p>}><MinutesPanel
-          openTranscript={segment=>{
-            if(record.segments.some(current=>current.id===segment.id&&current.revision===segment.revision)){
-              setTranscriptTarget({recordId:record.id,segmentId:segment.id});switchMeetingPage('transcript');
-            }else cite({segmentId:segment.id,revision:segment.revision},[segment],record.transcriptRevision);
-          }}
-          seekSource={segment=>setPlaybackSeek({recordId:record.id,ms:segment.startMs,play:true})}
-          contextVisible viewTarget={meetingPage==='minutes'?meetingViewsTarget:null} visible={meetingPage==='minutes'&&modal!=='settings'} focusTarget={focusTarget} focusSuspended={translationOpen||modal==='settings'||expandedPlayback} historyActionsRef={setMinutesActions} key={`minutes:${record.id}`} audioOnly={boot.providers.minutesMode === 'doubao-audio-only'} inline settingsOpen={minutesSettingsOpen} closeSettings={() => setMinutesSettingsOpen(false)} modelReady={minutesAvailable(boot.providers,record.realtimeAudioConsent)} realtimeMode={['openai-realtime', 'doubao-audio', 'doubao-audio-only'].includes(boot.providers.minutesMode || '') && (record.realtimeAudioConsent || !boot.providers.textMinutes || boot.providers.minutesMode==='doubao-audio-only')} automate={async (enabled, intervalSeconds) => { await mutate(`/records/${id}/automation`, 'PATCH', {enabled,intervalSeconds,realtimeAudioConsent: enabled && (record.realtimeAudioConsent || !boot.providers.textMinutes || boot.providers.minutesMode==='doubao-audio-only') && ['openai-realtime', 'doubao-audio', 'doubao-audio-only'].includes(boot.providers.minutesMode || '')}); }} record={record} busy={busy} onClose={()=>{}} cite={cite} generate={async (template,mode) => { await mutate(`/records/${id}/minutes`, 'POST', { template,mode,scope: record.capture === 'completed' ? 'final' : 'live',retry:true,realtimeAudioConsent: mode === 'model' && ['openai-realtime', 'doubao-audio', 'doubao-audio-only'].includes(boot.providers.minutesMode || '') }, false); }} edit={async minutes => { return mutate(`/records/${id}/minutes`, 'PATCH', { revision: minutes.revision, minutes:manualMinutesContent(minutes) }); }}/>
+          openTranscript={openMinutesTranscript}
+          seekSource={playSourceSegment}
+          contextVisible viewTarget={meetingPage==='minutes'?meetingViewsTarget:null} visible={meetingPage==='minutes'&&modal!=='settings'} focusTarget={focusTarget} focusSuspended={translationOpen||modal==='settings'||expandedPlayback} historyActionsRef={setMinutesActions} key={`minutes:${record.id}`} audioOnly={boot.providers.minutesMode === 'doubao-audio-only'} inline settingsOpen={minutesSettingsOpen} closeSettings={closeMinutesSettings} modelReady={minutesAvailable(boot.providers,record.realtimeAudioConsent)} realtimeMode={['openai-realtime', 'doubao-audio', 'doubao-audio-only'].includes(boot.providers.minutesMode || '') && (record.realtimeAudioConsent || !boot.providers.textMinutes || boot.providers.minutesMode==='doubao-audio-only')} automate={automateMinutes} record={record} busy={busy} onClose={noopClose} cite={cite} generate={async (template,mode) => { await mutate(`/records/${id}/minutes`, 'POST', { template,mode,scope: record.capture === 'completed' ? 'final' : 'live',retry:true,realtimeAudioConsent: mode === 'model' && ['openai-realtime', 'doubao-audio', 'doubao-audio-only'].includes(boot.providers.minutesMode || '') }, false); }} edit={async minutes => { return mutate(`/records/${id}/minutes`, 'PATCH', { revision: minutes.revision, minutes:manualMinutesContent(minutes) }); }}/>
         </Suspense></div><div hidden={meetingPage!=='transcript'}><Suspense fallback={<p role="status">正在加载转录…</p>}><TranscriptHistory visible={meetingPage==='transcript'&&modal!=='settings'} expanded={meetingPage==='transcript'} actionsTarget={null} highlighted={transcriptTarget?.recordId===record.id?transcriptTarget.segmentId:undefined} key={`transcript:${record.id}`} record={record} changed={refreshTranscript} save={saveTranscript}/></Suspense>
           </div><div hidden={meetingPage!=='notes'}><Notes getPlaybackTime={()=>playbackTime.current} key={`notes:${record.id}`} active={meetingPage==='notes'} record={record} save={async (notes, notesRevision) => { return mutate(`/records/${id}`, 'PATCH', { notes, notesRevision }); }}/>
 
@@ -670,10 +752,10 @@ function Workspace() {
           title:record.title, seek:playbackSeek?.recordId===record.id?playbackSeek:undefined, expanded:expandedPlayback,
           toggleExpanded:()=>setExpandedPlayback(!expandedPlayback), reportTime:reportPlaybackTime,
         }}/></div><MinutesUsage record={record} job={currentMinutesJob(record)}/></>}</div><div className="content-follow-actions" data-content-follow-actions/></div>
-    </main><WorkbenchContext account={accountOverview} tasksRef={setAutomationTasksTarget} record={record} records={records} overview={workspaceOverview} name={record?directories.find(w=>w.id===record.workspaceId)?.name||directoryName:directoryName}
-      playSource={segment=>setPlaybackSeek({recordId:record?.id||'',ms:segment.startMs,play:true})} mode={accountOpen?'account':modal==='settings'?'settings':agentOpen?automationVisible?'automation':'extensions':record?'meeting':'workspace'} open={contextVisible} close={dismissContext} cite={cite} selectRecord={selectRecord} translation={showingTranslation}>{modal!=='settings'&&!agentOpen&&<>      {!translationOpen && !agentOpen && id && record && !['sealed','completed'].includes(record.capture) && <Suspense fallback={<p role="status">正在加载讨论…</p>}><CurrentDiscussion audioOnly={boot.providers.minutesMode === 'doubao-audio-only'} key={`discussion:${record.id}`} record={record} minutes={(record.liveMinutes || record.minutes) || null} job={currentMinutesJob(record)} modelReady={minutesAvailable(boot.providers,record.realtimeAudioConsent)}/></Suspense>}
+    </main><MemoWorkbenchContext account={accountOverview} tasksRef={setAutomationTasksTarget} record={record} records={records} overview={workspaceOverview} name={record?directories.find(w=>w.id===record.workspaceId)?.name||directoryName:directoryName}
+      playSource={playSourceSegment} mode={accountOpen?'account':modal==='settings'?'settings':agentOpen?automationVisible?'automation':'extensions':record?'meeting':'workspace'} open={contextVisible} close={dismissContext} cite={cite} selectRecord={selectRecord} translation={showingTranslation}>{modal!=='settings'&&!agentOpen&&record&&((!translationOpen&&id&&!['sealed','completed'].includes(record.capture))||showingTranslation)?<>      {!translationOpen && !agentOpen && id && record && !['sealed','completed'].includes(record.capture) && <Suspense fallback={<p role="status">正在加载讨论…</p>}><CurrentDiscussion audioOnly={boot.providers.minutesMode === 'doubao-audio-only'} key={`discussion:${record.id}`} record={record} minutes={(record.liveMinutes || record.minutes) || null} job={currentMinutesJob(record)} modelReady={minutesAvailable(boot.providers,record.realtimeAudioConsent)}/></Suspense>}
       {record && showingTranslation && <Suspense fallback={<p role="status">正在加载翻译…</p>}><TranslationPanel key={`translation:${record.id}`} record={record} ready={boot.providers.translation ?? minutesAvailable(boot.providers)} close={closeTranslation} configure={()=>openSettings('models')} save={async target=>{const recordId=record.id;const saved=await api<RecordDetail>(`/records/${recordId}`,'PATCH',{translationTarget:target});setRecord(current=>current?.id===recordId && (current.translationRevision||0)<=(saved.translationRevision||0)?{...current,translationTarget:saved.translationTarget,translationRevision:saved.translationRevision}:current);}} inspect={segment=>cite({segmentId:segment.id,revision:segment.revision},record.segments,record.transcriptRevision)}/></Suspense>}
-</>}</WorkbenchContext><input ref={fileInput} className="sr-only" type="file" accept="audio/*" aria-label="导入音频文件" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void onImport(file); }}/>
+</>:null}</MemoWorkbenchContext><input ref={fileInput} className="sr-only" type="file" accept="audio/*" aria-label="导入音频文件" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void onImport(file); }}/>
       {meetingAutomation && <Toast key={meetingAutomation.key} message={meetingAutomation.message} persistent warning dismiss={meetingAutomation.cancel} action={{label:'取消联动',run:meetingAutomation.cancel}}/>}
       <Toast message={error || toast.message} error={Boolean(error)} messageKey={error || toast.key} dismiss={dismissToast} action={error && !sourceReady && boot.canConfigure ? { label: '配置语音服务', run: () => { dismissToast(); openSettings('models'); } } : error && recording && captureIssues.length > 0 ? { label: '查看音频来源', run: () => { setModal('capture'); } } : undefined}/>
     {voiceOpen&&<Suspense fallback={null}><VoiceprintDialog scope="all" close={()=>setVoiceOpen(false)} open={recording||busy?undefined:next=>{setVoiceOpen(false);setModal(null);chooseScope('all');selectRecord(next);}}/></Suspense>}

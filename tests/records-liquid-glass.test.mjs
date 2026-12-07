@@ -3,15 +3,25 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { transform } from 'esbuild';
 
 test('AccountNavigation avoids pointermove layout thrashing', async () => {
-  const tsx = await readFile(new URL('../apps/web/src/components/AccountNavigation.tsx', import.meta.url), 'utf8');
-  const css = await readFile(new URL('../apps/web/src/components/AccountNavigation.css', import.meta.url), 'utf8');
+  const [tsx, css, materialCss] = await Promise.all([
+    readFile(new URL('../apps/web/src/components/AccountNavigation.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/AccountNavigation.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio-material.css', import.meta.url), 'utf8'),
+  ]);
   const moveBlock = tsx.slice(tsx.indexOf('onPointerMove={'), tsx.indexOf('onPointerUp={'));
   assert.doesNotMatch(moveBlock, /getBoundingClientRect|clientWidth/, 'onPointerMove must read cached bounds without triggering layout');
   assert.doesNotMatch(tsx, /toDataURL|createImageData/);
   assert.match(css, /prefers-reduced-transparency/);
   assert.match(css, /prefers-reduced-motion/);
+  assert.match(css, /\.account-navigation:not\(\[data-dragging\]\)\s*>\s*button\[aria-current="page"\]\s*\{[^}]*background:/);
+  assert.match(css, /\.account-navigation-lens\s*\{[^}]*opacity:\s*0;[^}]*transition:\s*none;/);
+  assert.match(css, /\.account-navigation\[data-dragging\]\s+\.account-navigation-lens\s*\{\s*opacity:\s*1;/);
+  assert.match(materialCss, /:root:not\(\[data-studio-opaque\]\)\s+\.app-shell\s+\.account-navigation:not\(\[data-dragging\]\)\s*>\s*button\[aria-current="page"\]/);
+  assert.doesNotMatch(materialCss, /\.account-navigation-lens\s*\{[^}]*transition-timing-function:\s*var\(--studio-spring\)/);
 });
 
 test('RecordingWidget uses compositor-only scaleY bars', async () => {
@@ -259,7 +269,9 @@ test('Option B isolates macOS overlay traffic lights, enables main drag, and fix
   ]);
 
   assert.match(mainRs, /CapabilityBuilder::new\("local-capture"\)\.window\("main"\)[\s\S]*core:window:allow-start-dragging[\s\S]*core:window:allow-internal-toggle-maximize/);
-  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.v10-sidebar\s*\{\s*top:\s*38px/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.v10-sidebar\s*\{\s*top:\s*32px;/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.macos-sidebar-toggle/);
+  assert.match(studioCss, /width:\s*calc\(var\(--sidebar-w,\s*244px\)\s*\+\s*10px\)/);
   assert.match(studioCss, /\.macos-traffic-rail/);
   assert.doesNotMatch(layoutCss, /\.rail-brand\s+\.brand\s+b\s*\{\s*display:\s*none\s*\}/);
   assert.match(layoutCss, /\.workspace\s+\.meeting-highlights-slot\s*\{[^}]*inset:\s*72px\s+20px\s+auto\s+auto/);
@@ -305,4 +317,392 @@ test('Post-meeting finish never raises main window, partial errors stay visible,
   assert.match(appTsx, /pendingQuickCleanup\.current\s*=\s*true/);
   assert.match(contextTsx, /lingji:action-reviewed/);
   assert.match(highlightsTsx, /<Button type="button" variant="ghost"/);
+});
+
+test('Feishu/Git automation parity, unclipped Liquid Glass topbar, and deep performance optimizations hold', async () => {
+  const [
+    feishuTsx,
+    feishuConnTsx,
+    gitTsx,
+    feishuCss,
+    gitCss,
+    studioCss,
+    toastCss,
+    selectCss,
+    agentCss,
+    navTsx,
+    popoverTsx,
+    tokenTsx,
+    appTsx,
+    materialCss,
+    discussionCss,
+    updatesTs,
+    moduleCheckTsx,
+    uiTsx,
+    controlsCss,
+    layoutCss,
+    followTsx,
+    homeCss,
+    minutesCss,
+    feishuExportTsx,
+  ] = await Promise.all([
+    readFile(new URL('../apps/web/src/components/FeishuAutomation.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/FeishuConnection.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/GitAutomation.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/FeishuExport.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/GitAutomation.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Toast.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Select.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingAgentCenter.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/AccountNavigation.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingActionsPopover.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/TokenActivity.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio-material.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/CurrentDiscussion.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/useClientUpdates.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/ModuleConnectionCheck.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/ui.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/controls.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/layout.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/ContentFollowAction.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/WorkspaceHome.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Minutes.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/FeishuExport.tsx', import.meta.url), 'utf8'),
+  ]);
+
+  // 1. Feishu & Git automation unified header (shared CapabilitySwitch), 2-column card rhythm, Screenshot 2 full-width diagnostic note, form/button/a11y parity, and active polling guard
+  assert.match(feishuTsx, /className="automation-heading feishu-heading"/);
+  assert.match(feishuTsx, /<CapabilitySwitch\s+label="会后自动导出"/);
+  assert.match(feishuTsx, /className="automation-setting-row collaboration-tools"/);
+  assert.match(feishuTsx, /className="feishu-saved" role="status"/);
+  assert.match(feishuTsx, /if\(!active\|\|!policy\?\.enabled\)return;/);
+  assert.match(feishuConnTsx, /if\(!active\|\|!value\?\.enabled\)return;/);
+  assert.match(feishuConnTsx, /aria-expanded=\{editing\}/);
+  assert.match(feishuConnTsx, /className="collaboration-tool-chevron"/);
+  assert.match(feishuConnTsx, /hideInlineMessage onStateChange=\{handleCheckState\}/);
+  assert.match(feishuConnTsx, /className=\{`collaboration-tool-note \$\{checkState\.status\}`\}/);
+  assert.match(feishuConnTsx, /className="feishu-config-grid"/);
+  assert.match(moduleCheckTsx, /passed\|\|hideInlineMessage\?'sr-only':undefined/);
+  assert.match(gitTsx, /if\(!isActive\|\|\(!policy\?\.enabled&&!policy\?\.recent\.some\(active\)\)\)return;/);
+  assert.match(gitTsx, /footerTarget\?createPortal\(saveActions,footerTarget\):/);
+  assert.match(feishuCss, /\.automation-setting-row\s*\{[^}]*grid-template-columns:\s*148px minmax\(0,\s*1fr\)/);
+  assert.match(feishuCss, /\.feishu-automation \.collaboration-tool\s*\{[^}]*align-items:\s*center/);
+  assert.match(feishuCss, /\.feishu-export \.collaboration-tool-controls,\s*\.feishu-automation \.collaboration-tool-controls\s*\{[^}]*align-items:\s*center/);
+  assert.match(feishuCss, /\.feishu-automation \.collaboration-tool-controls \.module-check-result\s*\{[^}]*display:\s*flex;\s*align-items:\s*center;\s*min-height:\s*36px/);
+  assert.match(feishuCss, /\.feishu-automation \.collaboration-tool-controls \.capability-switch\s*\{[^}]*height:\s*36px/);
+  assert.match(feishuCss, /\.collaboration-tool-note\s*\{[^}]*border-top:\s*1px solid/);
+  assert.match(feishuCss, /\.feishu-config-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(feishuCss, /\.feishu-actions \.button\s*\{[^}]*font-size:\s*12px;\s*white-space:\s*nowrap/);
+  assert.match(feishuCss, /\.app-shell \.workspace \.meeting-agent-center \.feishu-automation \.button,\s*\.meeting-agent-center \.feishu-automation \.button\s*\{[^}]*height:\s*max\(36px,\s*var\(--touch-target\)\)/);
+  assert.match(gitCss, /\.app-shell \.workspace \.meeting-agent-center \.git-automation \.button,\s*\.meeting-agent-center \.git-automation \.button\s*\{[^}]*height:\s*max\(36px,\s*var\(--touch-target\)\)/);
+  assert.match(feishuCss, /\.feishu-automation input\[type=checkbox\]\s*\{[^}]*width:\s*18px;[^}]*accent-color:\s*var\(--brand/);
+  assert.match(gitCss, /\.account-navigation\.automation-targets\s*\{[^}]*width:\s*fit-content/);
+
+  // 2. Liquid Glass topbar unclipped, aligned controls, disabled contrast, portal glass tokens, searchable select chevron, sibling Toast fix, Button tooltip placement, meeting-learning moved to more-actions popover
+  assert.match(studioCss, /\.app-shell \.workspace \.record-header-host \.meeting-header[\s\S]*?overflow:\s*visible/);
+  assert.match(studioCss, /\.app-shell \.record-header-host \.meeting-header\s*>\s*\.meeting-controls\s*\{[^}]*max-width:\s*var\(--studio-stage-w,\s*800px\)/);
+  assert.match(studioCss, /\.meeting-glass-topbar\s*\{[^}]*padding-block:\s*10px/);
+  assert.doesNotMatch(appTsx, /className="meeting-heading-title">[\s\S]*?meeting-learning[\s\S]*?<\/div><div className="record-meta"/);
+  assert.match(appTsx, /<MeetingActionsPopover>[\s\S]*?className="meeting-icon meeting-learning"[\s\S]*?删除本次记录[\s\S]*?<\/MeetingActionsPopover>/);
+  assert.match(studioCss, /:is\(\.app-shell,\s*\.modal\)\s*\.button:disabled:where\(/);
+  assert.match(selectCss, /\.select-options\.select-portal\.select-menu\.select-compact/);
+  assert.match(selectCss, /\.select\.select-enhanced\.is-open\s*>\s*\.select-editable\s*>\s*svg/);
+  assert.match(materialCss, /:root\[data-studio-shell="true"\],\s*\.app-shell\s*\{[^}]*--liquid-solid:\s*#f6f6f5/);
+  assert.match(discussionCss, /\.workbench-context \.current-discussion\.discussion-dock\s*\{[^}]*backdrop-filter:\s*none/);
+  assert.match(agentCss, /\.ma-layer \.modal\.glass\[open\]\s*\{[^}]*border-radius:\s*var\(--r-shell,\s*26px\)/);
+  assert.match(popoverTsx, /aria-expanded=\{open\}/);
+  assert.doesNotMatch(toastCss, /^\.toast\.feedback-toast\s*~\s*\.toast\.feedback-toast\s*\{/m);
+  assert.match(toastCss, /\.toast\.feedback-toast:popover-open\s*~\s*\.toast\.feedback-toast:popover-open/);
+  assert.match(uiTsx, /window\.visualViewport/);
+  assert.match(uiTsx, /el\.style\.left='0px';el\.style\.top='0px';/);
+  assert.match(uiTsx, /el\.dataset\.placement=placement/);
+  assert.match(controlsCss, /\.button-tooltip\[data-placement="bottom"\]:popover-open\{opacity:0;transform:translateY\(-3px\)/);
+
+  // 3. Performance optimizations: no SVG feDisplacementMap, no hot ancestor :has() on .app-shell/.workspace-body/.workspace-reading-row, no height transition on overview bars, hidden-tab interval guards, safe containment & real memoization
+  assert.doesNotMatch(navTsx, /feDisplacementMap|account-navigation-rim/);
+  assert.doesNotMatch(toastCss, /:root:has\(|\.app-shell[^}]*:has\(/);
+  assert.match(toastCss, /\.app-shell\[data-showing-meeting="true"\]\[data-has-usage="true"\] \.toast\.feedback-toast/);
+  assert.match(toastCss, /\.app-shell\[data-showing-meeting="true"\]\[data-has-playback="true"\] \.toast\.feedback-toast/);
+  assert.match(toastCss, /\.app-shell\[data-showing-meeting="true"\]\[data-has-follow-actions="true"\] \.toast\.feedback-toast/);
+  assert.doesNotMatch(layoutCss, /\.workspace-reading-row:has\(/);
+  assert.match(layoutCss, /\.workspace-reading-row\[data-has-playback="true"\]::after/);
+  assert.doesNotMatch(studioCss, /\.workspace-reading-row:has\(|\.workspace-body:has\(|:root:has\(\.app-shell\)/);
+  assert.match(studioCss, /\.workspace-reading-row\[data-playback-dock="true"\] \.record-reading/);
+  assert.match(studioCss, /\.workspace\.showing-record \.workspace-body\[data-playback-dock="true"\] \.content-follow-actions/);
+  assert.match(followTsx, /shell\.dataset\.hasFollowActions\s*=\s*'true'/);
+  assert.doesNotMatch(minutesCss, /\.workspace:has\(/);
+  assert.match(minutesCss, /\.workspace\[data-minutes-expanded="true"\] \.scroll-top/);
+  assert.match(feishuExportTsx, /document\.visibilityState==='hidden'/);
+  assert.match(gitTsx, /if\(document\.visibilityState==='visible'\)setClock\(Date\.now\(\)\)/);
+  assert.doesNotMatch(homeCss, /transition:\s*height\b/);
+  assert.doesNotMatch(studioCss, /\.app-shell\s*>\s*\.workspace\s*\{[^}]*transition:\s*padding-left/);
+  assert.doesNotMatch(studioCss, /\.app-shell \.workspace:has\(>\s*\.record-header-host/);
+  assert.match(studioCss, /\.app-shell \.workspace-scroll\s*\{\s*contain:\s*style;/);
+  assert.match(studioCss, /contain:\s*layout style\b/);
+  assert.match(studioCss, /content-visibility:\s*auto\b/);
+  assert.match(appTsx, /const MemoAppSidebar = memo\(AppSidebar\)/);
+  assert.match(appTsx, /const sidebarVersion = useMemo\(/);
+  assert.match(appTsx, /meetingControlsState\(record\)/);
+  assert.match(appTsx, /data-showing-meeting=\{showingMeeting\?'true':undefined\}/);
+  assert.match(appTsx, /data-has-usage=\{showingMeeting\?'true':undefined\}/);
+  assert.match(appTsx, /data-has-playback=\{hasRecordingPlayback\?'true':undefined\}/);
+  assert.match(appTsx, /data-playback-dock=\{hasPlaybackDock\?'true':undefined\}/);
+  assert.match(appTsx, /data-inline-header=\{inlineHeader\?'true':undefined\}/);
+  assert.match(appTsx, /document\.documentElement\.dataset\.studioShell\s*=\s*'true'/);
+  assert.match(appTsx, /if \(document\.visibilityState === 'visible'\) void load\(\);/);
+  assert.match(appTsx, /if \(document\.visibilityState === 'visible'\) void probe\(\);/);
+  assert.match(appTsx, /if \(recording \|\| pending \|\| document\.visibilityState === 'visible'\) void upload\(\);/);
+  assert.match(updatesTs, /return useMemo\(/);
+  assert.match(tokenTsx, /export const TokenActivity=memo\(/);
+  assert.doesNotMatch(tokenTsx, /onPointerMove=/);
+});
+
+test('ModuleConnectionCheck hideInlineMessage keeps sr-only live text and emits state changes', async () => {
+  const source = await readFile(new URL('../apps/web/src/components/ModuleConnectionCheck.tsx', import.meta.url), 'utf8');
+  const code = (await transform(
+    source.replace(/^import .*$/gm, '').replace(/^export type .*$/gm, '').replace('export function', 'function') + '\nexports.render=ModuleConnectionCheck;',
+    { loader: 'tsx' },
+  )).code;
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+  const box = {
+    exports: {},
+    AbortController,
+    messageOf: error => error.message,
+    React: { createElement: (type, props, ...children) => ({ type, props, children }) },
+    Button() {},
+    ArrowsClockwise() {},
+    Clock() {},
+    WarningCircle() {},
+    useState: initial => {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }];
+    },
+    useRef: initial => {
+      const i = cursor++;
+      return slots[i] ||= { current: initial };
+    },
+    useEffect: (run, deps) => {
+      const i = cursor++;
+      if (!slots[i] || deps.some((value, index) => value !== slots[i][index])) effects.push(run);
+      slots[i] = deps;
+    },
+  };
+  vm.runInNewContext(code, box);
+  const render = props => {
+    cursor = 0;
+    const tree = box.exports.render(props);
+    effects.splice(0).forEach(effect => effect());
+    return tree;
+  };
+  const nodes = value => (value && typeof value === 'object' ? [value, ...(value.children || []).flat(Infinity).flatMap(nodes)] : []);
+  const updates = [];
+  const onStateChange = next => updates.push(next);
+  let props = {
+    label: '飞书连接',
+    revision: 'v1',
+    hideInlineMessage: true,
+    onStateChange,
+    check: async () => { throw new Error('尚未配置飞书凭据。'); },
+  };
+  let tree = render(props);
+  assert.equal(updates.at(-1).status, 'idle');
+  nodes(tree).find(node => node.props?.onClick).props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  tree = render(props);
+  assert.deepEqual({ ...updates.at(-1) }, { status: 'error', message: '尚未配置飞书凭据。', passed: false });
+  const small = nodes(tree).find(node => node.type === 'small');
+  assert.ok(small, 'sr-only live diagnostic text must remain inside role="status"');
+  assert.equal(small.props.className, 'sr-only');
+  assert.equal(small.children[0], '尚未配置飞书凭据。');
+  props = { ...props, blockedReason: '请先保存配置，再刷新连接状态。' };
+  render(props);
+  assert.deepEqual({ ...updates.at(-1) }, { status: 'stale', message: '请先保存配置，再刷新连接状态。', passed: false });
+});
+
+test('UI stability wave: TokenActivity zero-jitter, light recording capsule, account/storage polish, zero-jump checks, Git-parity settings, sticky tabs & scroll boundary', async () => {
+  const [
+    tokenTsx,
+    studioCss,
+    layoutCss,
+    controlsCss,
+    settingsCss,
+    agentCss,
+    syncCss,
+    storageTsx,
+    storageCss,
+    automationTsx,
+    providerTsx,
+    feishuConnTsx,
+    gitTsx,
+    clientUpdatesTsx,
+    correctionTsx,
+    tokensCss,
+  ] = await Promise.all([
+    readFile(new URL('../apps/web/src/components/TokenActivity.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/layout.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/controls.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/SettingsPage.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingAgentCenter.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/PrivateSyncSettings.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/AccountStorage.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/AccountStorage.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingAutomation.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/ProviderSettings.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/FeishuConnection.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/GitAutomation.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/ClientUpdates.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/CorrectionSuggestions.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/tokens.css', import.meta.url), 'utf8'),
+  ]);
+
+  // 1. TokenActivity omits jitter-inducing usageIncomplete meta text
+  assert.doesNotMatch(tokenTsx, /token-aside-meta|未记录用量|含未上报请求/);
+
+  // 2. Light theme recording bar uses light Liquid Glass capsule while dark keeps obsidian
+  assert.match(studioCss, /:root:not\(\[data-theme=dark\]\)\s+\.app-shell\s+\.record-header-host\s+\.meeting-header:is\(\[data-capture=recording\],\[data-capture=paused\]\)\s*>\s*\.meeting-controls/);
+  assert.match(studioCss, /button\[aria-label="暂停或结束会议"\]:not\(:disabled\)/);
+
+  // 3. Personal Center full-width sections, balanced overview bento grid, warning feedback banner, 3-col storage tiles + percent badge
+  assert.match(syncCss, /\.account-section\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(syncCss, /\.account-overview-card\.account-overview-security:last-child:nth-child\(odd\)\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+  assert.match(syncCss, /\.sync-settings\s*>\s*\.account-feedback\s*\{[^}]*background:\s*var\(--warn-soft\)/);
+  assert.match(storageTsx, /storage-percent/);
+  assert.match(storageCss, /\.storage-breakdown\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+
+  // 4. Zero-jump connection checks (fixed inline pill/button geometry + permanent 1-line status note)
+  assert.match(layoutCss, /\.module-connection-check>\{\.button\}|\.module-connection-check>\.button\{[^}]*min-width:\s*96px/);
+  assert.match(layoutCss, /\.module-check-state\{[^}]*min-width:\s*100px/);
+  assert.match(layoutCss, /\.module-check-note\{[^}]*min-height:\s*20px/);
+  assert.match(providerTsx, /hideInlineMessage onStateChange=/);
+  assert.doesNotMatch(feishuConnTsx, /\{checkState&&checkState\.message&&!checkState\.passed&&/);
+  assert.doesNotMatch(gitTsx, /className="git-catalog-note"/);
+  assert.doesNotMatch(clientUpdatesTsx, /status\.error\s*&&\s*<FeedbackNotice/);
+
+  // 5. Settings page synced to Git 2-column 148px configuration layout across all 4 tabs (including translation)
+  assert.match(studioCss, /\.app-shell\s+\.settings-page\s+\.provider-module\s*\{[^}]*grid-template-columns:\s*148px\s+minmax\(0,\s*1fr\)/);
+  assert.match(layoutCss, /\.settings-page\s+\.settings-language\s+\.translation-provider-module:not\(\[hidden\]\)\s*\{\s*display:\s*grid;\s*\}/);
+  assert.match(settingsCss, /\.settings-page\s+\.provider-module-fields\s+\.checkbox-label/);
+  assert.match(providerTsx, /<div className="provider-module-copy"><h3>语音转录<\/h3><\/div>/);
+
+  // 6. Sticky tab menu on Extensions page (keeps .ma-navigation relative) & single-row topbar sync-state with ScrollToTop
+  assert.match(agentCss, /\.ma-heading\s*\{[^}]*position:\s*sticky;\s*top:\s*0/);
+  assert.match(layoutCss, /\.workspace\s+\.meeting-agent-center>\.ma-heading\{position:sticky;top:0;/);
+  assert.match(controlsCss, /\.topbar\s+\.sync-state\s*\{[^}]*display:\s*inline-flex;/);
+
+  // 7. Zero-jump Feishu <-> Git panel switch (keeps visited panels mounted with hidden toggle)
+  assert.doesNotMatch(automationTsx, /className="automation-panel"\s+key=\{target\}/);
+  assert.match(automationTsx, /hidden=\{target!=='feishu'\}/);
+  assert.match(automationTsx, /hidden=\{target!=='git'\}/);
+
+  // 8. Settings scroll boundary keeps breathing room & borderless floating islands
+  assert.match(settingsCss, /\.settings-page\s*>\s*\.studio-section-tabs\s*\{[^}]*margin-bottom:\s*14px/);
+  assert.match(settingsCss, /\.settings-page:not\(\.account-surface\)\s*>\s*\.settings-pages\s*\{[^}]*border-top:\s*0/);
+
+  // 9. Transcript & CorrectionSuggestions clarity, light pill hairline contrast, and zero-shift scroll containers
+  assert.match(tokensCss, /--lg-btn-shadow:[^;]*0 0 0 0\.5px rgba\(18,\s*20,\s*26,\s*0\.085\)/);
+  assert.match(correctionTsx, /className="correction-review-icon"/);
+  assert.match(correctionTsx, /className="correction-model-check"/);
+  assert.match(studioCss, /\.app-shell\s+\.transcript-disclosure\s*\{[^}]*border-top:\s*0/);
+  assert.match(studioCss, /\.app-shell\s+\.correction-review\s*\{[^}]*background:\s*var\(--bg-surface-1\)/);
+  assert.match(layoutCss, /\.workspace\s+\.workspace-scroll\s*\{[^}]*overflow-y:scroll;scrollbar-gutter:stable/);
+  assert.match(layoutCss, /\.settings-pages\s*\{[^}]*overflow-y:scroll;scrollbar-gutter:stable/);
+  assert.match(syncCss, /\.account-page\.settings-pages\s*\{[^}]*overflow-y:\s*scroll;\s*scrollbar-gutter:\s*stable/);
+  assert.match(studioCss, /\.app-shell\s+\.meeting-agent-center\s*>\s*\.ma-heading\s*>\s*\.ma-navigation\s*\{\s*flex:\s*0\s+0\s+auto;/);
+
+  // 10. Audio & Backup spacing tightened + Personal Center unified sticky header & tonal hero card
+  assert.match(settingsCss, /\.settings-page\s+\.device-settings\s+\.playback-source-settings\s*\{[^}]*border-top:\s*1px solid/);
+  assert.match(settingsCss, /\.settings-page\s+\.audio-backup-settings\s+\.audio-backup-row\s*\{[^}]*grid-template-columns:\s*88px\s+minmax\(0,\s*1fr\)/);
+  assert.match(syncCss, /\.account-desktop\s+\.account-sticky-header\s*\{[^}]*position:\s*sticky;\s*top:\s*0/);
+  assert.match(syncCss, /\.account-overview-banner\s*\{[^}]*var\(--bg-surface-1,\s*var\(--panel-2\)\)/);
+
+  // 11. Widened desktop stage & Personal Center widths + macOS overlay traffic-light clearance when collapsed
+  assert.match(tokensCss, /--studio-stage-w:\s*1680px;/);
+  assert.match(tokensCss, /--studio-account-w:\s*1280px;/);
+  assert.match(syncCss, /\.account-page\.settings-pages\s*>\s*div\s*\{[^}]*max-width:\s*var\(--studio-account-w,\s*1160px\)/);
+  assert.match(studioCss, /\.app-shell\s+\.settings-page\.account-surface\s*>\s*\.surface-heading\s*\{[^}]*width:\s*min\(100%,\s*var\(--studio-account-w,\s*1280px\)\)/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s+\.settings-page\s*>\s*\.surface-heading\s*\{[^}]*padding-top:\s*43px/);
+  assert.match(layoutCss, /\.workspace-home\[data-view=overview\]\{--overview-width:var\(--studio-stage-w,1680px\)\}/);
+});
+
+test('Workspace dropdown transparent scrollbar, full-year single-row TokenActivity, and Proposal C floating glass island hold', async () => {
+  const [selectCss, controlsCss, tokenTsx, tokenCss, tokensCss, materialCss, studioCss, appSidebarTsx, treeCss, tablesCss] = await Promise.all([
+    readFile(new URL('../apps/web/src/components/Select.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/controls.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/TokenActivity.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/TokenActivity.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/tokens.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio-material.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/studio.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/AppSidebar.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/minutes-tree.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/summary-tables.css', import.meta.url), 'utf8'),
+  ]);
+
+  // a) .select-options::-webkit-scrollbar transparent track + pill thumb & no un-gated scrollbar-width
+  assert.match(selectCss, /\.select-options\.select-portal\.select-menu[^{]*\{[^}]*overflow-x:\s*hidden;\s*overflow-y:\s*auto;/);
+  assert.match(selectCss, /\.select-options::-webkit-scrollbar\s*\{[^}]*width:\s*5px;\s*height:\s*5px;\s*background:\s*transparent;/);
+  assert.match(selectCss, /\.select-options::-webkit-scrollbar-track,\s*\.select-options::-webkit-scrollbar-corner\s*\{[^}]*background:\s*transparent;[^}]*border:\s*0;[^}]*box-shadow:\s*none;/);
+  assert.match(selectCss, /\.select-options::-webkit-scrollbar-thumb\s*\{[^}]*border-radius:\s*var\(--r-pill,\s*999px\)/);
+  assert.doesNotMatch(selectCss, /scrollbar-width\s*:/);
+  assert.match(controlsCss, /:is\([^)]*\.select-options,\s*\.select-menu\)::-webkit-scrollbar\s*\{/);
+
+  // b) TokenActivity removes 22w/365d toggle buttons and locks to full-year single-row data-mode="year"
+  assert.doesNotMatch(tokenTsx, /token-activity-range|22 周|365 天|token-activity-aside|setExpanded/);
+  assert.match(tokenTsx, /data-range="year"\s+data-mode="year"/);
+  assert.match(tokenTsx, /'--token-cols':Math\.max\(53,columns\)/);
+  assert.doesNotMatch(tokenCss, /\.token-activity-range|\.token-activity-aside/);
+
+  // c) Proposal C: sage mist canvas, floating 20px borderless glass sidebar + native toggle, merged single top row, concentric inner controls
+  assert.match(tokensCss, /--bg-canvas:\s*#edf1ee;[\s\S]*--sidebar-w:\s*244px;\s*--sidebar-bg:\s*#eef2ef;\s*--sidebar-border:\s*transparent;/);
+  assert.match(tokensCss, /:root\[data-theme=dark\]:not\(\.recording-capsule-mode\):has\(\.app-shell\)\s*\{[^}]*--sidebar-bg:\s*#171a1c;\s*--sidebar-border:\s*transparent;/);
+  assert.match(materialCss, /\.app-shell\s+\.liquid-rail\s*\{[^}]*border:\s*0;\s*box-shadow:\s*var\(--lg-sidebar-shadow\)/);
+  assert.match(appSidebarTsx, /className="sidebar-collapse-toggle"/);
+  assert.match(studioCss, /\.app-shell\s+:is\(\.workbench-page-identity,\s*\.meeting-project-identity\)\s*>\s*\.brand\s*\{\s*display:\s*none;/);
+  assert.match(studioCss, /\.app-shell\s+\.workspace\s*>\s*\.studio-page-topbar\s+\.workbench-page-identity\s*\{\s*display:\s*none;/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.macos-sidebar-toggle\s*\{[^}]*top:\s*2px;\s*left:\s*74px;/);
+  assert.match(studioCss, /\.app-shell\s+\.workspace\s*>\s*\.studio-page-topbar\s*\{[^}]*min-height:\s*48px;[^}]*border:\s*0;/);
+  assert.match(studioCss, /\.app-shell:not\(\.is-sidebar-collapsed\):not\(\.sidebar-collapsed\)\s+\.workspace\s*>\s*\.studio-page-topbar\s*>\s*\.topbar-start\s*\{\s*display:\s*none;/);
+  assert.match(studioCss, /\.app-shell:is\(\.is-sidebar-collapsed,\s*\.sidebar-collapsed\)\s+\.workspace\s*>\s*\.studio-page-topbar\s*>\s*\.topbar-start/);
+  assert.match(studioCss, /\.meeting-glass-topbar\s*\{[^}]*min-height:\s*52px;/);
+  assert.match(studioCss, /\.app-shell\s+\.workspace\s+\.workspace-scroll:not\(\.record-reading\)\s*\{\s*padding-top:\s*52px;\s*padding-inline:\s*24px;/);
+  assert.match(studioCss, /\.app-shell:not\(\.is-sidebar-collapsed\):not\(\.sidebar-collapsed\)\s+\.workspace\s+\.workspace-scroll:not\(\.record-reading\)\s*\{\s*margin-top:\s*20px;\s*padding-top:\s*0;\s*padding-inline:\s*24px;/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell:not\(\.is-sidebar-collapsed\):not\(\.sidebar-collapsed\)\s+\.workspace\s+\.workspace-scroll:not\(\.record-reading\)\s*\{\s*margin-top:\s*43px;\s*padding-top:\s*0;/);
+  assert.match(studioCss, /\.app-shell:not\(\.is-sidebar-collapsed\):not\(\.sidebar-collapsed\)\s+\.workspace-home\[data-view\]\s*>\s*\.studio-page-heading[\s\S]*?position:\s*sticky;\s*top:\s*0;/);
+  assert.match(tokensCss, /--studio-reading-w:\s*800px;/);
+  assert.match(treeCss, /\.minutes-tree\.is-compact>\.minutes-branch:first-child>h4\{z-index:1;background:transparent\}/);
+  assert.match(studioCss, /\.app-shell\s+\.minutes-tree\.is-compact\s+\.branch-node\.branch-summary\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--branch-color\)/);
+  assert.match(tablesCss, /\.summary-table\s+th\s*\{[^}]*background:\s*transparent;/);
+  const [playerCss, popoverTsxFromTest, notesCss, selectCssFull] = await Promise.all([
+    readFile(new URL('../apps/web/src/components/AudioPlayer.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingActionsPopover.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/workbench.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Select.css', import.meta.url), 'utf8'),
+  ]);
+  assert.doesNotMatch(studioCss, /\.app-shell\s+\.minutes-tree\.is-compact\s+\.branch-node:not\(\.branch-table\):hover\s*\{[^}]*transform:\s*translateX/);
+  assert.match(studioCss, /\.app-shell\s+\.minutes-tree\.is-compact\s+\.branch-node\.branch-summary\s*\{[^}]*color-mix\(in srgb,\s*var\(--branch-color\)\s*14%,\s*#ffffff\)/);
+  assert.match(playerCss, /\.player-rate\s+\.select\.select-enhanced\s+\.select-trigger\s*\{[^}]*width:\s*78px;\s*min-width:\s*78px;/);
+  assert.match(studioCss, /\.meeting-glass-topbar\s+\.meeting-more-actions:popover-open\s*\{[^}]*display:\s*flex;[^}]*height:\s*fit-content;/);
+  assert.match(popoverTsxFromTest, /height:\s*'auto'/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.workbench-context\.is-open\s*\{\s*top:\s*32px;\s*right:\s*10px;\s*bottom:\s*10px;\s*border-radius:\s*18px;/);
+  assert.match(notesCss, /\.app-shell\s+\.notes-workbench\s+\.button\s*\{\s*margin-top:\s*0;/);
+  assert.match(selectCssFull, /\.select\.select-enhanced\.is-open\s*>\s*\.select-trigger:focus-visible\s*\{\s*outline:\s*none;/);
+
+  const [voiceTsx, voiceCss, settingsTsx, agentTsx, homeCss] = await Promise.all([
+    readFile(new URL('../apps/web/src/components/VoiceprintDialog.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/VoiceprintDialog.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/SettingsPage.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingAgentCenter.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/WorkspaceHome.css', import.meta.url), 'utf8'),
+  ]);
+  assert.doesNotMatch(voiceTsx, /授权自动深化|enable-learning/);
+  assert.match(voiceCss, /\.voice-person-list\s*>\s*button\.voice-person-row\[aria-pressed="true"\]\s*\{[^}]*inset 3px 0 0 var\(--brand/);
+  assert.match(settingsTsx, /<SectionNavigation\s+tabs=\{settingsTabs\}/);
+  assert.match(agentTsx, /<SectionNavigation\s+tabs=\{navigation\}/);
+  assert.match(homeCss, /\.app-shell\s+\.workspace-home\[data-view="overview"\]\s*>\s*\.directory-charts\s*>\s*section[\s\S]*?padding:\s*20px 22px;/);
 });

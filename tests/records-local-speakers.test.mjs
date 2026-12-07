@@ -498,16 +498,18 @@ test('deleting a waiting person cancels its due learning work instead of polling
   await service.remove('owner',personId);assert.deepEqual((await service.people('owner')).jobs,[]);await service.run();assert.equal((await repo.get(input.requestId)).status,'cancelled');await assert.rejects(service.savePerson('owner',{id:personId,name:'旧请求'}),{code:'voiceprint_not_found'});
 }));
 
-test('automatic learning requires consent and confirmed fresh audio, deduplicates, and fences revocation during inference',()=>fixture(async({repo,record,segment,input})=>{
+test('automatic learning enables automatically after enrollment without manual consent, supports toggle/fencing, and deduplicates confirmed audio',()=>fixture(async({repo,record,segment,input})=>{
   let entered, release, holding=false;
   const started=new Promise(resolve=>{entered=resolve;}),proceed=new Promise(resolve=>{release=resolve;});
   const library=voiceprints(repo,{infer:async()=>{if(holding){entered();await proceed;}return {embedding:vector(0)};}});
   const service=voiceLearning(repo,{library}),personId=randomUUID();
   await service.savePerson('owner',{id:personId,name:'林工'});
   await library.enroll('owner','all',{...input,personId});
-  const enable=async consent=>service.automaticLearning('owner',personId,{enabled:true,consent,libraryRevision:(await service.people('owner')).revision});
-  await assert.rejects(enable(false),{code:'voiceprint_consent_required'});
-  assert.equal((await enable(true)).people[0].automaticLearning,true);
+  assert.equal((await service.people('owner')).people[0].automaticLearning,true);
+  await service.automaticLearning('owner',personId,{enabled:false,libraryRevision:(await service.people('owner')).revision});
+  assert.equal((await service.people('owner')).people[0].automaticLearning,false);
+  await service.automaticLearning('owner',personId,{enabled:true,libraryRevision:(await service.people('owner')).revision});
+  assert.equal((await service.people('owner')).people[0].automaticLearning,true);
   const next=async()=>{
     const id=randomUUID(),copy={...record,id,retainAudio:true,capture:'completed',voiceMatch:{status:'queued',learningOnly:true},
       segments:[{...segment,speaker:'林工',personId,speakerMatch:'automatic'}]};

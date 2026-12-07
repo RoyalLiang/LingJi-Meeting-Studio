@@ -1,17 +1,15 @@
 .summary-tables { display: grid; gap: 24px; margin-top: 26px; min-width: 0; }
 .summary-table { margin: 0; min-width: 0; }
-.summary-table figcaption { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 0 0 12px; }
-.summary-table h4 { font-size: 15px; }
+.summary-table figcaption { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 0 0 8px; }
+.summary-table h4 { font-size: 14px; font-weight: 640; color: var(--ink-1); }
 .summary-table-scroll { max-width: 100%; overflow-x: auto; border: 0; border-radius: var(--r-item, 13px); overscroll-behavior-inline: contain; scrollbar-width: thin; scrollbar-color: var(--hairline-strong, var(--border)) transparent; }
-.summary-table table { width: 100%; min-width: 480px; border-collapse: separate; border-spacing: 0; text-align: left; table-layout: fixed; font-size: 13px; line-height: 1.8; }
-.summary-table th { background: var(--bg-surface-1, var(--panel-2)); font-weight: 600; color: var(--ink-1); border-bottom: 0; }
-.summary-table thead th:first-child { border-top-left-radius: var(--r-control, 12px); border-bottom-left-radius: var(--r-control, 12px); }
-.summary-table thead th:last-child { border-top-right-radius: var(--r-control, 12px); border-bottom-right-radius: var(--r-control, 12px); }
-.summary-table :is(th, td) { padding: 12px 14px; border-right: 0; vertical-align: top; overflow-wrap: anywhere; }
-.summary-table td { border-bottom: 1px solid var(--hairline, var(--border)); }
+.summary-table table { width: 100%; min-width: 480px; border-collapse: separate; border-spacing: 0; text-align: left; table-layout: fixed; font-size: 14px; line-height: 1.65; }
+.summary-table th { background: transparent; font-size: 12px; font-weight: 600; color: var(--ink-3); border-bottom: 1px solid color-mix(in srgb, var(--hairline, var(--border)) 75%, transparent); }
+.summary-table :is(th, td) { padding: 10px 12px 10px 10px; border-right: 0; vertical-align: middle; overflow-wrap: anywhere; }
+.summary-table td { color: var(--ink-1); border-bottom: 1px solid color-mix(in srgb, var(--hairline, var(--border)) 50%, transparent); transition: background-color 140ms ease, border-color 140ms ease; }
 .summary-table tbody tr:last-child td { border-bottom: 0; }
-.summary-table tbody tr { transition: background-color 140ms ease; }
 .summary-table tbody tr:hover { background: var(--bg-subtle, color-mix(in srgb, var(--panel-2) 55%, transparent)); }
+.summary-table tbody tr:hover td { border-bottom-color: transparent; }
 .summary-table tbody tr:hover td:first-child { border-top-left-radius: var(--r-control, 12px); border-bottom-left-radius: var(--r-control, 12px); }
 .summary-table tbody tr:hover td:last-child { border-top-right-radius: var(--r-control, 12px); border-bottom-right-radius: var(--r-control, 12px); }
 .summary-table .citations { margin: 0; }

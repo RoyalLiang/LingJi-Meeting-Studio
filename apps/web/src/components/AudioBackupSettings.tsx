@@ -1,7 +1,6 @@
 import {createPortal} from 'react-dom';
 import {useCallback,useEffect,useId,useRef,useState} from 'react';
 import {isTauri,invoke} from '@tauri-apps/api/core';
-import {FolderOpen} from '@phosphor-icons/react';
 import {api,messageOf} from '../api';
 import {Button} from './ui';
 import {Select} from './Select';
@@ -29,15 +28,18 @@ export function AudioBackupSettings({registerSave,actionsTarget}:{registerSave?:
   },[value,dirty]);
   useEffect(()=>{registerSave?.(save);return()=>registerSave?.(null);},[registerSave,save]);
   const actions=<Button type="button" disabled={!dirty||busy||!value||value.enabled&&!value.directory.trim()} onClick={()=>void save().catch(()=>{})}>{busy?'正在保存…':actionsTarget?'保存设置':'保存音频备份'}</Button>;
-  return <section className="settings-section audio-backup-settings">
-    <div className="audio-backup-heading"><div className="section-title"><FolderOpen size={19}/><h3>原始音频备份</h3></div>{value&&<label className="checkbox-label"><input type="checkbox" checked={value.enabled} disabled={busy} onChange={event=>edit({enabled:event.target.checked})}/><span>启用备份</span></label>}</div>
-    {value&&<>
-      <div className="audio-backup-fields"><div className="audio-backup-row"><label htmlFor={directoryId}>{isTauri()?'备份目录':'服务端备份目录'}</label><div className="audio-backup-directory"><input id={directoryId} aria-label="备份目录" value={value.directory} disabled={!value.enabled||busy} readOnly={isTauri()} placeholder="选择用于保存音频的文件夹" onChange={event=>edit({directory:event.target.value})}/>{isTauri()&&<Button type="button" disabled={!value.enabled||busy} onClick={()=>void choose()}>选择文件夹</Button>}</div></div>
-      <div className="audio-backup-row"><span>自动清理</span><Select label="音频备份自动清理" disabled={!value.enabled||busy} value={String(value.retentionDays)} onChange={retentionDays=>edit({retentionDays:Number(retentionDays)})} options={[{value:'0',label:'永不清理'},...[7,30,90,180].map(days=>({value:String(days),label:`${days} 天后`}))]}/></div>
-      </div>
-      <Toast message={saved?'音频备份设置已保存':''} dismiss={()=>setSaved(false)}/>
-      {value.error&&<FeedbackNotice message={value.error==='audio_backup_rename_failed'?'备份名称未同步，请检查备份目录是否可用。已保存的音频仍保留在原目录。':'部分音频备份未完成，请检查目录或磁盘。应用内原音会保留至备份成功或会议到期。'} warning/>}
-      {(dirty||actionsTarget)&&(actionsTarget?createPortal(<><span className="settings-save-state" role="status" data-dirty={dirty}>{busy?'正在保存…':error?'保存失败':dirty?'有未保存的更改':saved?'已保存':''}</span>{actions}</>,actionsTarget):<div className="audio-backup-actions">{actions}</div>)}</>}
-    {error&&<FeedbackNotice key={error} message={error} error/>}
+  return <section className="provider-module audio-backup-settings">
+    <div className="provider-module-copy"><h3>原始音频备份</h3></div>
+    <div className="provider-module-fields">
+      <div className="audio-backup-heading">{value&&<label className="checkbox-label"><input type="checkbox" checked={value.enabled} disabled={busy} onChange={event=>edit({enabled:event.target.checked})}/><span>启用备份</span></label>}</div>
+      {value&&<>
+        <div className="audio-backup-fields"><div className="audio-backup-row"><label htmlFor={directoryId}>{isTauri()?'备份目录':'服务端备份目录'}</label><div className="audio-backup-directory"><input id={directoryId} aria-label="备份目录" value={value.directory} disabled={!value.enabled||busy} readOnly={isTauri()} placeholder="选择用于保存音频的文件夹" onChange={event=>edit({directory:event.target.value})}/>{isTauri()&&<Button type="button" disabled={!value.enabled||busy} onClick={()=>void choose()}>选择文件夹</Button>}</div></div>
+        <div className="audio-backup-row"><span>自动清理</span><Select label="音频备份自动清理" disabled={!value.enabled||busy} value={String(value.retentionDays)} onChange={retentionDays=>edit({retentionDays:Number(retentionDays)})} options={[{value:'0',label:'永不清理'},...[7,30,90,180].map(days=>({value:String(days),label:`${days} 天后`}))]}/></div>
+        </div>
+        <Toast message={saved?'音频备份设置已保存':''} dismiss={()=>setSaved(false)}/>
+        {value.error&&<FeedbackNotice message={value.error==='audio_backup_rename_failed'?'备份名称未同步，请检查备份目录是否可用。已保存的音频仍保留在原目录。':'部分音频备份未完成，请检查目录或磁盘。应用内原音会保留至备份成功或会议到期。'} warning/>}
+        {(dirty||actionsTarget)&&(actionsTarget?createPortal(<><span className="settings-save-state" role="status" data-dirty={dirty}>{busy?'正在保存…':error?'保存失败':dirty?'有未保存的更改':saved?'已保存':''}</span>{actions}</>,actionsTarget):<div className="audio-backup-actions">{actions}</div>)}</>}
+      {error&&<FeedbackNotice key={error} message={error} error/>}
+    </div>
   </section>;
 }

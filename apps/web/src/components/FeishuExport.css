@@ -29,6 +29,16 @@
 .collaboration-tool-config:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 5px; }
 .collaboration-tool-config:disabled { cursor: default; }
 .collaboration-tool-icon { display: grid; place-items: center; flex: 0 0 36px; width: 36px; height: 36px; background: var(--bg-surface-2, var(--panel-2)); color: var(--brand, var(--accent)); font-size: 17px; font-weight: 600; border-radius: var(--r-control, 12px); }
+.collaboration-tool-chevron { flex: none; color: var(--ink-3); transition: transform 160ms var(--studio-ease-out, ease), color 140ms ease; }
+.collaboration-tool-config:hover:not(:disabled) .collaboration-tool-chevron { color: var(--ink-1); }
+.collaboration-tool-config[aria-expanded="true"] .collaboration-tool-chevron { transform: rotate(180deg); }
+.collaboration-tool-note { display: flex; align-items: center; gap: 7px; margin: 0; padding-top: 10px; border-top: 1px solid var(--hairline, var(--border)); font-size: 12px; line-height: 20px; min-height: 20px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.collaboration-tool-note::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.collaboration-tool-note.success { color: var(--brand, var(--accent)); }
+.collaboration-tool-note.error { color: var(--down); }
+.collaboration-tool-note.stale,
+.collaboration-tool-note.pending { color: var(--warn); }
+.feishu-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
 
 .collaboration-health { display: inline-block; flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
 .collaboration-health.healthy { background: var(--up); }
@@ -48,22 +58,102 @@
 @keyframes feishu-progress-turn { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .feishu-progress-spinner { animation: none; } }
 
-.feishu-automation { width: 100%; }
-.feishu-automation .collaboration-tool { padding: 0; flex-wrap: wrap; }
+.feishu-automation { --feishu-control: 40px; width: 100%; max-width: var(--studio-stage-w, 1360px); min-width: 0; display: block; padding-top: 4px; color: var(--ink-1); }
+.meeting-agent-center .automation-panel > .feishu-export,
+.meeting-agent-center > .feishu-export { padding-top: 4px; }
+.automation-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 56px; box-sizing: border-box; padding: 6px 0 18px; border-bottom: 1px solid var(--hairline, var(--border)); }
+.automation-heading > div { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.automation-heading h2 { font-size: 20px; font-weight: 600; letter-spacing: -.3px; margin: 0; }
+.automation-heading-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.automation-heading .git-state { display: inline-flex; align-items: center; gap: 6px; font-size: .75rem; color: var(--ink-3); white-space: nowrap; }
+.automation-heading .git-state::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.automation-heading .git-state.enabled { color: var(--ink-3); }
+.automation-heading .git-state.enabled::before { background: var(--brand, var(--accent)); }
+.automation-setting-row { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 20px; padding: 16px 0; min-width: 0; }
+.automation-group-label { padding-top: 2px; }
+.automation-group-label h3 { font-size: 14px; font-weight: 600; letter-spacing: -.1px; margin: 0; color: var(--ink-1); }
+.automation-group-fields { min-width: 0; display: grid; gap: 16px; padding: 18px 20px; border-radius: var(--r-card, 18px); background: var(--bg-surface-1, var(--panel-2)); }
+.feishu-automation label:not(.checkbox-label):not(.feishu-enable):not(.feishu-consent) { gap: 7px; font-size: 12px; font-weight: 500; color: var(--ink-2); }
+.feishu-automation .collaboration-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; padding: 0; flex-wrap: nowrap; }
+.feishu-automation .collaboration-tool-config { flex: none; min-height: 36px; padding: 4px 10px 4px 4px; margin: -4px 0 -4px -4px; border-radius: var(--r-item, 13px); transition: background-color 140ms ease; }
+.feishu-automation .collaboration-tool-config:hover:not(:disabled) { background: var(--bg-subtle-hover, var(--panel-2)); }
 .feishu-automation .collaboration-tool-icon { background: var(--brand-soft, var(--accent-soft)); }
-.feishu-automation .collaboration-tool-controls { align-items: center; flex-wrap: wrap; }
-.feishu-automation .collaboration-tool-controls .capability-switch { margin-block-start: 0; }
-.feishu-automation .collaboration-tools form.feishu-config { margin-top: 16px; padding: 0; background: transparent; }
-.feishu-automation .feishu-fields { align-items: end; }
+.feishu-export .collaboration-tool-controls,
+.feishu-automation .collaboration-tool-controls { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; }
+.feishu-export .collaboration-tool-controls .capability-switch,
+.feishu-automation .collaboration-tool-controls .capability-switch { flex: 0 0 48px; height: 36px; margin-block-start: 0; }
+.feishu-export .collaboration-tool-controls .module-connection-check,
+.feishu-automation .collaboration-tool-controls .module-connection-check { display: flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 0; }
+.feishu-export .collaboration-tool-controls .module-check-result,
+.feishu-automation .collaboration-tool-controls .module-check-result { display: flex; align-items: center; min-height: 36px; gap: 0; min-width: 0; }
+.feishu-export .collaboration-tool-controls .module-check-state,
+.feishu-automation .collaboration-tool-controls .module-check-state { white-space: nowrap; }
+.feishu-export .collaboration-tool-controls .module-connection-check > .button,
+.feishu-automation .collaboration-tool-controls .module-connection-check > .button { flex: none; height: 36px; min-height: 36px; white-space: nowrap; }
+.feishu-automation .collaboration-tools form.feishu-config { margin-top: 4px; padding: 16px 0 0; border-top: 1px solid var(--hairline, var(--border)); border-radius: 0; background: transparent; }
+.feishu-automation .feishu-fields { align-items: end; gap: 16px 20px; }
 .feishu-automation .feishu-fields .select.select-enhanced .select-trigger,
-.feishu-automation .feishu-fields input {
-  min-height: max(42px, var(--touch-target));
-  height: max(42px, var(--touch-target));
+.feishu-automation .feishu-fields input,
+.feishu-automation .feishu-config input {
+  min-height: max(var(--feishu-control), var(--touch-target));
+  height: max(var(--feishu-control), var(--touch-target));
+  border: 0;
   border-radius: var(--r-control, 12px);
+  background: var(--bg-input, var(--bg));
+  box-shadow: var(--input-shadow);
+  color: var(--ink-1);
   padding-inline: 12px;
+  font-size: 13px;
 }
-.automation-config { display: grid; gap: 16px; min-width: 0; }
+.feishu-automation .feishu-fields input:focus-visible,
+.feishu-automation .feishu-config input:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px var(--brand-soft, var(--accent-soft));
+}
+.feishu-automation .feishu-fields .select.select-enhanced .select-trigger { font-size: 12px; }
+.feishu-automation input[type=checkbox] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  max-width: 18px;
+  min-height: 18px;
+  max-height: 18px;
+  aspect-ratio: 1;
+  margin: 0;
+  accent-color: var(--brand, var(--accent));
+}
+.feishu-automation input[type=checkbox]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+.feishu-automation .feishu-options legend { font-size: 12px; font-weight: 500; color: var(--ink-3); margin-bottom: 8px; }
+.feishu-automation .feishu-options .checkbox-label { font-size: 12px; color: var(--ink-2); gap: 8px; cursor: pointer; }
+.feishu-export.feishu-automation .feishu-consent { align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
+.feishu-actions .button { font-size: 12px; white-space: nowrap; }
+.app-shell .workspace .meeting-agent-center .feishu-automation .button,
+.meeting-agent-center .feishu-automation .button { height: max(36px, var(--touch-target)); min-height: max(36px, var(--touch-target)); border-radius: var(--r-pill, 999px); }
+.feishu-automation > .feishu-actions { border-top: 1px solid var(--hairline, var(--border)); padding: 15px 0; margin-top: 8px; }
+.automation-config { min-width: 0; }
 .settings-page .automation-config .section-title { margin-bottom: 0; }
+@media (max-width: 1100px) {
+  .automation-setting-row { grid-template-columns: 130px minmax(0, 1fr); gap: 20px; }
+}
+@media (max-width: 760px) {
+  .feishu-automation { --feishu-control: 44px; }
+  .automation-heading { align-items: start; gap: 16px; }
+  .automation-heading > div { display: grid; gap: 6px; }
+  .automation-heading h2 { font-size: 19px; }
+  .automation-setting-row { grid-template-columns: 1fr; gap: 10px; padding: 14px 0; }
+  .feishu-export .collaboration-tool,
+  .feishu-automation .collaboration-tool { flex-wrap: wrap; }
+  .feishu-export .collaboration-tool-controls,
+  .feishu-automation .collaboration-tool-controls { flex-basis: 100%; flex-wrap: wrap; justify-content: flex-start; }
+  .feishu-export .collaboration-tool-controls .module-check-result,
+  .feishu-automation .collaboration-tool-controls .module-check-result { min-height: 44px; }
+  .feishu-config-grid { grid-template-columns: 1fr; gap: 14px; }
+  .app-shell .workspace .meeting-agent-center .feishu-automation .button,
+  .meeting-agent-center .feishu-automation .button,
+  .feishu-export .collaboration-tool-controls .module-connection-check > .button,
+  .feishu-automation .collaboration-tool-controls .module-connection-check > .button { height: 44px; min-height: 44px; }
+}
 .feishu-section-heading,
 .feishu-section-heading > div { display: flex; align-items: center; gap: 12px; }
 .feishu-section-heading { justify-content: space-between; flex-wrap: wrap; }
@@ -133,7 +223,7 @@
 }
 
 .automation-context-tasks .automation-history { padding: 0; margin: 0; background: transparent; }
-.automation-context-tasks .automation-history-list > article { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; padding: 10px 12px; margin: 0 0 6px; border: 0; border-radius: var(--r-item, 13px); background: var(--bg-elev, var(--bg)); box-shadow: var(--elev-tile-shadow); min-height: 56px; }
+.automation-context-tasks .automation-history-list > article { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; padding: 10px 12px; margin: 0 0 6px; border: 0; border-radius: var(--r-item, 13px); background: color-mix(in srgb, var(--bg-elev, var(--bg)) 84%, transparent); box-shadow: var(--elev-tile-shadow); min-height: 56px; }
 .automation-context-tasks .automation-history-main { display: contents; }
 .automation-context-tasks .automation-history-main strong { min-width: 0; font-size: 12px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .automation-context-tasks .automation-history .automation-history-state { margin: 0; justify-self: end; font-size: .75rem; }

@@ -1,5 +1,5 @@
 import * as opaque from '@serenity-kit/opaque';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { decodeBytes, encodeBytes, newPairSecret, seal, unseal, type Envelope, type Vault } from './vault';
 
 type PairState = { frames: string[]; expires: number };
@@ -21,10 +21,19 @@ function exchange(id: string, proof: string, step?: number, data?: unknown, sign
 }
 
 async function waitForFrame<T>(id: string, proof: string, step: number, expires: number, signal: AbortSignal) {
-  while (!signal.aborted && Date.now() < expires) {
-    const state = await exchange(id, proof, undefined, undefined, signal);
-    if (state.frames[step - 1]) return unpack<T>(state.frames[step - 1]);
-    await new Promise(resolve => window.setTimeout(resolve, 1800));
+  for (let attempt = 0; !signal.aborted && Date.now() < expires; attempt++) {
+    try {
+      const state = await exchange(id, proof, undefined, undefined, signal);
+      if (state.frames[step - 1]) return unpack<T>(state.frames[step - 1]);
+    } catch (failure) {
+      if (!(failure instanceof ApiError) || failure.status !== 0) throw failure;
+    }
+    const delay = Math.min(attempt < 6 ? 350 : attempt < 14 ? 700 : 1250, Math.max(0, expires - Date.now()));
+    if (delay > 0) await new Promise<void>(resolve => {
+      const onAbort = () => { window.clearTimeout(timer); resolve(); };
+      const timer = window.setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, delay);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
   throw new Error(signal.aborted ? '配对已取消' : '配对已过期，请重新生成邀请');
 }

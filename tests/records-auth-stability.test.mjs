@@ -27,6 +27,11 @@ function harness(api, {search='',modules={}} = {}) {
   };
   const useRef = initial => { const index = cursor++; return slots[index] ||= { current: initial }; };
   const useCallback = callback => { cursor++; return callback; };
+  const useMemo = (factory, deps) => {
+    const index = cursor++, previous = slots[index];
+    if (previous && deps && deps.length === previous.deps?.length && deps.every((value, i) => Object.is(value, previous.deps[i]))) return previous.value;
+    const value = factory(); slots[index] = { deps, value }; return value;
+  };
   const useEffect = (effect, deps) => {
     const index = cursor++, previous = slots[index]; slots[index] = deps;
     if (!previous || deps.some((value, i) => value !== previous[i])) effects.push(effect);
@@ -36,9 +41,9 @@ function harness(api, {search='',modules={}} = {}) {
   const exports = {};
   const sandbox = {
     module: { exports }, exports,
-    require: name => name === 'react' ? { memo:component=>component, useState, useRef, useEffect, useLayoutEffect:useEffect, useCallback, lazy: () => component } : name === 'react/jsx-runtime' ? {
+    require: name => name === 'react' ? { memo:component=>component, useState, useRef, useEffect, useLayoutEffect:useEffect, useCallback, useMemo, lazy: () => component } : name === 'react/jsx-runtime' ? {
       jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: Symbol('fragment')
-    } : name === './components/RecordingProgress' ? {createCaptureSignals:()=>({update(){}}),RecordingProgress:component,RecordingRuntime:component,LiveMeetingControls:component,LiveCaptureSetup:component} : name === './useClientUpdates' ? { useClientUpdates: () => ({native:false,status:{phase:'idle',currentVersion:'0.1.47',downloaded:0}}) } : name === './audio/native-runtime' ? {setNativeAudioTransport(){},nativeCaptureSessions:async()=>[]} : ['./api', '../api'].includes(name) ? { api, ApiError: class ApiError extends Error { constructor(message, status) { super(message); this.status = status; } }, setCsrf() {}, setAudioTransport() {}, messageOf: error => error.message } : modules[name] || generic,
+    } : name === './components/RecordingProgress' ? {createCaptureSignals:()=>({update(){}}),RecordingProgress:component,RecordingRuntime:component,LiveMeetingControls:component,LiveCaptureSetup:component} : name === './components/MeetingControls' ? { MeetingControls: Object.assign(component, { meetingControlsState: () => ({ ended: false, job: undefined, failed: false, audioFailed: false, finishing: false, blocked: false }) }) } : name === './useClientUpdates' ? { useClientUpdates: () => ({native:false,status:{phase:'idle',currentVersion:'0.1.47',downloaded:0}}) } : name === './audio/native-runtime' ? {setNativeAudioTransport(){},nativeCaptureSessions:async()=>[]} : ['./api', '../api'].includes(name) ? { api, ApiError: class ApiError extends Error { constructor(message, status) { super(message); this.status = status; } }, setCsrf() {}, setAudioTransport() {}, messageOf: error => error.message } : modules[name] || generic,
     location: { pathname: '/', search }, localStorage: { getItem: () => null }, navigator: { onLine: true },
     URLSearchParams, AbortController, document: { documentElement: { dataset: {} } },
     FormData: class { constructor(form) { this.form = form; } get(name) { return this.form[name] ?? null; } },

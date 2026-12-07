@@ -17,7 +17,7 @@ type LearnInput={personId:string;requestId:string;recordId:string;segmentId:stri
 type StatusFilter='all'|'enabled'|'disabled';
 
 const time=(ms=0)=>`${Math.floor(ms/60000)}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}`;
-const isPersonEnabled=(person:Person)=>person.recognitionEnabled!==false&&person.entries.some(entry=>entry.global);
+const isPersonEnabled=(person:Person)=>person.recognitionEnabled!==false&&Boolean(person.entries?.some(entry=>entry.global));
 
 function createUuid(){
   if(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function')return crypto.randomUUID();
@@ -88,7 +88,7 @@ function SamplePicker({person,available,busy,save,cancel}:{person:Person;availab
 }
 
 export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?:(id:string)=>void}){
-  const [bank,setBank]=useState<Bank|null>(null),[selected,setSelected]=useState(''),[query,setQuery]=useState(''),[statusFilter,setStatusFilter]=useState<StatusFilter>('all'),[mode,setMode]=useState<'detail'|'new'|'rename'|'add'|'consent'|'stop'|'delete'|'enable-learning'>('detail');
+  const [bank,setBank]=useState<Bank|null>(null),[selected,setSelected]=useState(''),[query,setQuery]=useState(''),[statusFilter,setStatusFilter]=useState<StatusFilter>('all'),[mode,setMode]=useState<'detail'|'new'|'rename'|'add'|'consent'|'stop'|'delete'>('detail');
   const [name,setName]=useState(''),[consent,setConsent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const alive=useRef(true),pending=useRef(false),generation=useRef(0),createId=useRef(createUuid()),libraryRoot=useRef<HTMLDivElement>(null);
   const load=useCallback(async(signal?:AbortSignal)=>{const token=++generation.current,value=await api<Bank>('/voiceprints/people','GET',undefined,signal);if(alive.current&&token===generation.current&&!signal?.aborted)setBank(value);},[]);
@@ -217,12 +217,8 @@ export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?
                         <Status tone={person.automaticLearning?'success':''}>{person.automaticLearning?'已启用':'已关闭'}</Status>
                       </div>
                     </div>
-                    {person.automaticLearning?<Button onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:false,libraryRevision:bank?.revision}),()=>setMode('detail'))}>关闭自动深化</Button>:<Button disabled={!bank?.available} onClick={()=>{setConsent(false);setMode('enable-learning');}}>授权自动深化</Button>}
+                    {person.automaticLearning?<Button onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:false,libraryRevision:bank?.revision}),()=>setMode('detail'))}>关闭自动深化</Button>:<Button disabled={!bank?.available} onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:true,libraryRevision:bank?.revision}),()=>setMode('detail'))}>开启自动深化</Button>}
                   </div>
-                  {mode==='enable-learning'&&<div className="voice-confirm">
-                    <label className="voice-consent"><input type="checkbox" checked={consent} onChange={event=>setConsent(event.target.checked)}/><span>已获本人同意，在会后从保留原音且已人工确认的发言中自动补充声音，用于本账户跨会议识别。</span></label>
-                    <div className="actions"><Button variant="primary" disabled={!consent} onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:true,consent:true,libraryRevision:bank?.revision}),()=>setMode('detail'))}>确认授权</Button><Button variant="ghost" onClick={()=>setMode('detail')}>取消</Button></div>
-                  </div>}
                 </section>}
               </aside>
 

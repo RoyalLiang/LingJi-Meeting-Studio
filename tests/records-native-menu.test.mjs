@@ -67,6 +67,8 @@ test('native updater menu listener shares dropdown preferences and rechecks the 
     document, ...engineModule, exports: {}, isTauri: () => true,
     useRef: current => { const ref={current};refs.push(ref);return ref; },
     useState: value => [typeof value === 'function' ? value() : value, () => {}],
+    useCallback: fn => fn,
+    useMemo: fn => fn(),
     useEffect: effect => { cleanups.push(effect()); },
     invoke: async (command, input) => { calls.push({ command, input: structuredClone(input) }); if (command === 'update_check' && status.phase !== 'ready') status = { ...status, phase: 'available' }; if (command === 'update_download') status = { ...status, phase: 'ready' }; return status; },
     listen: async (name, listener) => { listeners.set(name, listener); return () => removed.push(name); },

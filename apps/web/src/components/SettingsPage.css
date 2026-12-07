@@ -1,8 +1,11 @@
-/* Settings Zero-Jump Tab Switching & Stable Persistent Header */
+/* Settings Zero-Jump Tab Switching, Git-Parity 2-Column Layout & Clean Scroll Boundary */
 .settings-page > .surface-heading {
   flex: none;
-  min-height: 60px;
+  min-height: 54px;
   align-items: center;
+  padding-block: 10px;
+  border-bottom: 0;
+  box-sizing: border-box;
 }
 .settings-page > .surface-heading .surface-actions {
   display: flex;
@@ -17,13 +20,219 @@
 }
 .settings-page > .studio-section-tabs {
   flex: none;
+  margin-top: 12px;
+  margin-bottom: 14px;
 }
 .settings-page > .settings-pages {
+  overflow-x: hidden;
+  overflow-y: scroll;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
+.settings-page:not(.account-surface) > .settings-pages {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+  padding: 8px 24px 36px;
+  border-top: 0;
+  scroll-padding-top: 16px;
+}
+.settings-page .provider-module-fields {
+  border-radius: var(--r-card, 20px);
+  box-shadow: var(--elev-tile-shadow);
+}
+.settings-page:not(.account-surface) > .settings-pages.settings-language {
+  display: block;
+}
+.settings-page:not(.account-surface) > .settings-pages > .settings-tab-panel {
+  width: min(100%, var(--studio-stage-w, 1360px));
+  max-width: var(--studio-stage-w, 1360px);
+  margin-inline: auto;
+}
 .settings-page.account-surface > .settings-pages.account-page {
   padding: 0;
+}
+
+/* Git-parity section headers, controls & zero-jump module connection checks */
+.settings-page .settings-heading-select {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.settings-page .settings-heading-select > span {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.settings-page .settings-heading-select > .select {
+  flex: 1;
+  min-width: 160px;
+}
+.settings-page .provider-module-fields .checkbox-label,
+.settings-page .provider-module-fields .checkbox-label:has(input:checked) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  min-height: 28px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.settings-page .studio-transparency-option {
+  margin-block: 4px 0;
+}
+.settings-page .settings-diagnostics-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+}
+.settings-page .diagnostic-check-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.settings-page .settings-inline-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.settings-page .audio-backup-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.settings-page .client-updates {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+.settings-page .client-update-policy .actions .button {
+  min-width: 116px;
+  justify-content: center;
+  white-space: nowrap;
+}
+.settings-page .client-update-activity {
+  margin-top: 12px;
+  min-height: 62px;
+  box-sizing: border-box;
+  background: var(--bg-elev, var(--bg));
+  border-radius: var(--r-item, 13px);
+  box-shadow: var(--elev-tile-shadow);
+}
+.settings-page .client-update-status {
+  min-height: 40px;
+}
+.settings-page .client-update-status > span {
+  min-height: 18px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-page .client-update-status > span.is-error {
+  color: var(--down);
+}
+.settings-page .microphone-test {
+  display: grid;
+  gap: 4px;
+}
+.settings-page .microphone-test > .button {
+  min-width: 112px;
+  justify-content: center;
+}
+.settings-page .microphone-test-status {
+  margin: 0;
+  min-height: 16px;
+  line-height: 16px;
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-page .microphone-test .source-signal-meter {
+  height: 3px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.settings-page .microphone-test .source-signal-meter.is-active {
+  opacity: 1;
+}
+.settings-page .device-settings .device-microphone-row {
+  align-items: flex-start;
+  gap: 12px;
+}
+.settings-page .device-settings .device-microphone-row > .microphone-test {
+  flex: 0 0 auto;
+  min-width: 128px;
+  padding-top: 25px;
+  gap: 4px;
+}
+.settings-page .device-settings .playback-source-settings {
+  margin: 2px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline, var(--border));
+}
+.settings-page .playback-source-label {
+  margin: 0 0 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.settings-page .playback-source-control .button {
+  height: var(--control-height, 40px);
+  min-height: var(--control-height, 40px);
+  width: var(--control-height, 40px);
+  min-width: var(--control-height, 40px);
+}
+.settings-page .playback-source-settings .fine-print {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+.settings-page .audio-backup-settings .audio-backup-heading {
+  margin-bottom: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline, var(--border));
+}
+.settings-page .audio-backup-settings .audio-backup-fields {
+  gap: 12px;
+}
+.settings-page .audio-backup-settings .audio-backup-row {
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 12px;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.settings-page .audio-backup-settings :is(.audio-backup-directory input, .audio-backup-directory .button, .audio-backup-fields .select-trigger) {
+  height: var(--control-height, 40px);
+  min-height: var(--control-height, 40px);
+}
+@media (max-width: 800px) {
+  .settings-page .device-settings .device-microphone-row > .microphone-test {
+    padding-top: 8px;
+  }
+}
+@media (max-width: 650px) {
+  .settings-page .audio-backup-settings .audio-backup-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .settings-page .audio-backup-settings :is(.audio-backup-directory input, .audio-backup-directory .button, .audio-backup-fields .select-trigger) {
+    height: 44px;
+    min-height: 44px;
+  }
 }
 
 @keyframes settings-tab-fade {

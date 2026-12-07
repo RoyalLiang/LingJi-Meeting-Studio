@@ -39,7 +39,7 @@ export function SpeakerPanel({recordId,segment,playable,unavailable,onSaved,clos
     const timer=setTimeout(()=>void api<Bank>('/voiceprints/people','GET',undefined,controller.signal).then(value=>{
       if(controller.signal.aborted)return;
       setBank(value);
-      setJob(value.jobs.find(row=>row.id===job.id)||job);
+      setJob(value.jobs?.find(row=>row.id===job.id)||job);
     }).catch(()=>{if(!controller.signal.aborted)setJob({...job});}),4000);
     return ()=>{clearTimeout(timer);controller.abort();};
   },[job]);
@@ -99,14 +99,14 @@ export function SpeakerPanel({recordId,segment,playable,unavailable,onSaved,clos
       {searching&&<label className="speaker-search"><MagnifyingGlass size={15} aria-hidden="true"/><input autoFocus type="search" aria-label="搜索库中人物" value={query} maxLength={80} placeholder="搜索库中人物" onChange={event=>setQuery(event.target.value)}/></label>}
       <div className="speaker-people">
         {choices.map(person=><Button type="button" key={person.id} className="speaker-person-select" aria-pressed={person.id===choice} onClick={()=>choose(person.id,person.name)}><span className="speaker-person-avatar" aria-hidden="true">{Array.from(person.name)[0]}</span><span>{person.name}</span></Button>)}
-        {bank&&<><Button type="button" aria-pressed={choice==='new'} onClick={()=>choose('new')}><Plus size={14}/>新建人物</Button>{bank.people.length>3&&<Button type="button" variant="ghost" aria-expanded={searching} onClick={()=>{setSearching(!searching);setQuery('');}}>{searching?'收起搜索':'选择其他人物'}</Button>}</>}
+        {bank&&<><Button type="button" aria-pressed={choice==='new'} onClick={()=>choose('new')}><Plus size={14}/>新建人物</Button>{(bank.people?.length||0)>3&&<Button type="button" variant="ghost" aria-expanded={searching} onClick={()=>{setSearching(!searching);setQuery('');}}>{searching?'收起搜索':'选择其他人物'}</Button>}</>}
       </div>
       {searching&&!choices.length&&<p className="speaker-learning-state">没有匹配的人物。</p>}
       {libraryError&&<p className="speaker-learning-state" role="status">{libraryError}</p>}
       <footer>
         {canLearn&&<label className="speaker-consent"><input type="checkbox" checked={consent} onChange={event=>setConsent(event.target.checked)}/>已获本人同意将这段声音用于跨会议识别</label>}
         {choice&&learningBlock&&<p className="speaker-learning-state">{learningBlock}</p>}
-        {selected?.automaticLearning&&<p className="speaker-learning-state">此人物已授权会后自动深化</p>}
+        {selected?.automaticLearning&&<p className="speaker-learning-state">此人物已开启会后自动深化</p>}
 
         {error&&<FeedbackNotice key={error} message={error} error persistent inline/>}
         {(notice||job)&&<p role="status" className="speaker-learning-state">{job ? jobMessages[job.status] : notice}</p>}

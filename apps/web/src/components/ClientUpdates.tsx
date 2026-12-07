@@ -1,5 +1,4 @@
 import {currentReleaseNotes} from '../release-notes';
-import {FeedbackNotice} from './FeedbackNotice';
 import { useState } from 'react';
 import { releaseVersion as version } from '../../../../package.json';
 import { ArrowUp, ArrowsClockwise, DownloadSimple } from '@phosphor-icons/react';
@@ -22,15 +21,14 @@ export function ClientUpdatesPanel({ updates }: { updates: ReturnType<typeof use
           {value:'manual',label:'手动检查'}, {value:'check',label:'自动检查'}, {value:'background',label:'自动检查并后台下载'}
         ]}/><ClientUpdateActions updates={updates}/>
       </div>}
-    {(busy || status.phase==='ready' || status.phase==='disabled' || status.error) && <div className="client-update-activity"><div className="client-update-status" role="status" aria-live="polite"><strong>{status.phase === 'current' ? '已是最新版本' : status.phase === 'available' ? `发现新版本 v${status.version}` : description[status.phase] || `当前版本 v${status.currentVersion || version}`}</strong>{status.phase === 'ready' && installReason && <span>{installReason}</span>}</div>
+    <div className="client-update-activity"><div className="client-update-status" role="status" aria-live="polite"><strong>{status.phase === 'current' ? '已是最新版本' : status.phase === 'available' ? `发现新版本 v${status.version}` : description[status.phase] || `当前版本 v${status.currentVersion || version}`}</strong><span className={status.error ? 'is-error' : undefined} role={status.error ? 'alert' : undefined} title={status.error || (status.phase === 'ready' ? installReason : undefined) || undefined}>{status.error || (status.phase === 'ready' ? installReason : '') || '\u00a0'}</span></div>
     {<div className="update-download" hidden={status.phase !== 'downloading'}>
       <div className="update-download-meta"><span>{progress.size}</span><span>{progress.percent === null ? '大小待确认' : `${progress.percent}%`}</span></div>
       <div className={`update-download-track${progress.percent === null ? ' is-indeterminate' : ''}`} role="progressbar" aria-label="更新下载进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent ?? undefined} aria-valuetext={progress.size}>
         <span style={{width:progress.percent === null ? '30%' : `${progress.percent}%`}}/>
       </div>
     </div>}
-    {status.error && <FeedbackNotice key={status.error} message={status.error} error/>}
-    </div>}
+    </div>
     {items.length ? <ul className="update-notes-list">{items.map((item,index)=><li key={index}>{item}</li>)}</ul> : <p className="muted">此版本暂无更新说明。</p>}
   </section>;
 }

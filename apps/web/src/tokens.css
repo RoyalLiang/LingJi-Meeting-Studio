@@ -5,31 +5,35 @@
 :root.recording-capsule-mode[data-theme=dark]{color-scheme:dark;--page:#121c17;--bg:#1b2821;--panel-2:#24352b;--glass:rgba(27,40,33,.78);--glass-strong:rgba(27,40,33,.985);--border:rgba(199,203,200,.16);--ink-1:#e2eee5;--ink-2:#c2d3c6;--ink-3:#9db4a4;--accent:#a6d9b7;--accent-hover:#c0e7cb;--accent-soft:#2d4536;--on-accent:#143421;--glow:rgba(166,217,183,.16);--up:#a6d9b7;--down:#f4b2a8;--down-soft:#422e2b;--warn:#e1c896;--warn-soft:#393425;--shadow:0 2px 8px rgba(8,21,14,.15);--shadow-lg:0 30px 80px -35px rgba(8,21,14,.7);--ambient-a:#223c2d;--ambient-b:#2c3026;--overlay:rgba(5,14,9,.56)}
 
 :root:not(.recording-capsule-mode):has(.app-shell) {
-  --page: #f6f6f5;
+  --page: #edf1ee;
   --bg: #ffffff;
-  --bg-canvas: #ffffff;
-  --bg-page-tint: #f6f6f5;
-  --bg-surface-1: #f7f7f6;
-  --bg-surface-2: #efefed;
+  --bg-canvas: #edf1ee;
+  --bg-page-tint: #edf1ee;
+  --bg-surface-1: rgba(255, 255, 255, 0.94);
+  --bg-surface-2: #f4f7f5;
   --bg-elev: #ffffff;
   --bg-input: #ffffff;
-  --bg-subtle: rgba(23, 23, 22, 0.044);
-  --bg-subtle-hover: rgba(23, 23, 22, 0.082);
-  --sidebar-w: 242px;
+  --bg-subtle: rgba(20, 34, 26, 0.048);
+  --bg-subtle-hover: rgba(20, 34, 26, 0.082);
+  --sidebar-w: 244px;
+  --sidebar-bg: #eef2ef;
+  --sidebar-border: transparent;
   --studio-inspector-w: 332px;
-  --studio-stage-w: 800px;
+  --studio-stage-w: 1680px;
+  --studio-reading-w: 800px;
+  --studio-account-w: 1280px;
   /* 6-step concentric radius ladder (R_outer = R_inner + padding) */
-  --r-shell: 26px;
-  --r-sheet: 24px;
-  --r-card: 18px;
-  --r-item: 13px;
-  --r-control: 12px;
+  --r-shell: 20px;
+  --r-sheet: 20px;
+  --r-card: 20px;
+  --r-item: 10px;
+  --r-control: 10px;
   --r-micro: 8px;
   --r-pill: 999px;
   --studio-ease-out: cubic-bezier(.2,.85,.25,1);
   --studio-spring: cubic-bezier(.22,1.16,.36,1);
   --studio-spring-snappy: cubic-bezier(.25,1.08,.35,1);
-  --panel-2: #f7f7f6;
+  --panel-2: rgba(255, 255, 255, 0.94);
   --glass: #fafaf9;
   --glass-strong: #ffffff;
   --border: #dededb;
@@ -56,12 +60,12 @@
   --focus-ring: #1c6648;
   --input-shadow: 0 1px 3px rgba(18, 20, 26, 0.045), 0 0 0 0.5px rgba(18, 20, 26, 0.028);
   --input-shadow-hover: 0 3px 10px -3px rgba(18, 20, 26, 0.09), 0 0 0 0.5px rgba(18, 20, 26, 0.055);
-  --elev-tile-shadow: 0 1px 3px rgba(18, 20, 26, 0.04);
+  --elev-tile-shadow: 0 2px 12px -4px rgba(18, 32, 24, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 0 0 0.5px rgba(18, 32, 24, 0.035);
   /* Calibrated directional Apple Liquid Glass & Frosted Glass optics (Light) */
-  --lg-blur-chrome: 36px;
-  --lg-blur: 30px;
+  --lg-blur-chrome: 28px;
+  --lg-blur: 22px;
   --lg-blur-menu: 36px;
-  --lg-sat: 215%;
+  --lg-sat: 195%;
   --lg-sat-menu: 215%;
   --lg-menu-bright: 1.03;
   --lg-rim-top: rgba(255, 255, 255, 0.98);
@@ -69,7 +73,10 @@
   --lg-rim-outer: rgba(18, 20, 26, 0.032);
   --lg-edge: inset 0 1.25px 0 var(--lg-rim-top), inset 0 -0.75px 0 var(--lg-rim-bottom), 0 0 0 0.5px var(--lg-rim-outer);
   --lg-menu-edge: inset 0 1.25px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 1px rgba(255, 255, 255, 0.36), inset 0 -1px 0 rgba(18, 20, 26, 0.03);
-  --lg-sidebar: linear-gradient(166deg, rgba(248, 249, 252, 0.84) 0%, rgba(238, 241, 246, 0.72) 100%);
+  --lg-sidebar: linear-gradient(166deg, rgba(255, 255, 255, 0.80) 0%, rgba(245, 248, 246, 0.66) 58%, rgba(238, 243, 240, 0.74) 100%);
+  --lg-sidebar-shadow: 0 20px 44px -18px rgba(18, 32, 24, 0.16), 0 4px 12px -4px rgba(18, 32, 24, 0.05), inset 0 1.25px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.45), 0 0 0 0.5px rgba(18, 32, 24, 0.065);
+  --lg-pill-bg: linear-gradient(156deg, rgba(255, 255, 255, 0.86) 0%, rgba(246, 249, 247, 0.72) 100%);
+  --lg-pill-shadow: 0 10px 26px -12px rgba(18, 32, 24, 0.14), inset 0 1.25px 0 rgba(255, 255, 255, 0.96), 0 0 0 0.5px rgba(18, 32, 24, 0.065);
   --lg-inspector: linear-gradient(166deg, rgba(249, 250, 252, 0.86) 0%, rgba(239, 242, 247, 0.74) 100%);
   --lg-modal: linear-gradient(156deg, rgba(255, 255, 255, 0.90) 0%, rgba(247, 249, 252, 0.80) 56%, rgba(243, 246, 250, 0.86) 100%);
   --lg-surface: linear-gradient(156deg, rgba(255, 255, 255, 0.82) 0%, rgba(247, 249, 252, 0.58) 56%, rgba(241, 244, 249, 0.68) 100%);
@@ -78,8 +85,8 @@
   --lg-menu-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(244, 246, 250, 0.76) 100%);
   --lg-btn-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(242, 244, 247, 0.74) 100%);
   --lg-btn-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 248, 251, 0.90) 100%);
-  --lg-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 2px 8px -3px rgba(18, 20, 26, 0.085), 0 1px 2px rgba(18, 20, 26, 0.035);
-  --lg-btn-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 6px 16px -6px rgba(18, 20, 26, 0.13), 0 1px 3px rgba(18, 20, 26, 0.045);
+  --lg-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 0.5px rgba(18, 20, 26, 0.085), 0 2px 8px -3px rgba(18, 20, 26, 0.095), 0 1px 2px rgba(18, 20, 26, 0.04);
+  --lg-btn-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 0 0 0.5px rgba(18, 20, 26, 0.13), 0 6px 16px -6px rgba(18, 20, 26, 0.14), 0 1px 3px rgba(18, 20, 26, 0.05);
   --lg-track: rgba(23, 23, 22, 0.046);
   --lg-lens: linear-gradient(180deg, rgba(255, 255, 255, 0.99) 0%, rgba(247, 249, 252, 0.92) 100%);
   --lg-shadow: 0 14px 34px -12px rgba(18, 20, 26, 0.11), 0 2px 6px rgba(18, 20, 26, 0.038);
@@ -91,17 +98,19 @@
 }
 
 :root[data-theme=dark]:not(.recording-capsule-mode):has(.app-shell) {
-  --page: #16171a;
-  --bg: #111214;
-  --bg-canvas: #111214;
-  --bg-page-tint: #16171a;
-  --bg-surface-1: #18191d;
-  --bg-surface-2: #212228;
-  --bg-elev: #202229;
-  --bg-input: #22242b;
-  --bg-subtle: rgba(255, 255, 255, 0.054);
-  --bg-subtle-hover: rgba(255, 255, 255, 0.095);
-  --panel-2: #18191d;
+  --sidebar-bg: #171a1c;
+  --sidebar-border: transparent;
+  --page: #0f1211;
+  --bg: #111413;
+  --bg-canvas: #0f1211;
+  --bg-page-tint: #0f1211;
+  --bg-surface-1: rgba(27, 31, 33, 0.92);
+  --bg-surface-2: #222629;
+  --bg-elev: #24292c;
+  --bg-input: #22262a;
+  --bg-subtle: rgba(255, 255, 255, 0.056);
+  --bg-subtle-hover: rgba(255, 255, 255, 0.098);
+  --panel-2: rgba(27, 31, 33, 0.92);
   --glass: #1c1e24;
   --glass-strong: #202229;
   --border: #363840;
@@ -128,11 +137,11 @@
   --focus-ring: #74d9ab;
   --input-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 1px 3px rgba(5, 6, 9, 0.24);
   --input-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 3px 10px -2px rgba(5, 6, 9, 0.36);
-  --elev-tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 1px 3px rgba(5, 6, 9, 0.20);
+  --elev-tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.075), 0 2px 14px -4px rgba(4, 6, 8, 0.42), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
   /* Calibrated directional Apple Liquid Glass & Frosted Glass optics (Dark — zero #000000 shadows) */
-  --lg-blur-chrome: 36px;
-  --lg-blur: 30px;
-  --lg-sat: 200%;
+  --lg-blur-chrome: 28px;
+  --lg-blur: 22px;
+  --lg-sat: 190%;
   --lg-sat-menu: 200%;
   --lg-menu-bright: 1.06;
   --lg-rim-top: rgba(255, 255, 255, 0.25);
@@ -140,7 +149,10 @@
   --lg-rim-outer: rgba(255, 255, 255, 0.028);
   --lg-edge: inset 0 1.25px 0 var(--lg-rim-top), inset 0 -0.75px 0 var(--lg-rim-bottom), 0 0 0 0.5px var(--lg-rim-outer);
   --lg-menu-edge: inset 0 1.25px 0 rgba(255, 255, 255, 0.24), inset 0 0 0 1px rgba(255, 255, 255, 0.065), inset 0 -1px 0 rgba(5, 6, 9, 0.44);
-  --lg-sidebar: linear-gradient(166deg, rgba(30, 32, 40, 0.84) 0%, rgba(20, 21, 27, 0.76) 100%);
+  --lg-sidebar: linear-gradient(166deg, rgba(35, 39, 44, 0.82) 0%, rgba(24, 27, 31, 0.72) 58%, rgba(20, 23, 27, 0.78) 100%);
+  --lg-sidebar-shadow: 0 22px 48px -16px rgba(4, 6, 8, 0.62), 0 4px 14px -4px rgba(4, 6, 8, 0.34), inset 0 1.25px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.05), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --lg-pill-bg: linear-gradient(156deg, rgba(46, 50, 58, 0.78) 0%, rgba(28, 31, 37, 0.68) 100%);
+  --lg-pill-shadow: 0 12px 28px -10px rgba(4, 6, 8, 0.52), inset 0 1.25px 0 rgba(255, 255, 255, 0.18), 0 0 0 0.5px rgba(255, 255, 255, 0.07);
   --lg-inspector: linear-gradient(166deg, rgba(30, 32, 40, 0.86) 0%, rgba(20, 21, 27, 0.78) 100%);
   --lg-modal: linear-gradient(156deg, rgba(38, 41, 51, 0.90) 0%, rgba(23, 25, 32, 0.82) 56%, rgba(20, 21, 27, 0.88) 100%);
   --lg-surface: linear-gradient(156deg, rgba(48, 52, 63, 0.70) 0%, rgba(27, 29, 37, 0.54) 56%, rgba(23, 25, 32, 0.64) 100%);

@@ -26,10 +26,23 @@ function clock(value: number) {
     : `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-const SavedWaveform=memo(function SavedWaveform({peaks,reveal}:{peaks:number[];reveal:RefObject<HTMLSpanElement|null>}) {
-  const path=peaks.map((peak,index)=>{const height=Math.max(4,Math.sqrt(peak)*38);return `M${index*4+2} ${(48-height)/2}v${height}`;}).join('');
-  const bars=<path d={path} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/>;
-  return <><svg className="player-waveform" viewBox="0 0 768 48" preserveAspectRatio="none" aria-hidden="true">{bars}</svg><span className="player-wave-fill" ref={reveal}><span className="player-wave-reveal"><svg className="player-waveform player-waveform-played" viewBox="0 0 768 48" preserveAspectRatio="none" aria-hidden="true">{bars}</svg></span></span></>;
+const SavedWaveform=memo(function SavedWaveform({peaks,reveal,compact=false}:{peaks:number[];reveal:RefObject<HTMLSpanElement|null>;compact?:boolean}) {
+  const count = compact ? 64 : 96;
+  const pooled = peaks.length >= count ? Array.from({ length: count }, (_, i) => {
+    const start = Math.floor(i * peaks.length / count);
+    const end = Math.max(start + 1, Math.floor((i + 1) * peaks.length / count));
+    let max = 0;
+    for (let j = start; j < end; j++) if (peaks[j] > max) max = peaks[j];
+    return max;
+  }) : peaks;
+  const viewW = pooled.length * 6;
+  const maxBar = compact ? 40 : 42;
+  const path = pooled.map((peak, index) => {
+    const height = Math.max(6, Math.pow(Math.max(0, Math.min(1, peak)), 0.72) * maxBar);
+    return `M${index * 6 + 3} ${((48 - height) / 2).toFixed(2)}v${height.toFixed(2)}`;
+  }).join('');
+  const bars = <path d={path} fill="none" stroke="currentColor" strokeWidth={compact ? '3.2' : '3.4'} strokeLinecap="round"/>;
+  return <><svg className="player-waveform" viewBox={`0 0 ${viewW} 48`} preserveAspectRatio="none" aria-hidden="true">{bars}</svg><span className="player-wave-fill" ref={reveal}><span className="player-wave-reveal"><svg className="player-waveform player-waveform-played" viewBox={`0 0 ${viewW} 48`} preserveAspectRatio="none" aria-hidden="true">{bars}</svg></span></span></>;
 });
 
 export function AudioPlayer(props: Props) {
@@ -166,7 +179,7 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
       onError={() => { pause(); onError?.(); setError('原音加载失败，请检查网络与留存状态后重试。'); }}/>) }
     <div className="player-timeline">
       <div className="player-wave-track" data-waveform-state={waveState}>
-        {peaks.length > 0 ? <SavedWaveform peaks={peaks} reveal={reveal}/> : <span className="player-wave-status" role="status">{waveState === 'error' ? '波形暂不可用，仍可定位播放' : '正在读取录音波形…'}</span>}
+        {peaks.length > 0 ? <SavedWaveform peaks={peaks} reveal={reveal} compact={Boolean(dock && !dock.expanded)}/> : <span className="player-wave-status" role="status">{waveState === 'error' ? '波形暂不可用，仍可定位播放' : '正在读取录音波形…'}</span>}
         <span className="player-wave-progress" aria-hidden="true"><span className="player-wave-cursor" ref={cursor}/></span>
         <span className="player-wave-position" ref={positionLabel} aria-hidden="true"><span>00:00</span></span>
     <input className="player-seek" type="range" min={0} max={duration || 1} step="any" value={Math.min(time, duration || 0)} disabled={!duration}

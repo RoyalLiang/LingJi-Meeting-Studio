@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowLeft, FileText, Phone, Shield, SignOut, User } from '@phosphor-icons/react';
+import { ArrowLeft, ArrowsClockwise, FileText, Phone, Shield, SignOut, User } from '@phosphor-icons/react';
 import { api, ApiError, messageOf } from '../api';
 import type { RecordDetail, RecordListItem } from '../model';
 import { createVault, recoverVault, type Envelope, type Vault } from '../sync/vault';
@@ -682,25 +682,27 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   </dl>;
   if (!ready) return <div ref={rootRef} className="sync-settings"><p role="status" className="account-muted">正在加载账号…</p></div>;
   if (desktop && !session?.email) return <div ref={rootRef} className="sync-settings account-desktop account-access" aria-label="本地空间">
-    <section className="account-overview-banner is-local" aria-label="本地空间概览">
-      <div className="account-identity">
-        <span className="account-avatar is-local" aria-hidden="true"><Shield size={24}/></span>
-        <div className="sync-intro">
-          <div className="account-name-row">
-            <h2>本地空间</h2>
-            <span className="account-status-pill"><i className="account-status-dot" aria-hidden="true"/>{online ? '离线优先' : '当前离线'}</span>
+    <div className="account-sticky-header">
+      <section className="account-overview-banner is-local" aria-label="本地空间概览">
+        <div className="account-identity">
+          <span className="account-avatar is-local" aria-hidden="true"><Shield size={24}/></span>
+          <div className="sync-intro">
+            <div className="account-name-row">
+              <h2>本地空间</h2>
+              <span className="account-status-pill"><i className="account-status-dot" aria-hidden="true"/>{online ? '离线优先' : '当前离线'}</span>
+            </div>
+            <span>{online ? '登录后可同步会议和接收手机 App 录音。' : '当前离线，可以继续在本机记录和查看会议。'}</span>
           </div>
-          <span>{online ? '登录后可同步会议和接收手机 App 录音。' : '当前离线，可以继续在本机记录和查看会议。'}</span>
         </div>
+        {online && <div className="account-hero-right">
+          {!showLogin
+            ? <Button variant="primary" onClick={() => { setTab('overview'); setShowLogin(true); }}>登录在线账号</Button>
+            : <Button variant="ghost" onClick={() => { setShowLogin(false); setRegister(false); setLegacyPrompt(false); setError(''); }}>返回本地空间</Button>}
+        </div>}
+      </section>
+      <div className="account-navigation-row">
+        <AccountNavigation value={tab==='space'?'storage':tab==='devices'?'devices':'overview'} change={next=>{setTab(next==='storage'?'space':next);setShowLogin(false);}}/>
       </div>
-      {online && <div className="account-hero-right">
-        {!showLogin
-          ? <Button variant="primary" onClick={() => { setTab('overview'); setShowLogin(true); }}>登录在线账号</Button>
-          : <Button variant="ghost" onClick={() => { setShowLogin(false); setRegister(false); setLegacyPrompt(false); setError(''); }}>返回本地空间</Button>}
-      </div>}
-    </section>
-    <div className="account-navigation-row">
-      <AccountNavigation value={tab==='space'?'storage':tab==='devices'?'devices':'overview'} change={next=>{setTab(next==='storage'?'space':next);setShowLogin(false);}}/>
     </div>
     {tab==='devices'?<AccountSection title="设备">
       <div className="account-scope"><div><strong>当前设备</strong><span>本地记录</span></div><div><strong>手机录音</strong><span>{online?'登录后配对':'离线'}</span></div></div>
@@ -790,30 +792,32 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   const syncStatusTone = !online ? 'muted' : unlocked ? 'ok' : 'warn';
 
   return <div ref={rootRef} className={desktop ? 'sync-settings account-desktop' : 'sync-settings'} aria-label="个人中心">
-    {desktop && <section className="account-overview-banner" aria-label="账号概览">
-      <div className="account-identity">
-        <span className="account-avatar" aria-hidden="true">{(profile.trim() || accountEmail || '').slice(0, 1).toUpperCase() || <User size={22}/>}</span>
-        <div className="sync-intro">
-          <div className="account-name-row">
-            <h2>{profile || '个人账号'}</h2>
-            <span className={`account-status-pill is-${syncStatusTone}`}><i className="account-status-dot" aria-hidden="true"/>{syncStatusLabel}</span>
+    {desktop ? <div className="account-sticky-header">
+      <section className="account-overview-banner" aria-label="账号概览">
+        <div className="account-identity">
+          <span className="account-avatar" aria-hidden="true">{(profile.trim() || accountEmail || '').slice(0, 1).toUpperCase() || <User size={22}/>}</span>
+          <div className="sync-intro">
+            <div className="account-name-row">
+              <h2>{profile || '个人账号'}</h2>
+              <span className={`account-status-pill is-${syncStatusTone}`}><i className="account-status-dot" aria-hidden="true"/>{syncStatusLabel}</span>
+            </div>
+            <span title={accountEmail ?? undefined}>{accountEmail}</span>
           </div>
-          <span title={accountEmail ?? undefined}>{accountEmail}</span>
         </div>
-      </div>
-      <div className="account-hero-right">
-        <button className="account-usage account-banner-storage" type="button" onClick={() => setTab('space')} aria-label="查看同步存储">
-          {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage} compact/> : <><strong>同步存储</strong>{usageStatus}</>}
-        </button>
-        <div className="account-overview-actions">
-          <Button className="account-profile-action" onClick={() => setTab('account')}>编辑资料</Button>
-          <Button className="account-profile-action" variant="ghost" disabled={!online || busy} onClick={signOut}><SignOut size={16}/>退出账号</Button>
+        <div className="account-hero-right">
+          <button className="account-usage account-banner-storage" type="button" onClick={() => setTab('space')} aria-label="查看同步存储">
+            {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage} compact/> : <><strong>同步存储</strong>{usageStatus}</>}
+          </button>
+          <div className="account-overview-actions">
+            <Button className="account-profile-action" onClick={() => setTab('account')}>编辑资料</Button>
+            <Button className="account-profile-action" variant="ghost" disabled={!online || busy} onClick={signOut}><SignOut size={16}/>退出账号</Button>
+          </div>
         </div>
+      </section>
+      <div className="account-navigation-row">
+        <AccountNavigation value={tab === 'space' ? 'storage' : tab === 'devices' ? 'devices' : 'overview'}
+          change={next => setTab(next === 'storage' ? 'space' : next)}/>
       </div>
-    </section>}
-    {desktop ? <div className="account-navigation-row">
-      <AccountNavigation value={tab === 'space' ? 'storage' : tab === 'devices' ? 'devices' : 'overview'}
-        change={next => setTab(next === 'storage' ? 'space' : next)}/>
     </div> : <nav className="surface-tabs account-tabs" aria-label="个人中心分类">
       {accountTabs.map(([id, label]) => <button type="button" key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>{label}</button>)}
     </nav>}
@@ -835,7 +839,11 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         <header><h2>已登录设备</h2><Button variant="ghost" onClick={() => setTab('devices')}>管理设备</Button></header>
         {visible && online ? <MobileAccountDevices key={accountEmail} desktop summary/> : <p className="account-card-empty">联网后查看设备</p>}
       </section>
-      <section className="account-overview-card">
+      {vault && unlocked && <section className="account-overview-card account-overview-direct">
+        <header><h2>跨端直传</h2><Button variant="ghost" onClick={() => setTab('sync')}>会议同步</Button></header>
+        <MobileDirectReceive key={vault.id} vault={vault} secret={secret} online={online} imported={() => importedCallback.current?.()}/>
+      </section>}
+      <section className="account-overview-card account-overview-security">
         <header><h2>账号安全</h2><Button variant="ghost" onClick={() => setTab('security')}>安全设置</Button></header>
         <p className="account-card-empty">{unlocked ? '端到端加密已解锁' : '解锁后管理恢复密钥与验证'}</p>
       </section>
@@ -899,22 +907,27 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         </ul> : <p className="account-muted">暂无已同步会议</p>}
       </AccountSection>}
     </div>
-    {desktop && tab === 'devices' && <AccountSection title="已登录设备">
-      {visible && online ? <MobileAccountDevices key={accountEmail} desktop/> : <p className="account-muted">联网后查看设备。</p>}
-      {unlocked && <div className="sync-actions">
-        {!invitation && <Button disabled={busy || !online} onClick={pair}>配对新设备</Button>}
-        {backup && <Button variant="ghost" onClick={() => downloadKit(backup)}>下载恢复文件</Button>}
-      </div>}
-      {invitation && <div className="sync-invitation">
-        <img src={qr} width={220} height={220} alt="新设备配对二维码"/>
-        <div className="sync-stack">
-          <p>在新设备登录同一账号后，读取二维码图片或粘贴配对码。邀请五分钟内有效。</p>
-          <label>配对码<input value={invitation.code} readOnly onFocus={event => event.currentTarget.select()}/></label>
-          {approve && <Button variant="primary" onClick={approve}>确认允许新设备访问会议</Button>}
-          <Button onClick={cancelPair}>取消配对</Button>
-        </div>
-      </div>}
-    </AccountSection>}
+    {desktop && tab === 'devices' && <>
+      <AccountSection title="已登录设备">
+        {visible && online ? <MobileAccountDevices key={accountEmail} desktop/> : <p className="account-muted">联网后查看设备。</p>}
+        {unlocked && <div className="sync-actions">
+          {!invitation && <Button disabled={busy || !online} onClick={pair}>配对新设备</Button>}
+          {backup && <Button variant="ghost" onClick={() => downloadKit(backup)}>下载恢复文件</Button>}
+        </div>}
+        {invitation && <div className="sync-invitation">
+          <img src={qr} width={220} height={220} alt="新设备配对二维码"/>
+          <div className="sync-stack">
+            <p>在新设备登录同一账号后，读取二维码图片或粘贴配对码。邀请五分钟内有效。</p>
+            <label>配对码<input value={invitation.code} readOnly onFocus={event => event.currentTarget.select()}/></label>
+            {approve && <Button variant="primary" onClick={approve}>确认允许新设备访问会议</Button>}
+            <Button onClick={cancelPair}>取消配对</Button>
+          </div>
+        </div>}
+      </AccountSection>
+      {vault && unlocked && <AccountSection title="手机录音直传">
+        <MobileDirectReceive key={vault.id} vault={vault} secret={secret} online={online} imported={() => importedCallback.current?.()}/>
+      </AccountSection>}
+    </>}
     <div hidden={tab !== 'security'}>
       {desktop && <div className="account-subpage-back"><Button variant="ghost" onClick={() => setTab('overview')}><ArrowLeft size={15}/>返回概览</Button></div>}
       {desktop && tab === 'security' && visible && online && accountEmail && <AccountSection title="双重验证">
@@ -941,10 +954,10 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     {tab === 'space' && <div>
       {desktop && <AccountSection title="云端存储">
         {usage && usage.quota > 0 ? <AccountStorageUsageView usage={usage}/> : usageStatus}
-        <div className="storage-management">
+        <div className={`storage-management${usage?.reclaimableAudio != null ? ' has-reclaim' : ''}`}>
           {usage?.reclaimableAudio != null && <span>可清理的传输副本 {storageSize(usage.reclaimableAudio)}</span>}
           <div className="sync-actions">
-            <Button variant="ghost" disabled={!online || !unlocked || reclaimBusy} onClick={() => refreshStorage(value => value + 1)}>刷新用量</Button>
+            <Button disabled={!online || !unlocked || reclaimBusy} onClick={() => refreshStorage(value => value + 1)}><ArrowsClockwise size={14}/>刷新用量</Button>
             {usage?.reclaimableAudio != null && <Button disabled={!online || !unlocked || busy || reclaimBusy || usage.reclaimableAudio === 0}
               onClick={() => { setReclaimError(''); setReclaimOpen(true); }}>清理传输副本</Button>}
           </div>

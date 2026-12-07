@@ -670,7 +670,7 @@ input.range { appearance:none; display:block; padding:0; border:0; height:4px; m
 .topbar .workspace-breadcrumb .breadcrumb { max-width:140px; }
 .topbar .topbar-search { width:100%; max-width:960px; min-width:0; justify-self:center; padding:0 14px; gap:10px; border-radius:12px; }
 .topbar-search input { height:42px; font-size:13px; }
-.topbar .sync-state { flex:0 0 auto; width:auto; min-width:0; justify-content:flex-end; white-space:nowrap; }
+.topbar .sync-state { display:inline-flex; align-items:center; gap:6px; flex:0 0 auto; width:auto; min-width:0; justify-content:flex-end; white-space:nowrap; }
 .topbar .sync-state>svg { flex:none; }
 .topbar .sync-state>span { min-width:0; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
 .workspace-body .scroll-top { bottom:16px; }
@@ -728,7 +728,7 @@ input.range { appearance:none; display:block; padding:0; border:0; height:4px; m
 @media(max-width:700px){.is-inline-stream{margin-top:20px}}
 
 /* Keep navigation actions in the toolbar, outside the meeting reading area. */
-.topbar .sync-state .scroll-top{position:static;inset:auto;display:inline-flex;flex:0 0 34px;width:34px;height:34px;min-height:34px;padding:0;justify-content:center;margin-left:4px;box-shadow:none;background:var(--panel-2);border-radius:10px;}
+.topbar .sync-state .scroll-top{position:static;inset:auto;display:inline-flex;flex:0 0 34px;width:34px;height:34px;min-height:34px;padding:0;justify-content:center;margin-left:4px;box-shadow:none;background:var(--panel-2);border-radius:var(--r-pill,999px);}
 .topbar .sync-state .scroll-top:not(.is-visible){display:none;}
 .meeting-actions{flex-wrap:wrap;justify-content:flex-end;max-width:100%;}
 
@@ -848,7 +848,8 @@ input.range { appearance:none; display:block; padding:0; border:0; height:4px; m
 .rail-tools .button{width:max(32px,var(--touch-target));min-width:max(32px,var(--touch-target));min-height:max(36px,var(--touch-target));padding:0;}
 .rail-tools .download-control{display:inline-flex;}
 .rail-tools .download-retry{position:absolute;bottom:42px;font-size:.75rem;}
-.button-tooltip{position:fixed;inset:auto;margin:0;max-width:min(300px,calc(100vw - 16px));max-height:calc(100dvh - 16px);box-sizing:border-box;padding:6px 10px;border:0;border-radius:var(--r-micro,8px);background:var(--lg-menu,var(--glass-strong));color:var(--ink-2);font:400 12px/1.5 var(--sans);text-align:left;white-space:normal;overflow-wrap:anywhere;box-shadow:var(--lg-shadow-lens,0 4px 12px -3px rgba(18,20,26,.12)),var(--lg-edge,none);pointer-events:none;}
+.button-tooltip{position:fixed;inset:auto;margin:0;max-width:min(300px,calc(100vw - 16px));max-height:calc(100dvh - 16px);box-sizing:border-box;padding:6px 10px;border:0;border-radius:var(--r-micro,8px);background:var(--lg-menu,var(--glass-strong));color:var(--ink-2);font:400 12px/1.5 var(--sans);text-align:left;white-space:normal;overflow-wrap:anywhere;box-shadow:var(--lg-shadow-lens,0 4px 12px -3px rgba(18,20,26,.12)),var(--lg-edge,none);pointer-events:none;opacity:1;transform:none;transition:opacity 120ms ease,transform 140ms var(--studio-spring-snappy,ease);}
+@starting-style{.button-tooltip:popover-open{opacity:0;transform:translateY(3px) scale(.97);}.button-tooltip[data-placement="bottom"]:popover-open{opacity:0;transform:translateY(-3px) scale(.97);}}
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .button-tooltip {
     -webkit-backdrop-filter: blur(var(--lg-blur-menu, 36px)) saturate(var(--lg-sat-menu, 215%));
@@ -1225,29 +1226,29 @@ select,.select-trigger{box-sizing:border-box;min-width:0}
   color: var(--ink-1);
   box-shadow: inset 0 1px 0 var(--lg-rim-top, transparent), var(--lg-shadow-lens, var(--shadow));
 }
-:root:not(.recording-capsule-mode):has(.app-shell) .modal::backdrop {
+:root:not(.recording-capsule-mode) .app-shell .modal::backdrop {
   background: rgba(17, 18, 20, 0.30);
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root:not(.recording-capsule-mode):has(.app-shell) .modal::backdrop {
+  :root:not(.recording-capsule-mode) .app-shell .modal::backdrop {
     -webkit-backdrop-filter: blur(8px);
     backdrop-filter: blur(8px);
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  :root:not(.recording-capsule-mode):has(.app-shell) .modal::backdrop {
+  :root:not(.recording-capsule-mode) .app-shell .modal::backdrop {
     background: rgba(17, 18, 20, 0.52);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 }
-:root[data-studio-opaque]:has(.app-shell) .modal::backdrop {
+:root[data-studio-opaque] .app-shell .modal::backdrop {
   background: rgba(17, 18, 20, 0.52);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
 @media (forced-colors: active) {
-  :root:not(.recording-capsule-mode):has(.app-shell) .modal::backdrop {
+  :root:not(.recording-capsule-mode) .app-shell .modal::backdrop {
     background: rgba(17, 18, 20, 0.65);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -1257,7 +1258,7 @@ select,.select-trigger{box-sizing:border-box;min-width:0}
     outline-offset: 2px;
   }
 }
-:root:not(.recording-capsule-mode):has(.app-shell) .settings-modal > .modal-footer {
+:root:not(.recording-capsule-mode) .app-shell .settings-modal > .modal-footer {
   border-top: 1px solid var(--hairline, var(--border));
   background: transparent;
 }
@@ -1266,26 +1267,26 @@ select,.select-trigger{box-sizing:border-box;min-width:0}
     scrollbar-width: thin;
     scrollbar-color: color-mix(in srgb, var(--ink-3) 32%, transparent) transparent;
   }
-  :is(.workspace-scroll, .settings-pages, .context-scroll, .modal) {
+  :is(.workspace-scroll, .settings-pages, .context-scroll, .modal, .select-options, .select-menu) {
     scrollbar-width: thin;
     scrollbar-color: transparent transparent;
   }
-  :is(.workspace-scroll, .settings-pages, .context-scroll, .modal):hover {
+  :is(.workspace-scroll, .settings-pages, .context-scroll, .modal, .select-options, .select-menu):hover {
     scrollbar-color: var(--hairline-strong, rgba(23, 23, 22, 0.13)) transparent;
   }
 }
-:is(.workspace-scroll, .settings-pages, .context-scroll, .modal)::-webkit-scrollbar {
+:is(.workspace-scroll, .settings-pages, .context-scroll, .modal, .select-options, .select-menu)::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-:is(.workspace-scroll, .settings-pages, .context-scroll, .modal)::-webkit-scrollbar-track {
+:is(.workspace-scroll, .settings-pages, .context-scroll, .modal, .select-options, .select-menu)::-webkit-scrollbar-track {
   background: transparent;
 }
-:is(.workspace-scroll, .settings-pages, .context-scroll, .modal)::-webkit-scrollbar-thumb {
+:is(.workspace-scroll, .settings-pages, .context-scroll, .modal, .select-options, .select-menu)::-webkit-scrollbar-thumb {
   background: transparent;
   border-radius: var(--r-pill, 999px);
 }
-:is(.workspace-scroll, .settings-pages, .context-scroll, .modal):hover::-webkit-scrollbar-thumb {
+:is(.workspace-scroll, .settings-pages, .context-scroll, .modal, .select-options, .select-menu):hover::-webkit-scrollbar-thumb {
   background: var(--hairline-strong, rgba(23, 23, 22, 0.13));
 }
 :is(.app-shell, .modal) :is(.model-capabilities, .settings-model-routing) > summary { color: var(--ink-1); }

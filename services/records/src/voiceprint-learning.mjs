@@ -17,8 +17,10 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     const [saved,state]=await Promise.all([repo.list('voice-person',owner),library.list(owner,'all')]),{disabledPeople=[],deletedPeople=[],...bank}=state;
     const disabled=new Set(disabledPeople),deleted=new Set([...deletedPeople,...saved.filter(row=>row.owner===owner&&row.deleted).map(row=>row.id)]);
     bank.entries=bank.entries.filter(entry=>!deleted.has(entry.personId||entry.id));
-    const profiles=new Map(saved.filter(row=>row.owner===owner&&!row.deleted&&!deleted.has(row.id)).map(row=>[row.id,{id:row.id,name:row.name,recognitionEnabled:row.recognitionEnabled!==false&&!disabled.has(row.id),automaticLearning:Boolean(row.autoLearnKey)&&!disabled.has(row.id),canAutoLearn:true,samples:0,entries:[]}]));
+    const savedById=new Map(saved.filter(row=>row.owner===owner&&!row.deleted&&!deleted.has(row.id)).map(row=>[row.id,row]));
+    const profiles=new Map([...savedById.values()].map(row=>[row.id,{id:row.id,name:row.name,recognitionEnabled:row.recognitionEnabled!==false&&!disabled.has(row.id),automaticLearning:Boolean(row.autoLearnKey)&&!disabled.has(row.id),canAutoLearn:true,samples:0,entries:[]}]));
     for(const entry of bank.entries){const id=entry.personId||entry.id,profile=profiles.get(id)||{id,name:entry.name,recognitionEnabled:!entry.recognitionDisabled&&!disabled.has(id),samples:0,entries:[]};profile.samples++;profile.entries.push(entry);profiles.set(id,profile);}
+    for(const [id,profile] of profiles){const row=savedById.get(id);if(row&&row.autoLearnDisabled!==true&&profile.recognitionEnabled&&profile.entries.some(entry=>entry.global))profile.automaticLearning=true;}
     const jobs=(await repo.list('voiceprint-job',owner)).filter(row=>profiles.has(row.personId)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-50);
     return {...bank,people:[...profiles.values()],jobs:jobs.map(({id,personId,status,error})=>({id,personId,status,error}))};
   }
@@ -26,7 +28,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     requireThat(uuid.test(input?.id)&&validName(input.name),'invalid_voiceprint_name',400);
     requireThat(!await library.personDeleted(owner,input.id),'voiceprint_not_found',404);
     let value=await repo.get(input.id);
-    if(!value){try{await repo.insert({id:input.id,kind:'voice-person',owner,name:input.name.trim(),createdAt:new Date().toISOString()});}catch(error){if(error.code!=='already_exists')throw error;}}
+    if(!value){try{await repo.insert({id:input.id,kind:'voice-person',owner,name:input.name.trim(),autoLearnKey:randomUUID(),createdAt:new Date().toISOString()});}catch(error){if(error.code!=='already_exists')throw error;}}
     await repo.change(input.id,row=>{requireThat(row.kind==='voice-person'&&row.owner===owner&&!row.deleted,'voiceprint_not_found',404);row.name=input.name.trim();});
     return person(owner,input.id);
   }
@@ -58,7 +60,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
       const current=rows.find(row=>row.id===id),global=rows.find(row=>row.kind==='voiceprints'&&row.scope==='all');
       requireThat(!current||current.owner===owner&&!current.deleted,'voiceprint_not_found',404);
       requireThat(global?.revision===input.libraryRevision,'voiceprint_library_changed',409);
-      if(current){current.recognitionEnabled=input.enabled;if(!input.enabled)delete current.autoLearnKey;}
+      if(current){current.recognitionEnabled=input.enabled;if(input.enabled&&current.autoLearnDisabled!==true)current.autoLearnKey||=randomUUID();if(!input.enabled)delete current.autoLearnKey;}
       global.disabledPeople=input.enabled?(global.disabledPeople||[]).filter(value=>value!==id):[...new Set([...(global.disabledPeople||[]),id])];
       for(const bank of rows.filter(row=>row.kind==='voiceprints')){let changed=false;for(const entry of bank.entries)if((entry.personId||voiceprintEntryId(bank,entry))===id){entry.recognitionDisabled=!input.enabled;if(input.enabled)entry.consentVersion=2;changed=true;}if(changed&&bank.id!==global.id)bank.revision=(bank.revision||0)+1;}
       global.revision++;
@@ -67,7 +69,6 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
   }
   async function automaticLearning(owner,id,input){
     requireThat(typeof input?.enabled==='boolean'&&Number.isSafeInteger(input.libraryRevision),'invalid_voiceprint',400);
-    requireThat(!input.enabled||input.consent===true,'voiceprint_consent_required',400);
     const profile=await person(owner,id),state=await people(owner);
     const global=(await repo.list('voiceprints',owner)).find(row=>row.scope==='all');
     await repo.changeMany([profile.id,global.id],rows=>{
@@ -76,8 +77,9 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
       requireThat(bank.revision===input.libraryRevision,'voiceprint_library_changed',409);
       if(input.enabled){
         requireThat(current.recognitionEnabled!==false&&!bank.disabledPeople?.includes(id)&&state.people.some(row=>row.id===id&&row.entries.some(entry=>entry.global)),'voiceprint_recognition_required',409);
+        delete current.autoLearnDisabled;
         current.autoLearnKey ||= randomUUID();
-      }else delete current.autoLearnKey;
+      }else{current.autoLearnDisabled=true;delete current.autoLearnKey;}
       bank.revision++;
     });
     return people(owner);
@@ -92,7 +94,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     const profile=id?(existing?await person(owner,id):await savePerson(owner,{id,name:input.name})):null;
     const label=input.name.trim();
     const banks=await repo.list('voiceprints',owner);
-    await repo.changeMany([recordId,...banks.map(bank=>bank.id)],rows=>{
+    await repo.changeMany([recordId,...banks.map(bank=>bank.id),...(id?[id]:[])],rows=>{
       const record=rows.find(row=>row.id===recordId);
       requireThat(record.owner===owner&&!record.deleted&&Date.parse(record.deleteAt)>Date.now(),'record_not_found',404);
       const selected=record.segments.find(segment=>segment.id===input.segmentId);requireThat(selected?.revision===input.revision,'segment_revision_conflict',409);
@@ -111,7 +113,11 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
         if(id)segment.personId=id;else delete segment.personId;
         segment.speakerConfirmed=true;delete segment.speakerMatch;
       }
-      if(profile?.autoLearnKey&&record.capture==='completed'&&retained(record)){
+      const personRow=id?rows.find(row=>row.id===id):null;
+      const globalBank=rows.find(row=>row.kind==='voiceprints'&&row.scope==='all');
+      const hasGlobalEntry=Boolean(id&&rows.some(bank=>bank.kind==='voiceprints'&&bank.entries.some(entry=>(entry.personId||voiceprintEntryId(bank,entry))===id&&!entry.recognitionDisabled&&(bank.scope==='all'||entry.consentVersion===2)))&&!globalBank?.disabledPeople?.includes(id));
+      if(personRow&&personRow.autoLearnDisabled!==true&&personRow.recognitionEnabled!==false&&hasGlobalEntry)personRow.autoLearnKey||=randomUUID();
+      if((personRow?.autoLearnKey||profile?.autoLearnKey)&&record.capture==='completed'&&retained(record)){
         const matching=['queued','running'].includes(record.voiceMatch?.status)&&!record.voiceMatch.learningOnly;
         record.voiceMatch={status:'queued',revision:record.transcriptRevision,learningOnly:!matching,...(matching?{expiresAt:record.voiceMatch.expiresAt}:{})};
       }
@@ -188,6 +194,9 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
       if(!eligible.size)break;
       if(!segment.speakerConfirmed||!cleanClip(segment)||!eligible.has(segment.personId))continue;
       eligible.delete(segment.personId);
+      const stored=await repo.get(segment.personId);
+      if(!stored||stored.deleted||stored.owner!==record.owner||stored.autoLearnDisabled===true||stored.recognitionEnabled===false)continue;
+      if(!stored.autoLearnKey)await repo.change(stored.id,row=>{if(!row.deleted&&row.autoLearnDisabled!==true&&row.recognitionEnabled!==false)row.autoLearnKey||=randomUUID();});
       const profile=await repo.get(segment.personId);
       if(!profile?.autoLearnKey||profile.deleted||profile.owner!==record.owner)continue;
       const source={recordId:record.id,segmentId:segment.id,revision:segment.revision},id=automaticJobId(source,profile);

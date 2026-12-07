@@ -13,7 +13,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const purpose = 'mobile-direct/sdp/1';
 const messageLimit = 60_000;
-const transferWindow = 8;
+const transferWindow = 16;
 const signalLimit = 24_000;
 function linkedSignal(signals: AbortSignal[], ms?: number) {
   if (typeof AbortSignal.any === 'function' && (ms === undefined || typeof AbortSignal.timeout === 'function')) {
@@ -55,10 +55,38 @@ function pending<T>(source: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+export function extractDirectCode(input: string, vaultId?: string) {
+  const trimmed = input.trim();
+  if (trimmed.startsWith('LJDIRECT1.')) {
+    const [prefix, sourceVault, rawCode, extra] = trimmed.split('.');
+    if (prefix !== 'LJDIRECT1' || !sourceVault || extra !== undefined) return '';
+    if (vaultId && sourceVault !== vaultId) return '';
+    const digits = (rawCode ?? '').replace(/[\s-]+/g, '');
+    return /^\d{8}$/.test(digits) ? digits : '';
+  }
+  const digits = trimmed.replace(/[\s-]+/g, '');
+  return /^\d{8}$/.test(digits) ? digits : '';
+}
+
+function normalizeDirectCode(input: string, vaultId: string) {
+  const trimmed = input.trim();
+  if (trimmed.startsWith('LJDIRECT1.')) {
+    const [prefix, sourceVault, rawCode, extra] = trimmed.split('.');
+    if (prefix !== 'LJDIRECT1' || !sourceVault || extra !== undefined) throw new Error('请输入 8 位接收码');
+    if (sourceVault !== vaultId) throw new Error('接收码与当前账号不匹配');
+    const digits = (rawCode ?? '').replace(/[\s-]+/g, '');
+    if (!/^\d{8}$/.test(digits)) throw new Error('请输入 8 位接收码');
+    return digits;
+  }
+  const digits = trimmed.replace(/[\s-]+/g, '');
+  if (!/^\d{8}$/.test(digits)) throw new Error('请输入 8 位接收码');
+  return digits;
+}
+
 async function roomId(vault: Vault, root: Uint8Array<ArrayBuffer>, code: string) {
-  if (!/^\d{8}$/.test(code)) throw new Error('请输入 8 位接收码');
+  const normalized = normalizeDirectCode(code, vault.id);
   const key = await crypto.subtle.importKey('raw', root, {name:'HMAC', hash:'SHA-256'}, false, ['sign']);
-  const hash = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(JSON.stringify([purpose, vault.id, code]))));
+  const hash = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(JSON.stringify([purpose, vault.id, normalized]))));
   hash[6] = (hash[6] & 15) | 64;
   hash[8] = (hash[8] & 63) | 128;
   const id = [...hash.subarray(0, 16)].map(value => value.toString(16).padStart(2, '0')).join('');
@@ -69,7 +97,7 @@ export async function createDirectRoom(vault: Vault, root: Uint8Array<ArrayBuffe
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 100_000_000).padStart(8, '0');
   const room = { id: await roomId(vault, root, code), proof: newPairSecret() };
   await api('/private-sync/pair/start', 'POST', { ...room, direct: true }, timeout(signal, 8000));
-  return { room, code };
+  return { room, code, expires: Date.now() + 5 * 60_000 };
 }
 
 export function closeDirectRoom(room: Room) {
@@ -94,7 +122,7 @@ async function postSdp(room: Room, vault: Vault, root: Uint8Array<ArrayBuffer>, 
 }
 
 async function waitSdp(room: Room, vault: Vault, root: Uint8Array<ArrayBuffer>, step: number, signal: AbortSignal) {
-  for (;;) {
+  for (let attempt = 0; ; attempt++) {
     try {
       const {frames} = await exchange(room, signal);
       const data = frames[step - 1];
@@ -106,7 +134,8 @@ async function waitSdp(room: Room, vault: Vault, root: Uint8Array<ArrayBuffer>, 
     } catch (failure) {
       if (!(failure instanceof ApiError) || failure.status !== 0) throw failure;
     }
-    await pending(new Promise(resolve => setTimeout(resolve, 1250)), signal);
+    const delay = attempt < 6 ? 350 : attempt < 14 ? 700 : 1250;
+    await pending(new Promise(resolve => setTimeout(resolve, delay)), signal);
   }
 }
 
@@ -116,7 +145,7 @@ export function withLanCandidates(sdp: string, addresses: string[]) {
     const [first, second] = octets.map(Number);
     return octets.length === 4 && octets.every(octet => /^\d{1,3}$/.test(octet) && Number(octet) <= 255)
       && (first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168));
-  }).slice(0, 2);
+  }).slice(0, 4);
   return sdp.replace(/^a=candidate:[^\r\n]+/gm, line => {
     const parts = line.split(' ');
     if (parts[2]?.toLowerCase() !== 'udp' || !parts[4]?.endsWith('.local') || parts[7] !== 'host') return line;
@@ -150,14 +179,44 @@ async function gather(peer: RTCPeerConnection, description: RTCSessionDescriptio
   await pending(peer.setLocalDescription(description), signal);
   const usesIceServers = Boolean(peer.getConfiguration().iceServers?.length);
   if (peer.iceGatheringState !== 'complete') {
+    const startedAt = Date.now();
+    let hasHost = false;
+    let hasPublic = false;
+    let hasAny = false;
+    const initialSdp = peer.localDescription?.sdp ?? '';
+    for (const match of initialSdp.matchAll(/^a=candidate:[^\r\n]+\btyp\s+(host|srflx|prflx|relay)\b/gm)) {
+      hasAny = true;
+      if (match[1] === 'host') hasHost = true;
+      if (match[1] === 'srflx' || match[1] === 'relay') hasPublic = true;
+    }
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
     const gathered = new Promise<void>(resolve => {
-      const check = () => { if (peer.iceGatheringState === 'complete') resolve(); };
-      peer.onicegatheringstatechange = check;
-      check();
+      const settle = () => {
+        clearTimeout(settleTimer);
+        if (peer.iceGatheringState === 'complete') { resolve(); return; }
+        const delay = usesIceServers
+          ? (hasPublic ? 260 : hasAny ? Math.max(260, 350 - (Date.now() - startedAt)) : null)
+          : (hasHost ? 260 : null);
+        if (delay !== null) settleTimer = setTimeout(resolve, delay);
+      };
+      peer.onicegatheringstatechange = settle;
+      peer.onicecandidate = event => {
+        if (!event.candidate || !event.candidate.candidate) { clearTimeout(settleTimer); resolve(); return; }
+        const type = event.candidate.type || /\btyp\s+(host|srflx|prflx|relay)\b/.exec(event.candidate.candidate)?.[1];
+        hasAny = true;
+        if (type === 'host') hasHost = true;
+        if (type === 'srflx' || type === 'relay') hasPublic = true;
+        settle();
+      };
+      settle();
     });
     try { await pending(gathered, timeout(signal, usesIceServers ? 4500 : 2000)); }
     catch { signal.throwIfAborted(); }
-    finally { peer.onicegatheringstatechange = null; }
+    finally {
+      clearTimeout(settleTimer);
+      peer.onicegatheringstatechange = null;
+      peer.onicecandidate = null;
+    }
   }
   const sdp = peer.localDescription?.sdp;
   if (!sdp?.includes('a=candidate:')) throw new DirectUnavailableError('当前网络没有可用的直连地址');
@@ -200,8 +259,8 @@ function pipe(channel: RTCDataChannel, signal: AbortSignal) {
       // Each SCTP message stays under 16 KiB.
       try {
         for (let start = 0; start < data.length; start += 12_000) {
-          if (channel.bufferedAmount > 128 * 1024) {
-            channel.bufferedAmountLowThreshold = 64 * 1024;
+          if (channel.bufferedAmount > 256 * 1024) {
+            channel.bufferedAmountLowThreshold = 128 * 1024;
             const wait = timeout(signal, 15_000);
             let drained!: () => void;
             const available = new Promise<void>(resolve => { drained = resolve; });
@@ -241,20 +300,25 @@ async function connect(room: Room, signal: AbortSignal) {
   const stopped = new AbortController();
   let disconnected: ReturnType<typeof setTimeout> | undefined;
   const networkChanged = () => stopped.abort(new DirectUnavailableError('网络已切换'));
+  const offline = () => stopped.abort(new DirectUnavailableError('网络已断开'));
   peer.onconnectionstatechange = () => {
     clearTimeout(disconnected);
     if (peer.connectionState === 'disconnected') {
-      disconnected = setTimeout(() => stopped.abort(new DirectUnavailableError('直传通道已断开')), 5000);
+      disconnected = setTimeout(() => stopped.abort(new DirectUnavailableError('直传通道已断开')), 3000);
     }
     if (peer.connectionState === 'failed') stopped.abort(new DirectUnavailableError('无法建立直传连接'));
     if (peer.connectionState === 'closed') stopped.abort(new DirectUnavailableError('直传通道已断开'));
   };
   return {
     peer, signal: linkedSignal([signal, stopped.signal]),
-    watchNetwork() { addEventListener('lingji:network-changed', networkChanged); },
+    watchNetwork() {
+      addEventListener('lingji:network-changed', networkChanged);
+      addEventListener('offline', offline);
+    },
     close() {
       clearTimeout(disconnected);
       removeEventListener('lingji:network-changed', networkChanged);
+      removeEventListener('offline', offline);
       stopped.abort();
       peer.close();
     },
@@ -294,6 +358,7 @@ function watchRoom(room: Room, signal: AbortSignal) {
 export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, room: Room, signal: AbortSignal, progress: Progress) {
   const invite = timeout(signal, 5 * 60_000);
   let id: string | undefined;
+  const receive = createMobileAudioReceiver(vault, signal);
   for (let step = 1; step <= 7; step += 2) {
     const offer = await waitSdp(room, vault, root, step, step === 1 ? invite : timeout(signal, 30_000));
     const link = await connect(room, signal);
@@ -310,7 +375,6 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
       await wire.ready();
       link.watchNetwork();
       const route = await connectionLabel(peer, active);
-      const receive = createMobileAudioReceiver(vault, active);
       for (;;) {
         const packet = await wire.read<Packet>();
         if (typeof packet?.v2 !== 'boolean' || typeof packet.operation?.id !== 'string'
@@ -321,7 +385,7 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
             throw new Error('直传录音标识无效');
           }
           id = frame.id;
-          const receipt = await receive(frame);
+          const receipt = await receive(frame, active);
           if (receipt === 'deleted') throw new Error('桌面已删除该录音');
           if (!receipt) throw new Error('桌面缺少录音开头，等待加密同步补齐');
           await wire.send({ ...receipt, window: transferWindow });
@@ -364,33 +428,38 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
       const authorized = watchRoom(room, link.signal);
       const route = await connectionLabel(peer, authorized);
       let window = 1;
+      let sendSeq = next;
+      let eof = false;
+      const inflight: { sequence: number; packet: Packet }[] = [];
       for (;;) {
         authorized.throwIfAborted();
-        const first = next;
-        const batch: Packet[] = [];
-        for (let i = 0; i < window; i++) {
-          const packet = await heldAudio(vault, id, first + i);
-          if (!packet) break;
+        while (!eof && inflight.length < window) {
+          authorized.throwIfAborted();
+          const packet = await heldAudio(vault, id, sendSeq);
+          if (!packet) { eof = true; break; }
           await wire.send(packet);
-          batch.push(packet);
+          inflight.push({ sequence: sendSeq, packet });
+          sendSeq++;
         }
-        if (!batch.length) throw new Error('本机直传队列缺少录音片段');
-        for (const [index, packet] of batch.entries()) {
-          const receipt = await pending(wire.read<Receipt>(), authorized);
-          const sequence = first + index;
-          if (typeof receipt?.done !== 'boolean' || !Number.isSafeInteger(receipt.next) || receipt.next < next ||
-              receipt.next > 200_000 || (!receipt.done && receipt.next <= sequence)) throw new Error('直传回执无效');
-          if (receipt.done) {
-            const final = await openLiveAudio(vault, root, packet.operation, packet.v2);
-            if (final.kind === 'pcm') final.pcm.bytes.fill(0);
-            if (final.kind !== 'finish' || receipt.next !== sequence) throw new Error('桌面结束回执不连续');
-            await releaseHeldAudio(vault, id, false);
-            try { await wire.send('received'); await wire.read<string>(2500); } catch { /* The durable receipt is already validated. */ }
-            progress('传输完成，电脑已保存录音' + route);
-            return;
-          }
-          next = receipt.next;
-          if (receipt.window === transferWindow) window = transferWindow;
+        const entry = inflight.shift();
+        if (!entry) throw new Error('本机直传队列缺少录音片段');
+        const receipt = await pending(wire.read<Receipt>(), authorized);
+        const { sequence, packet } = entry;
+        if (typeof receipt?.done !== 'boolean' || !Number.isSafeInteger(receipt.next) || receipt.next < next ||
+            receipt.next > 200_000 || (!receipt.done && receipt.next <= sequence)) throw new Error('直传回执无效');
+        if (receipt.done) {
+          const final = await openLiveAudio(vault, root, packet.operation, packet.v2);
+          if (final.kind === 'pcm') final.pcm.bytes.fill(0);
+          if (final.kind !== 'finish' || receipt.next !== sequence) throw new Error('桌面结束回执不连续');
+          await releaseHeldAudio(vault, id, false);
+          try { await wire.send('received'); await wire.read<string>(2500); } catch { /* The durable receipt is already validated. */ }
+          progress('传输完成，电脑已保存录音' + route);
+          return;
+        }
+        next = receipt.next;
+        sendSeq = Math.max(sendSeq, receipt.next);
+        if (Number.isSafeInteger(receipt.window) && receipt.window! >= 1) {
+          window = Math.min(transferWindow, receipt.window!);
         }
         progress(`电脑已保存 ${next} 个录音片段` + route);
       }
