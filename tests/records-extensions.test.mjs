@@ -18,7 +18,7 @@ function remote(){
     if(options.method==='DELETE')return {status:200,headers:{},text:''};
     const body=JSON.parse(options.body),headers={'content-type':'application/json','mcp-session-id':'fixture-session'};
     if(!body.id)return {status:202,headers,text:''};
-    const result=body.method==='initialize'?{protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}:body.method==='tools/list'?{tools:[{name:'search',description:'Search selected terms',inputSchema:{type:'object',properties:{query:{type:'string'}},required:['query']},annotations:{readOnlyHint:true}},{name:'write',inputSchema:{type:'object'},annotations:{readOnlyHint:false}}]}:{content:[{type:'text',text:'Remote reference result, not a local meeting citation.'}]};
+    const result=body.method==='initialize'?{protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}:body.method==='tools/list'?{tools:[{name:'search',description:'Search selected terms',inputSchema:{type:'object',properties:{query:{type:'string'}},required:['query']},annotations:{readOnlyHint:true}},{name:'write',inputSchema:{type:'object'},annotations:{readOnlyHint:false}}]}:body.params?.arguments?.query==='empty'?{content:[]}:{content:[{type:'text',text:'Remote reference result, not a local meeting citation.'}]};
     return {status:200,headers,text:JSON.stringify({jsonrpc:'2.0',id:body.id,result})};
   }};
 }
@@ -137,6 +137,7 @@ test('HTTP MCP initializes sessions, limits tools to explicit read grants and re
     await assert.rejects(extensions.snapshot('owner',{pluginIds:[installed.id]}),{code:'mcp_scope_required'});
     const scope=await extensions.snapshot('owner',{pluginIds:[installed.id],pluginVersions:{[installed.id]:installed.version},remoteToolsConfirmed:true});
     const result=await extensions.call('owner',scope,{pluginId:installed.id,toolName:'search',arguments:{query:'selected terms'}});assert.match(result,/Remote reference result/);
+    assert.equal(await extensions.call('owner',scope,{pluginId:installed.id,toolName:'search',arguments:{query:'empty'}}),'');
     const controller=new AbortController(),ready=Promise.withResolvers(),resume=Promise.withResolvers();
     const callArgs={pluginId:installed.id,toolName:'search',arguments:{query:'selected terms'}};
     let started=0;

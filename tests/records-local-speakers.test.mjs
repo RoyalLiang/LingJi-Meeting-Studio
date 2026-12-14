@@ -498,21 +498,23 @@ test('deleting a waiting person cancels its due learning work instead of polling
   await service.remove('owner',personId);assert.deepEqual((await service.people('owner')).jobs,[]);await service.run();assert.equal((await repo.get(input.requestId)).status,'cancelled');await assert.rejects(service.savePerson('owner',{id:personId,name:'旧请求'}),{code:'voiceprint_not_found'});
 }));
 
-test('automatic learning enables automatically after enrollment without manual consent, supports toggle/fencing, and deduplicates confirmed audio',()=>fixture(async({repo,record,segment,input})=>{
+test('automatic learning requires explicit opt-in after enrollment, supports toggle/fencing, and deduplicates confirmed audio',()=>fixture(async({repo,record,segment,input})=>{
   let entered, release, holding=false;
   const started=new Promise(resolve=>{entered=resolve;}),proceed=new Promise(resolve=>{release=resolve;});
   const library=voiceprints(repo,{infer:async()=>{if(holding){entered();await proceed;}return {embedding:vector(0)};}});
   const service=voiceLearning(repo,{library}),personId=randomUUID();
   await service.savePerson('owner',{id:personId,name:'林工'});
+  assert.equal((await service.people('owner')).people[0].automaticLearning,false);
   await library.enroll('owner','all',{...input,personId});
-  assert.equal((await service.people('owner')).people[0].automaticLearning,true);
+  await repo.change(personId,row=>{row.autoLearnKey=randomUUID();});
+  assert.equal((await service.people('owner')).people[0].automaticLearning,false);
   await service.automaticLearning('owner',personId,{enabled:false,libraryRevision:(await service.people('owner')).revision});
   assert.equal((await service.people('owner')).people[0].automaticLearning,false);
   await service.automaticLearning('owner',personId,{enabled:true,libraryRevision:(await service.people('owner')).revision});
   assert.equal((await service.people('owner')).people[0].automaticLearning,true);
   const next=async()=>{
     const id=randomUUID(),copy={...record,id,retainAudio:true,capture:'completed',voiceMatch:{status:'queued',learningOnly:true},
-      segments:[{...segment,speaker:'林工',personId,speakerMatch:'automatic'}]};
+      segments:[{...segment,id:randomUUID(),speakerId:'same-cluster'},{...segment,speakerId:'same-cluster',speaker:'林工',personId,speakerMatch:'automatic'}]};
     await repo.insert(copy);
     return id;
   };
@@ -524,6 +526,7 @@ test('automatic learning enables automatically after enrollment without manual c
   await service.matchRecord({id:first});
   assert.equal((await service.people('owner')).jobs.length,0,'automatic attribution is never a training label');
   await confirm(first);
+  assert.equal((await repo.list('voiceprint-job'))[0].source.segmentId,segment.id);
   await service.run();
   const learned=await service.people('owner');
   assert.equal(learned.people[0].samples,2);
@@ -566,4 +569,47 @@ test('a library person confirmed for a speaker applies to later turns in the sam
   assert.equal(segments[1].speakerConfirmed,true);
   assert.equal(segments[2].personId,undefined);
   assert.equal(segments[2].speaker,'说话人 1');
+}));
+
+test('workspace revisions, corrupt entries and renames stay isolated across voice banks',()=>fixture(async({repo,input})=>{
+  const library=voiceprints(repo,{infer:async()=>({embedding:vector(0)})}),service=voiceLearning(repo,{library});
+  const personId=randomUUID();await service.savePerson('owner',{id:personId,name:'当前名称'});
+  await library.enroll('owner','inbox',{...input,personId});
+  assert.equal((await library.list('owner','inbox')).revision,1);
+  await assert.rejects(library.enroll('owner','inbox',{...input,requestId:randomUUID()}),{code:'voiceprint_library_changed'});
+  await assert.rejects(library.enroll('owner','all',{...input,personId,libraryRevision:1,requestId:randomUUID()}),{code:'voiceprint_auto_learning_duplicate'});
+  const bank=(await repo.list('voiceprints')).find(value=>value.scope==='inbox');
+  await repo.change(bank.id,row=>{row.entries.push({...row.entries[0],id:randomUUID(),sealed:'invalid'});});
+  for(const scope of ['inbox','all']){
+    const result=await library.match('owner',scope,input);
+    assert.equal(result.skipped,1);assert.equal(result.matches.length,1);
+    assert.equal(result.matches[0].name,'当前名称');
+  }
+  await repo.change(bank.id,row=>{while(row.entries.length<8)row.entries.push({...row.entries[0],id:randomUUID()});});
+  await assert.rejects(library.enroll('owner','all',{...input,personId,libraryRevision:1,requestId:randomUUID()}),{code:'voiceprint_limit'});
+}));
+
+test('a short cluster omits its vector while the next speaker still gets one',()=>nativeFailureFixture('partial',async root=>{
+ const {createLocalSpeakerInference}=await import('../services/records/src/local-speaker-inference.mjs');
+ const inference=await createLocalSpeakerInference(root,{
+  SpeakerEmbeddingExtractor:class{createStream(){return {acceptWaveform:({samples})=>{this.ready=samples.length>12000;},inputFinished(){}};}isReady(){return this.ready;}compute(){return vector(0);}},
+  OfflineSpeakerDiarization:class{process(){return [{start:0,end:0.35,speaker:0},{start:1,end:2,speaker:1}];}},
+ });
+ const turns=inference.diarize(new Float32Array(48000));
+ assert.equal(turns[0].embedding,undefined);assert.equal(turns[1].embedding.length,512);
+}));
+
+test('automatic samples need a consistent vector and terminal jobs expire separately',()=>fixture(async({repo,input,record,segment})=>{
+ let index=0;
+ const library=voiceprints(repo,{infer:async()=>({embedding:vector(index)})}),service=voiceLearning(repo,{library}),personId=randomUUID();
+ await service.savePerson('owner',{id:personId,name:'小林'});
+ await library.enroll('owner','all',{...input,personId});
+ await service.automaticLearning('owner',personId,{enabled:true,libraryRevision:1});
+ const id=randomUUID();await repo.insert({...record,id,capture:'completed',retainAudio:true});
+ await service.annotate('owner',id,{segmentId:segment.id,revision:segment.revision,personId,name:'小林'});
+ await service.matchRecord({id}); index=1;
+ const old=randomUUID();await repo.insert({id:old,kind:'voiceprint-job',owner:'owner',personId,status:'failed',createdAt:'2000-01-01T00:00:00.000Z'});
+ await service.run();
+ const state=await service.people('owner');assert.equal(state.people[0].samples,1);
+ assert.equal(state.jobs[0].error,'voiceprint_sample_uncertain');assert.equal(await repo.get(old),null);
 }));

@@ -71,13 +71,16 @@ async function readAudio(request) {
     requireThat(body && typeof body === 'object' && !Array.isArray(body), 'invalid_audio_metadata', 400);
     return { body, bytes: await readBytes(request, 480000) };
   }
-  const body = await readBody(request);
+  const body = await readBody(request, 640000 + 2048);
   requireThat(body && typeof body.pcm === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(body.pcm), 'invalid_pcm', 400);
-  return { body, bytes: Buffer.from(body.pcm, 'base64') };
+  const bytes = Buffer.from(body.pcm, 'base64');
+  requireThat(bytes.length <= 480000, 'body_too_large', 413);
+  return { body, bytes };
 }
 const escapeIcs = text => String(text).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, '\\$&');
 export function exportRecord(record, format = 'markdown') {
   if (format === 'json') return JSON.stringify(publicRecord(record), null, 2);
+  if (format === 'issues' || format === 'ics') requireThat(record.minutes?.actions?.length, 'minutes_actions_unavailable', 409);
   if (format === 'issues') return JSON.stringify({ recordId: record.id, minutesRevision: record.minutesRevision,
     candidates: (record.minutes?.actions || []).map(action => ({ title: minutesActionText(action,record.minutes.topics),
       body: `${minutesActionText(action,record.minutes.topics)}\n\n负责人：${action.owner || '待确认'}\n日期：${action.due || '待确认'}\n来源：${action.evidence.map(e => `${e.segmentId}@${e.revision}`).join(', ')}`,
@@ -138,10 +141,10 @@ export async function createRecordServer(options = {}) {
   const connectors=createConnectors(repo,{feishu,gitSync});
  const learningEnabled=async()=>{const config=await readConfig(repo.root);return config.RECORD_LEARNING_ENABLED==='true'||(config.RECORD_LEARNING_ENABLED!=='false'&&Boolean(options.localAccount));};
   const learningService = learningServiceFor(repo, options.learningProbe);
-  const requireLearning = async () => {
+  const requireLearning = async ({offline=false}={}) => {
     requireThat(await learningEnabled(), 'learning_disabled', 503);
     requireThat(repo.backend === 'sqlite', 'learning_requires_local_store', 503);
-    requireThat((await learningService.check()).available, 'learning_service_unavailable', 503);
+    if (!offline) requireThat((await learningService.check()).available, 'learning_service_unavailable', 503);
   };
   const deltaEnabled=options.deltaEnabled ?? (process.env.RECORD_DELTA_ENABLED!=='false');
   const streams = new Map(); const attempts = new Map(); const feeds = new Map();
@@ -155,7 +158,7 @@ export async function createRecordServer(options = {}) {
   };
   const limitRequest = (key, limit, code) => {
     const now = Date.now();
-    if ((attempts.size >= 10000 || overflow.size) && now >= nextSweep) {
+    if (now >= nextSweep) {
       nextSweep = now + 60000;
       for (const [id, entry] of overflow) if (entry.reset <= now) overflow.delete(id);
       for (const [id, entry] of attempts) if (entry.reset <= now) attempts.delete(id);
@@ -182,7 +185,8 @@ export async function createRecordServer(options = {}) {
     void request.then(release, release);
     return request;
   };
-  const sendPayload = (res,status,payload,headers={}) => sendHttpPayload(res,status,payload,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});
+  const sendPayload = (res,status,payload,headers={}) => sendHttpPayload(res,status,payload,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers})
+    .catch(() => { if (!res.destroyed) res.destroy(); });
   const send = (res,status,data,headers) => sendPayload(res,status,JSON.stringify(data),headers);
   const recordResponses=new Map();let responseBytes=0;
   const forgetResponse=id=>{const cached=recordResponses.get(id);if(cached){responseBytes-=cached.payload.length;recordResponses.delete(id);}};
@@ -279,7 +283,7 @@ export async function createRecordServer(options = {}) {
         }
         if (path === '/api/private-sync/restore' && req.method === 'POST') {
           requireThat(options.localAccount, 'not_found', 404);
-          send(res, 200, await restorePrivateMeeting(repo, user.id, await readBody(req, 1024 * 1024)));
+          send(res, 200, await restorePrivateMeeting(repo, user.id, await readBody(req, 8 * 1024 * 1024 + 4096)));
           return;
         }
         const routeSync = desktopSync || syncRoutes;
@@ -368,7 +372,14 @@ export async function createRecordServer(options = {}) {
     }
     if (path === '/api/agent/tasks') {
         requireThat(agent, agentError, 503);
-        if (req.method === 'GET') { send(res, 200, {tasks:await agent.list(user.id,{view:url.searchParams.get('view')||'detail',detailId:url.searchParams.get('detail')||undefined})}); return; }
+        if (req.method === 'GET' && url.searchParams.has('page')) {
+          const page = url.searchParams.get('page');
+          requireThat(/^\d{1,8}$/.test(page) && !url.searchParams.has('ids'), 'invalid_agent_request', 400);
+          send(res, 200, await agent.history(user.id, {page:Number(page), filter:url.searchParams.get('filter')||'all',
+            detailId:url.searchParams.get('detail')||undefined}));
+          return;
+        }
+        if (req.method === 'GET') { send(res, 200, {tasks:await agent.list(user.id,{view:url.searchParams.get('view')||'detail',detailId:url.searchParams.get('detail')||undefined,ids:url.searchParams.get('ids')?.split(',')})}); return; }
         if (req.method === 'POST') { send(res, 202, await agent.request(user.id, await readBody(req, 20000))); return; }
         throw new DomainError('not_found', 404);
       }
@@ -420,7 +431,7 @@ export async function createRecordServer(options = {}) {
         const userStreams = [...streams.values()].filter(owner => owner === user.id).length;
       requireThat(streams.size < 512 && userStreams < (options.maxEventStreamsPerUser ?? 16), 'event_stream_limit', 429);
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-        let busy = false, closed = false, draining = false, timer, unsubscribe, lastHeartbeat = Date.now();
+        let busy = false, dirty = false, closed = false, draining = false, timer, unsubscribe, lastHeartbeat = Date.now();
         const cleanup = () => { closed = true; clearInterval(timer); unsubscribe?.(); res.off('drain', drained); streams.delete(res); };
         const ended = () => closed || res.destroyed || res.writableEnded;
         const finish = () => { cleanup(); if (!res.destroyed && !res.writableEnded) res.end(); };
@@ -434,7 +445,9 @@ export async function createRecordServer(options = {}) {
         req.once('close', cleanup);
         streams.set(res,user.id);
         const flush = async () => {
-          if (busy || draining || ended()) return; busy = true;
+          if (ended()) return;
+          if (busy || draining) { dirty = true; return; }
+          busy = true; dirty = false;
           try {
             await auth.user(req); if (ended()) return;
             const r = deltaEnabled ? await feedAfter(id, cursor) : await owned(id, user);
@@ -452,7 +465,7 @@ export async function createRecordServer(options = {}) {
             if (!draining && Date.now() - lastHeartbeat >= 15000) { lastHeartbeat = Date.now(); write(heartbeat); }
           } catch {
             if (!ended()) { write('event: revoked\ndata: {}\n\n'); finish(); }
-          } finally { busy = false; }
+          } finally { busy = false; if (dirty && !draining && !ended()) queueMicrotask(flush); }
         };
         const drained = () => {
           draining = false;
@@ -461,10 +474,10 @@ export async function createRecordServer(options = {}) {
         res.on('drain', drained);
         if (!write(`: connected\n\n${heartbeat}`)) return;
         unsubscribe = repo.subscribeChanges(ids => {
-          if (ids.includes(id)) void flush();
+          if (!ids.length || ids.includes(id)) void flush();
         }, { all: true });
         // Separate API/worker processes retain a bounded cross-process fallback.
-        timer = setInterval(flush, 1000);
+        timer = setInterval(flush, 5000);
         void flush();
         return;
       }
@@ -488,7 +501,9 @@ export async function createRecordServer(options = {}) {
       if (action === 'screenshots' && req.method === 'GET') {
         const through = Number(url.searchParams.get('through') || record.visualRevision || 0);
         requireThat(Number.isSafeInteger(through) && through >= 0 && through <= (record.visualRevision || 0), 'invalid_screenshot', 400);
-        const frames = (await meetingScreenshotFrames(repo, record, through)).map(({revision,atMs,jpeg})=>({revision,atMs,jpeg}));
+        const after = Number(url.searchParams.get('after') || 0);
+        requireThat(Number.isSafeInteger(after) && after >= 0 && after <= through, 'invalid_screenshot', 400);
+        const frames = (await meetingScreenshotFrames(repo, record, through)).filter(frame => frame.revision > after).map(({revision,atMs,jpeg})=>({revision,atMs,jpeg}));
         send(res, 200, {frames}, {'Cache-Control':'no-store'}); return;
       }
       if (action === 'corrections' && req.method === 'GET') { send(res, 200, await correctionCandidates(repo, record)); return; }
@@ -670,6 +685,10 @@ export async function createRecordServer(options = {}) {
         emit(r, 'record.updated'); return publicRecord(r);
       });
       else if (action === '' && req.method === 'DELETE') result = await changeOwned(id, user, r => {
+        if (url.searchParams.has('emptyAt')) {
+          requireThat(String(r.cursor) === url.searchParams.get('emptyAt') && r.capture === 'idle' && !r.sources.length
+            && !r.segments.length && !r.notes?.trim() && !r.usage.samples && !r.visualRevision && !r.minutes, 'record_changed', 409);
+        }
         r.deleted = true; delete r.waveforms; delete r.audioBackup; r.generation++; r.title = '已删除'; r.segments = []; r.notes = ''; r.minutes = null; r.liveMinutes = null; r.minutesHistory = []; r.insights = null; r.jobs = []; r.shares = []; r.cleanup = 'pending';
         emit(r, 'record.deleted'); return { deleted: true, cleanup: r.cleanup };
       });

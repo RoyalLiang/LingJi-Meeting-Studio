@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { encodeStorage, decodeStorage, encodeAudioStorage, decodeAudioStorage } from '../services/records/src/storage-codec.mjs';
+import { createS3Objects } from '../services/records/src/s3.mjs';
+import { decodeAsrFrame } from '../services/records/src/doubao.mjs';
+import { processDoubaoModelAudio } from '../services/records/src/doubao-model-transcription.mjs';
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+test('async audio compression reads legacy LJZ1, handles PCM magic collisions and verifies every hash', async () => {
+  for (const pcm of [Buffer.alloc(480000, 7), randomBytes(32000), Buffer.alloc(512)]) {
+    const expected = digest(pcm), stored = await encodeAudioStorage(pcm);
+    const legacy = encodeStorage(pcm);
+    assert.deepEqual(await decodeAudioStorage(legacy.bytes,expected), pcm);
+    assert.deepEqual(decodeStorage(stored.bytes,expected), pcm);
+    await assert.rejects(decodeAudioStorage(stored.bytes,'0'.repeat(64)), {code:'storage_corrupt'});
+  }
+  const raw=Buffer.alloc(32000);
+  raw.write('LJZ1');raw[4]=1;raw.writeUInt32BE(0x3000000,5);
+  assert.deepEqual(await decodeAudioStorage(raw,digest(raw)),raw);
+});
+
+test('an S3 conflict requires an identical object and oversized bodies are closed',async()=>{
+  const bytes=Buffer.alloc(32000,3), id=randomUUID(), object=id+'/'+digest(bytes);
+  let response={Body:Readable.from([bytes])}, removed;
+  const client={send:async command=>{
+    switch(command.constructor.name){
+      case 'GetBucketVersioningCommand': return {};
+      case 'PutObjectCommand': throw Object.assign(new Error('collision'),{$metadata:{httpStatusCode:409}});
+      case 'GetObjectCommand': return response;
+      case 'ListObjectsV2Command': return {Contents:[{Key:'meeting-audio/'+object},{Key:'meeting-audio/foreign/object'}]};
+      case 'DeleteObjectsCommand': removed=command.input.Delete.Objects; return {};
+      default:assert.fail(command.constructor.name);
+    }
+  }};
+  const store=await createS3Objects({bucket:'fixture',client});
+  assert.equal((await store.put(id,bytes)).object,object);
+  response={Body:Readable.from([Buffer.from('damaged')])};
+  await assert.rejects(store.put(id,bytes),{code:'audio_object_corrupt'});
+  for(const body of [{ContentLength:1048577,Body:Readable.from([bytes])},{Body:Readable.from([Buffer.alloc(1048576),Buffer.alloc(1)])}]){
+    response=body;
+    await assert.rejects(store.read(object),{code:'audio_object_too_large'});
+    assert.equal(body.Body.destroyed,true);
+  }
+  await store.clean(id,new Set(),Date.now());
+  assert.equal(removed,undefined);
+  await store.clean(id);
+  assert.deepEqual(removed,[{Key:'meeting-audio/'+object}]);
+});
+
+test('doubao rejects truncated sequence, metadata and error headers as protocol errors',()=>{
+  for(const frame of [[0x1f,0x91],[0x11,0x91],[0x1f,0xf0],[0x10,0x90]]){
+    assert.throws(()=>decodeAsrFrame(Buffer.from([...frame,0,0,0,0,0,0])),{code:'doubao_invalid_frame'});
+  }
+});
+
+test('audio only skips write transactions while waiting for a live batch',async()=>{
+  const candidate={id:randomUUID(),realtimeAudioConsent:true,sources:[{id:'input',epoch:'1',watermark:0}],
+    chunks:[{sourceId:'input',epoch:'1',sequence:0,sampleCount:16000,sampleOffset:0,state:'pending',attempts:0}]};
+  await processDoubaoModelAudio({change:async()=>assert.fail('unnecessary write transaction')},candidate,{});
+});

@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {collectionFields,encodedCollections,encodedDocuments,hydrateCollections,storageHeader,collectionOffsets} from './record-storage-shape.mjs';
+import {collectionFields,encodedCollections,encodedDocuments,hydrateCollections,storageHeader,collectionOffsets,storageSnapshot} from './record-storage-shape.mjs';
 import {requireThat} from '../../../packages/records/src/record.mjs';
 
 export async function createPostgresRecordStore(pool) {
@@ -112,11 +112,13 @@ export async function createPostgresRecordStore(pool) {
       }
       return values;
     });},
-    async write(client,value,insert=false){
+    snapshot(value){return storageSnapshot(value,baselines.get(value));},
+    prepare:storageSnapshot,
+    async write(client,value,insert=false,prepared){
       if(value.kind!=='record'){
         await client.query(insert?'INSERT INTO record_aggregates(id,data) VALUES($1,$2)':'UPDATE record_aggregates SET data=$2 WHERE id=$1',[value.id,JSON.stringify(value)]);return;
       }
-      const before=baselines.get(value),rows=encodedCollections(value),documents=encodedDocuments(value),offsets=collectionOffsets(rows,before);
+      const before=baselines.get(value),rows=prepared?.rows??encodedCollections(value),documents=prepared?.documents??encodedDocuments(value),offsets=collectionOffsets(rows,before);
       if(value.deleted||Date.parse(value.deleteAt)<=Date.now())await client.query('DELETE FROM record_collection_backups WHERE record_id=$1',[value.id]);
       if(!insert&&!before&&!value.deleted&&Date.parse(value.deleteAt)>Date.now())await client.query('INSERT INTO record_collection_backups(record_id,data) SELECT id,data FROM record_aggregates WHERE id=$1 AND data->>\'$collections\' IS DISTINCT FROM \'2\' ON CONFLICT DO NOTHING',[value.id]);
       for(const field of collectionFields){

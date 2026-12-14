@@ -314,7 +314,8 @@ test('Post-meeting finish never raises main window, partial errors stay visible,
   assert.doesNotMatch(nativeFinish, /resident::show/);
   assert.match(statusRs, /if event\.id\.as_ref\(\) == "status-resume" \{ show\(app\); \}/);
   assert.match(appTsx, /suppressAutoMinimize=\{captureIssues\.length>0\}/);
-  assert.match(appTsx, /pendingQuickCleanup\.current\s*=\s*true/);
+  assert.match(appTsx, /pending\.id===record\.id && pending\.cursor===record\.cursor/);
+  assert.match(appTsx, /emptyAt=.*encodeURIComponent\(pending\.cursor\)/);
   assert.match(contextTsx, /lingji:action-reviewed/);
   assert.match(highlightsTsx, /<Button type="button" variant="ghost"/);
 });

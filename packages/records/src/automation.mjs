@@ -51,6 +51,8 @@ export function queueAutomaticMinutes(record, modelVersion, now = Date.now(), mo
   const job = requestMinutes(record, { mode: 'model', scope, automatic: true, modelVersion, modelRouting, ...(previous?.status === 'failed' ? {template: previous.template} : {}) });
   if (record.capture === 'paused') job.pausedCheckpoint = true;
   if (previous?.status === 'failed' && previous.modelVersion === job.modelVersion && (previous.modelRouting ?? '') === (job.modelRouting ?? '')) {
+    if(previous.windowSplits)job.windowSplits=structuredClone(previous.windowSplits);
+    if(Number.isSafeInteger(previous.synthesisInputBytes))job.synthesisInputBytes=previous.synthesisInputBytes;
     job.retryAttempt = (previous.retryAttempt || 1) + 1;
     job.retryOf = previous.retryOf || previous.id;
   } else job.retryAttempt = 1;

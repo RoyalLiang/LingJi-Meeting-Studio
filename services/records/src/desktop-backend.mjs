@@ -46,7 +46,7 @@ export async function migrateBundledAsr(repo) {
   // Only migrate the old, unauthenticated default loopback deployment. Preserve
   // cloud providers and deliberately configured private/custom FunASR services.
   if (!localAsrConfigured(config) || config.ASR_PROVIDER !== 'funasr' || config.FUNASR_API_URL !== defaults.FUNASR_API_URL || config.FUNASR_MODEL !== 'sensevoice' || config.FUNASR_API_KEY) return false;
-  for (const record of await repo.list()) {
+  for await (const record of repo.recoveryRecords?.() ?? await repo.list()) {
     if (record.deleted || !record.sources.some(source => source.asr?.provider === 'funasr' && source.asr.state === 'failed')) continue;
     await repo.change(record.id, r => {
       const sources = new Set(r.sources.filter(source => source.asr?.provider === 'funasr' && source.asr.state === 'failed').map(source => source.id));
@@ -63,7 +63,7 @@ export async function migrateBundledAsr(repo) {
 }
 
 export async function recoverLocalWork(repo) {
-  for (const record of await repo.list()) {
+  for await (const record of repo.recoveryRecords?.() ?? await repo.list()) {
     if (record.deleted) continue;
     const minutesAt = automaticMinutesAt(record);
     if (['paused', 'completed'].includes(record.capture) && minutesAt < (record.nextWorkAt ?? Infinity)) {

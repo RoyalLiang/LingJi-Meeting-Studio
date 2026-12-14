@@ -25,13 +25,19 @@ impl Drop for WriterGuard<'_> {
 }
 
 struct State {
-    file: File,
+    file: Option<File>,
     read: u64,
     written: u64,
     closed: bool,
     discarded: bool,
     last_ack: Option<(u32, u32, u32)>,
     produced_samples: u64,
+}
+
+impl State {
+    fn local_file(&mut self) -> Result<&mut File, String> {
+        self.file.as_mut().ok_or_else(|| "本机直传音频由后台确认".into())
+    }
 }
 
 fn io_failure(error: std::io::Error) -> String {
@@ -47,7 +53,7 @@ impl PacketQueue {
         Self {
             native: OnceLock::new(), native_action: Mutex::new("source".into()), close_error: Mutex::new(None), close_action: Mutex::new(None),
             state: Mutex::new(State {
-                file,
+                file: Some(file),
                 read: 0,
                 written: 0,
                 closed: false,
@@ -60,9 +66,11 @@ impl PacketQueue {
     }
 
     pub fn bind_native(&self, spool: NativeSpool) -> Result<(), String> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         if state.closed || state.written != 0 { return Err("此采集连接已经开始".into()); }
-        self.native.set(spool).map_err(|_| "此采集连接已经开始".to_owned())
+        self.native.set(spool).map_err(|_| "此采集连接已经开始".to_owned())?;
+        state.file.take();
+        Ok(())
     }
     pub fn direct(&self) -> bool { self.native.get().is_some() }
     pub fn native_manifest(&self) -> Result<Manifest, String> {
@@ -116,14 +124,14 @@ impl PacketQueue {
         }
         let written = state.written;
         state
-            .file
+            .local_file()?
             .seek(SeekFrom::Start(written))
             .map_err(io_failure)?;
         state
-            .file
+            .local_file()?
             .write_all(&(packet.len() as u32).to_le_bytes())
             .map_err(io_failure)?;
-        state.file.write_all(packet).map_err(io_failure)?;
+        state.local_file()?.write_all(packet).map_err(io_failure)?;
         // Only complete writes become visible to a reader.
         state.written += 4 + packet.len() as u64;
         if packet.len() >= 14 {
@@ -147,15 +155,15 @@ impl PacketQueue {
             return Ok(None);
         }
         let read = state.read;
-        state.file.seek(SeekFrom::Start(read)).map_err(io_failure)?;
+        state.local_file()?.seek(SeekFrom::Start(read)).map_err(io_failure)?;
         let mut length = [0; 4];
-        state.file.read_exact(&mut length).map_err(io_failure)?;
+        state.local_file()?.read_exact(&mut length).map_err(io_failure)?;
         let count = u32::from_le_bytes(length) as usize;
         if count == 0 || count > MAX_PACKET_BYTES || read + 4 + count as u64 > state.written {
             return Err("本地音频缓冲内容损坏，采集已停止".into());
         }
         let mut packet = vec![0; count];
-        state.file.read_exact(&mut packet).map_err(io_failure)?;
+        state.local_file()?.read_exact(&mut packet).map_err(io_failure)?;
         Ok(Some(packet))
     }
 
@@ -167,9 +175,9 @@ impl PacketQueue {
         if state.last_ack == Some(identity) { return Ok(()); }
         if state.discarded || state.read == state.written { return Err("没有待确认的本地音频包".into()); }
         let read = state.read;
-        state.file.seek(SeekFrom::Start(read)).map_err(io_failure)?;
+        state.local_file()?.seek(SeekFrom::Start(read)).map_err(io_failure)?;
         let mut header = [0u8; 16];
-        state.file.read_exact(&mut header).map_err(io_failure)?;
+        state.local_file()?.read_exact(&mut header).map_err(io_failure)?;
         let count = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
         let actual = (u32::from_le_bytes(header[4..8].try_into().unwrap()), u32::from_le_bytes(header[8..12].try_into().unwrap()), u32::from_le_bytes(header[12..16].try_into().unwrap()));
         if count > MAX_PACKET_BYTES || read + 4 + count as u64 > state.written || count != 12 + samples as usize * 2 || actual != identity { return Err("本地音频确认与待保存包不一致".into()); }
@@ -177,7 +185,7 @@ impl PacketQueue {
         // Reclaiming consumed space must not suppress the packet just read.
         // If truncation fails, append safely at the existing end; data writes
         // still report real I/O failures through push().
-        if state.read == state.written && state.file.set_len(0).is_ok() {
+        if state.read == state.written && state.local_file()?.set_len(0).is_ok() {
             state.read = 0;
             state.written = 0;
         }
@@ -280,7 +288,7 @@ mod tests {
         let readers: Vec<_>=lanes.iter().map(|queue|{let queue=queue.clone();thread::spawn(move||{for i in 0..500 {consume(&queue,i,1);}assert!(queue.pending().unwrap().is_none());})}).collect();
         for i in 0..500 {for queue in &lanes {queue.push(&packet(i,1)).unwrap();}}
         for queue in &lanes {queue.close();}for reader in readers {reader.join().unwrap();}
-        for queue in &lanes {assert_eq!(queue.state.lock().unwrap().file.metadata().unwrap().len(),0);}
+        for queue in &lanes {assert_eq!(queue.state.lock().unwrap().file.as_ref().unwrap().metadata().unwrap().len(),0);}
     }
     #[test]
     fn discard_unblocks_idle_reader_and_rejects_more_audio() {

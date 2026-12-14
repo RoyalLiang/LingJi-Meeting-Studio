@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { recordSearchBody, foldSearchText } from './record-search.mjs';
 import { analysisInput, meetingSeconds, workspaceOverviewInput } from '../../../packages/records/src/workspaces.mjs';
 import { publicRecord,publicTranscription } from '../../../packages/records/src/record.mjs';
@@ -7,14 +8,14 @@ export function projectionDelta(before, after) {
   const set = {}, remove = [];
   for (const key of Object.keys(before)) if (!(key in after)) remove.push(key);
   for (const [key, value] of Object.entries(after)) {
-    if (key !== 'segments' && JSON.stringify(value) !== JSON.stringify(before[key])) set[key] = value;
+    if (key !== 'segments' && !isDeepStrictEqual(value, before[key])) set[key] = value;
   }
   const previous = new Map(before.segments.map(segment => [segment.id, segment]));
   const next = new Set(after.segments.map(segment => segment.id));
   return { baseCursor: before.cursor, cursor: after.cursor, set, remove,
-    segments: { upsert: after.segments.filter(segment => JSON.stringify(previous.get(segment.id)) !== JSON.stringify(segment)),
+    segments: { upsert: after.segments.filter(segment => !isDeepStrictEqual(previous.get(segment.id), segment)),
       remove: before.segments.filter(segment => !next.has(segment.id)).map(segment => segment.id),
-      ...(JSON.stringify(before.segments.map(s=>s.id)) !== JSON.stringify(after.segments.map(s=>s.id)) ? {order:after.segments.map(s=>s.id)} : {}) } };
+      ...(before.segments.some((s, i) => s.id !== after.segments[i]?.id) ? {order:after.segments.map(s=>s.id)} : {}) } };
 }
 export function deriveProjection(record, before) {
   if (record.kind !== 'record') return null;

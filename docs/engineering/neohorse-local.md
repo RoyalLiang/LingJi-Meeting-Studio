@@ -65,6 +65,7 @@ cd /home/westwell/ai-labs/neohorse-jev-4b
 调试自己训练的头时，显式指定检查点；省略该参数会使用作者原始决策头：
 
 ```bash
+export NEOHORSE_DEBUG_TOKEN="$(openssl rand -hex 32)"
 .venv/bin/python serve.py --model-dir model \
   --head-checkpoint checkpoints/my-head/synthetic-pointer-head.safetensors \
   --port 18081
@@ -104,6 +105,7 @@ bash setup_lora.sh "$PWD"
 启动使用 LoRA 的本机服务时显式指定目录：
 
 ```bash
+export NEOHORSE_DEBUG_TOKEN="$(openssl rand -hex 32)"
 .venv/bin/python serve.py --model-dir model \
   --lora-adapter checkpoints/lora-smoke/adapter --port 18081
 ```
@@ -115,16 +117,18 @@ bash setup_lora.sh "$PWD"
 ## 启动本机调试服务
 
 ```bash
+export NEOHORSE_DEBUG_TOKEN="$(openssl rand -hex 32)"
 .venv/bin/python serve.py --model-dir model --port 18081
 ```
 
-该工具只绑定 `127.0.0.1`，单请求处理。它提供 `/health`、`/v1/decision` 和 `/v1/systemone`；System One 响应沿用作者适配器，不能据此声称与官方 Jev 模型等价。调试服务不是生产网关，不自动注册后台服务。
+该工具只绑定 `127.0.0.1`，推理同时处理一个请求。客户端在可信终端中使用与服务端相同的临时令牌。它提供 `/health`、`/v1/decision` 和 `/v1/systemone`；System One 响应沿用作者适配器，不能据此声称与官方 Jev 模型等价。调试服务不是生产网关，不自动注册后台服务。
 
 另开一个终端：
 
 ```bash
 curl --fail http://127.0.0.1:18081/health
 curl --fail http://127.0.0.1:18081/v1/systemone \
+  -H "Authorization: Bearer $NEOHORSE_DEBUG_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"model":"NeoHorse-Jev-4B","state":"请整理会议纪要。","questions":{"summarize":{"type":"noul","instructions":"用户是否明确要求生成会议纪要？"}}}'
 ```

@@ -12,7 +12,7 @@ import { doubaoAudioEnabled } from './config.mjs';
 import { chronologicalSegments, minutesContext, liveBaseline } from '../../../packages/records/src/live-minutes.mjs';
 import { audioMinutesEnabled, recordMinutesConfig } from './config.mjs';
 import { generateDoubaoAudioMinutes } from './doubao-audio-minutes.mjs';
-import {runLearningCycle} from './learning-worker.mjs';
+import {runLearningCycle,purgeLearningRecord} from './learning-worker.mjs';
 import { runMinutesPipeline } from './minutes-pipeline.mjs';
 import { meteredMinutesCall } from './minutes-usage.mjs';
 import { telemetry } from './telemetry.mjs';
@@ -29,7 +29,7 @@ import { loadBuiltinVocabulary } from './builtin-vocabulary.mjs';
 import { commitIntents, ruleIntents } from '../../../packages/records/src/intents.mjs';
 import { providerStatus, analyzeIntents, generateMinutes, minutesTimeoutMs, transcribe, translateText } from './providers.mjs';
 
-import { processRealtimeAudio, generateRealtimeMinutes, closeRealtime, reconcileRealtime, realtimeEnabled } from './realtime-minutes.mjs';
+import { processRealtimeAudio, generateRealtimeMinutes, closeRealtime, hasRealtimeSessions, reconcileRealtime, realtimeEnabled } from './realtime-minutes.mjs';
 import { processTranslation } from './translation-worker.mjs';
 import { minutesModelVersion } from './config.mjs';
 
@@ -82,7 +82,8 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
         r.cleanup = 'pending';
       }, {returnRecord:false});
       await repo.cleanAudio(candidate.id);
-      if(candidate.visualRevision)await cleanMeetingScreenshots(repo,candidate.id); await repo.change(candidate.id, r => { r.chunks = []; delete r.waveforms; r.cleanup = 'completed'; r.cleanupAt = Date.now(); }, {returnRecord:false}); return;
+      await purgeLearningRecord(repo,candidate);
+      await cleanMeetingScreenshots(repo,candidate.id); await repo.change(candidate.id, r => { r.chunks = []; delete r.waveforms; r.cleanup = 'completed'; r.cleanupAt = Date.now(); }, {returnRecord:false}); return;
     }
     if (lane === 'realtime') { await processRealtimeAudio(repo, candidate, config, providers.realtimeFactory); return; }
     if (lane === 'all' || lane === 'audio') {
@@ -126,7 +127,7 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
       }
     }
     }
-    if (funasrMode) { closeSpeakerStreams(repo,candidate.id); await processFunasrAudio(repo,candidate,config,providers.funasr,providers.localStreaming); }
+    if (funasrMode) { closeSpeakerStreams(repo,candidate.id); await processFunasrAudio(repo,candidate,audioConfig,providers.funasr,providers.localStreaming); }
     if (config.MINUTES_MODE === 'doubao-audio-only' && !providerStatus(config).fixture) { closeSpeakerStreams(repo,candidate.id); await processDoubaoModelAudio(repo,candidate,config); }
     if (speakerMode) await processSpeakerSources(repo,candidate,audioConfig);
     // Two independent sources can progress together; a source remains strictly ordered.
@@ -281,10 +282,14 @@ export async function runWorkerLane(repo, lane, wakeup, stopped, floor, onError)
     let due = Infinity;
     try {
       due = await repo.nextWorkAt(lane);
-      if (first || lane === 'audio' || lane === 'realtime' || due <= Date.now()) {
+      if (first || due <= Date.now() || (lane === 'realtime' && hasRealtimeSessions(repo))) {
         await runCycle(repo, {}, { lane, cacheConfig: true }); due = await repo.nextWorkAt(lane);
       }
-      if(!['audio','realtime'].includes(lane)&&wakeup.cursor()===cursor&&due<=Date.now())due=Date.now()+30000;
+      if (wakeup.cursor() === cursor && due <= Date.now()) {
+        // No durable progress. Inputs such as model windows may need more
+        // packets. A commit wakes this lane immediately, including cross-process.
+        due = Date.now() + (lane === 'audio' || lane === 'realtime' ? 2000 : 30000);
+      }
       first = false;
     } catch (error) { onError(error); due = Date.now() + 1000; }
     if (stopped()) break;

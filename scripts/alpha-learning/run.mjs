@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { openSync, closeSync } from "node:fs";
-import { readFile, writeFile, mkdir, stat, copyFile, cp } from "node:fs/promises";
+import { readFile, writeFile, mkdir, stat, cp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { exportSnapshots, readSnapshot } from "./intake.mjs";
 import { collectCandidates, teacherLabels } from "./providers.mjs";
 import { learningServiceTarget, validLearningServiceTarget } from '../../packages/records/src/learning.mjs';
@@ -37,6 +37,7 @@ const writeLines = async (path, values) =>
     { mode: 0o600 },
   );
 
+const activeCommands=new Set();
 async function execute(command, args, log) {
   const fd = openSync(log, "a", 0o600);
   return new Promise((resolve, reject) => {
@@ -44,6 +45,8 @@ async function execute(command, args, log) {
       cwd: repo,
       stdio: ["ignore", fd, fd],
     });
+    activeCommands.add(child);
+    child.once("close",()=>activeCommands.delete(child));
     child.once("error", (error) => {
       closeSync(fd);
       reject(error);
@@ -87,6 +90,7 @@ export async function runLearningRound({
   perRecord = 12,
   host = learningServiceTarget(process.env).host,
   remoteBase = learningServiceTarget(process.env).remoteBase,
+  executeCommand = execute,
 } = {}) {
   workspace = resolve(workspace);
   if (
@@ -108,17 +112,19 @@ export async function runLearningRound({
   const dir = join(workspace, "rounds", round);
   await mkdir(dir, { recursive: false, mode: 0o700 });
   const log = join(dir, "bridge.log");
-  let meta;
+  let meta, createdRemote = false, keepAdapter = false;
+  const ownershipMarker=".lingji-"+randomUUID();
+  const sshOptions=["-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=10"];
   const remote = (script) =>
-    execute(
+    executeCommand(
       "ssh",
-      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, script],
+      [...sshOptions,host,script],
       log,
     );
   const upload = (source, destination) =>
-    execute("scp", [source, host + ":" + destination], log);
+    executeCommand("scp", [...sshOptions,source, host + ":" + destination], log);
   const download = (source, destination) =>
-    execute("scp", [host + ":" + source, destination], log);
+    executeCommand("scp", [...sshOptions,host + ":" + source, destination], log);
   try {
     const previous = parent
       ? await json(join(workspace, "rounds", parent, "round.json"))
@@ -155,20 +161,9 @@ export async function runLearningRound({
         " && test -d " +
         shellQuote(remoteBase + "/model/tokenizer"),
     );
-    if (inputBundle || refresh || !previous) {
-      if (inputBundle) {
-        await mkdir(join(workspace, intake), { mode: 0o700 });
-        await mkdir(join(workspace, asr), { mode: 0o700 });
-        for (const file of ["records.json", "registry.json", "manifest.json"])
-          await copyFile(
-            join(inputBundle, file),
-            join(workspace, intake, file),
-          );
-        await copyFile(
-          join(inputBundle, "asr-candidates.jsonl"),
-          join(workspace, asr, "candidates.jsonl"),
-        );
-      } else {
+    // A worker-owned input bundle is immutable. Do not create or remove
+    // lookalike scratch directories that may predate this invocation.
+    if (!inputBundle && (refresh || !previous)) {
         await exportSnapshots(
           sourceRoots || [
             join(
@@ -185,24 +180,33 @@ export async function runLearningRound({
           perRecord: prepareOnly ? 24 : 4,
           includeAll: prepareOnly,
         });
-      }
     }
-    const original = (await json(join(workspace, intake, "records.json")))
-      .records;
-    const registry = await json(join(workspace, intake, "registry.json"));
-    const live = new Map();
-    for (const root of new Set(
-      Object.values(registry).map((value) => value.root),
-    ))
-      for (const value of readSnapshot(root)) live.set(value.id, value);
-    const records = original.filter(
-      (value) => live.get(value.id)?.generation === value.generation,
-    );
+    const sourceDir=inputBundle||join(workspace,intake);
+    const original = (await json(join(sourceDir, "records.json"))).records;
+    const registry = await json(join(sourceDir, "registry.json"));
+    const currentSources=()=>{
+      const live=new Map();
+      for(const root of new Set(Object.values(registry).map(value=>value.root))){
+        const selected=new Set(original.filter(row=>registry[row.id]?.root===root).map(row=>row.id));
+        for(const value of readSnapshot(root,Date.now(),selected))live.set(value.id,value);
+      }
+      return original.filter(value=>{
+        const current=live.get(value.id);
+        return current && current.generation===value.generation && current.transcriptRevision===value.transcriptRevision;
+      });
+    };
+    const records = currentSources();
+    const assertCurrent=()=>{
+      const current=new Set(currentSources().map(row=>row.id));
+      if(!records.length || records.some(row=>!current.has(row.id)) || (inputBundle && records.length!==original.length))
+        throw Error("learning_approval_changed");
+    };
+    assertCurrent();
     const valid = new Set(records.map((value) => value.id));
     await store(join(dir, "records.json"), { records });
     const parentDir = parent ? join(workspace, "rounds", parent) : null;
     const asrSource = inputBundle
-      ? join(workspace, asr, "candidates.jsonl")
+      ? join(inputBundle, "asr-candidates.jsonl")
       : parentDir &&
           (await exists(join(parentDir, "dataset/asr-candidates.jsonl")))
         ? join(parentDir, "dataset/asr-candidates.jsonl")
@@ -215,8 +219,10 @@ export async function runLearningRound({
       "set -e\numask 077\nmkdir -p " +
         shellQuote(remoteBase + "/learning") +
         "\nmkdir " +
-        shellQuote(remoteRoot),
+        shellQuote(remoteRoot) + "\n: > " + shellQuote(remoteRoot+"/"+ownershipMarker),
     );
+    createdRemote=true;
+    await store(join(dir,"remote-cleanup.json"),{round,remoteRoot,status:"pending"});
     await remote("mkdir " + shellQuote(remoteRoot + "/runtime"));
     const tools = [
       "learning_data.py",
@@ -249,8 +255,10 @@ export async function runLearningRound({
       join(dir, "runtime-manifest.json"),
       remoteRoot + "/runtime-manifest.json",
     );
-    for (const name of ["records.json", "asr-candidates.jsonl"])
+    for (const name of ["records.json", "asr-candidates.jsonl"]){
+      assertCurrent();
       await upload(join(dir, name), remoteRoot + "/" + name);
+    }
     let splits = "";
     if (parentDir || splitsFile || inputBundle) {
       const path = inputBundle
@@ -270,7 +278,7 @@ export async function runLearningRound({
       " --asr-candidates " +
       shellQuote(remoteRoot + "/asr-candidates.jsonl") +
       splits +
-      " --per-record " +
+      " --train-limit 2048 --per-record " +
       perRecord;
     await remote(
       "set -e\ncd " +
@@ -284,7 +292,7 @@ export async function runLearningRound({
     );
     await mkdir(join(dir, "prelabel"), { mode: 0o700 });
     await download(remoteRoot + "/prelabel/*", join(dir, "prelabel"));
-    if (prepareOnly) return finishPreparation(dir, round, meta);
+    if (prepareOnly) return await finishPreparation(dir, round, meta);
     const cases = await lines(join(dir, "prelabel/cases.jsonl")),
       lookup = new Map(cases.map((value) => [value.sample_id, value]));
     let teachers = [],
@@ -321,6 +329,7 @@ export async function runLearningRound({
     }
     await writeLines(join(dir, "teacher.jsonl"), teachers);
     await writeLines(join(dir, "reviews-input.jsonl"), reviews);
+    assertCurrent();
     await upload(join(dir, "teacher.jsonl"), remoteRoot + "/teacher.jsonl");
     await upload(
       join(dir, "reviews-input.jsonl"),
@@ -376,7 +385,7 @@ export async function runLearningRound({
           " --output-dir " +
           shellQuote(remoteRoot + "/checkpoint") +
           " --max-examples 2048 --balance-families --steps " +
-          steps +
+          Math.min(steps,train.length*2) +
           (parentCheckpoint
             ? " --resume-adapter " + shellQuote(parentCheckpoint)
             : ""),
@@ -438,6 +447,7 @@ export async function runLearningRound({
         " --round-id " +
         shellQuote(round),
     );
+    assertCurrent();
     await remote(
       "cd " +
         shellQuote(remoteBase) +
@@ -453,6 +463,8 @@ export async function runLearningRound({
       );
     }
     const report = await json(join(dir, "round-report.json"));
+    assertCurrent();
+    keepAdapter = report.trained === true && report.promotionAllowed === true;
     meta.status = "已完成";
     meta.completedAt = new Date().toISOString();
     meta.trainingSkipped = both ? null : "需要两个任务的有效训练标签";
@@ -476,10 +488,31 @@ export async function runLearningRound({
         failedAt: new Date().toISOString(),
       });
     throw error;
+  } finally {
+    if(createdRemote){
+      // Only this invocation's newly created round is eligible. Keep an
+      // approved checkpoint for the next round, never the uploaded sources.
+      const root=shellQuote(meta.remoteRoot);
+      const cleanup=keepAdapter
+        ? "set -e\ncd "+root+"\nfind . -mindepth 1 -maxdepth 1 ! -name checkpoint -exec rm -rf -- {} +\nfind checkpoint -mindepth 1 -maxdepth 1 ! -name adapter -exec rm -rf -- {} +"
+        : "rm -rf -- "+root;
+      // A path alone is not authority to delete a previous or replaced round.
+      await remote("set -e\ntest ! -L "+root+"\ntest -f "+shellQuote(meta.remoteRoot+"/"+ownershipMarker)+"\n"+cleanup);
+      await store(join(dir,"remote-cleanup.json"),{round,remoteRoot:meta.remoteRoot,status:"complete",keepAdapter});
+    }
   }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if(process.connected&&process.channel){
+    // The worker starts this CLI with an IPC channel. A hard parent exit
+    // closes it even if the detached bridge did not receive a signal.
+    process.once("disconnect",()=>{
+      for(const command of activeCommands)if(command.exitCode===null&&command.signalCode===null)command.kill("SIGKILL");
+      process.exit(1);
+    });
+    process.channel.unref();
+  }
   const args = process.argv.slice(2),
     options = {};
   const values = {

@@ -78,7 +78,7 @@ if(action==='voiceprints/clip'&&req.method==='GET'){
     if (req.method === 'PUT') {
       const body = await readBody(req, 100000); parseVocabulary(body);
       requireThat(Number.isSafeInteger(body.revision) && body.revision === (current?.revision || 0), 'vocabulary_revision_conflict', 409);
-      const next = {terms:body.terms || '',names:body.names || '',revision:body.revision+1,updatedAt:new Date().toISOString()};
+      const next = {workspaceScoped:scope!=='all',terms:body.terms || '',names:body.names || '',revision:body.revision+1,updatedAt:new Date().toISOString()};
       if (!current) await repo.insert({id,kind:'vocabulary',owner:user.id,scope,...next});
       else await repo.change(id, value => { requireThat(value.owner === user.id && value.revision === body.revision, 'vocabulary_revision_conflict', 409); Object.assign(value,next); });
       send(res, 200, {...next, builtin}); return true;

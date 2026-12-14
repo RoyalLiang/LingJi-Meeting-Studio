@@ -9,7 +9,7 @@ import { clearJournalCache, loadMeetingCopy, meetingCopies, queueMeeting, syncMe
 import { copyMeetingTime } from '../sync/meeting-time';
 import type { WorkspaceDirectory } from '../workspace-model';
 import { LIVE_AUDIO_FLUSH_THRESHOLD, acknowledgeMobileRecording, nextMobileRecording, pushLiveAudio, receiveMobileRecordings } from '../sync/mobile';
-import { receiveLiveAudio } from '../sync/mobile-desktop';
+import { claimRecording, createMobileAudioReceiver, importGuard, receiveLiveAudio } from '../sync/mobile-desktop';
 import { Button, Modal } from './ui';
 import { AccountStorageUsageView, storageSize, type AccountStorageUsage } from './AccountStorage';
 import { AccountNavigation } from './AccountNavigation';
@@ -135,6 +135,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   const [showLogin, setShowLogin] = useState(false);
   const [vault, setVault] = useState<Vault>();
   const [liveAudio, setLiveAudio] = useState(false);
+  const [importClaims, setImportClaims] = useState(false);
   const [liveAudioV2, setLiveAudioV2] = useState(false);
   const [backup, setBackup] = useState<string>();
   const [unlocked, setUnlocked] = useState(false);
@@ -213,7 +214,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     let local: DeviceVault | null = null;
     setLiveAudio(false);
     try {
-      const getVault = () => api<{ vault: Vault | null; account?: Envelope; legacy: boolean; emptyUpgrade?: boolean; liveAudio?: boolean; liveAudioV2?: boolean }>('/private-sync/vault', 'GET', undefined, signal);
+      const getVault = () => api<{ vault: Vault | null; account?: Envelope; legacy: boolean; emptyUpgrade?: boolean; liveAudio?: boolean; liveAudioV2?: boolean; importClaims?: boolean }>('/private-sync/vault?claims=1', 'GET', undefined, signal);
       let remote = await getVault();
       let cloud = remote.vault;
       signal.throwIfAborted();
@@ -245,6 +246,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       if (!cloud) return;
       signal.throwIfAborted();
       setLiveAudio(remote.liveAudio === true);
+      setImportClaims(remote.importClaims === true);
       setLiveAudioV2(remote.liveAudioV2 === true);
       setLegacyAccount(remote.legacy);
       setEmptyUpgrade(remote.emptyUpgrade === true);
@@ -324,7 +326,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       signal.throwIfAborted();
       setCopies(next);
     }
-    if (explicit) setNotice(result.pending ? '仍有会议待传，可继续同步' : '同步完成');
+    if (result.needsUpgrade) setNotice('长会议已保存在本机，同步服务升级后将继续上传');
+    else if (explicit) setNotice(result.pending ? '仍有会议待传，可继续同步' : '同步完成');
   }
 
   useEffect(() => {
@@ -343,7 +346,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         const liveIds = new Set(records.map(item => item.id));
         let seenDirty = false;
         for (const id of seen.current.keys()) if (!liveIds.has(id)) { seen.current.delete(id); seenDirty = true; }
-        const stamp = (item: RecordListItem) => JSON.stringify(['sync-v2', item.updatedAt, item.transcriptRevision, item.minutesRevision]);
+        const stamp = (item: RecordListItem) => JSON.stringify(['sync-v3', item.updatedAt, item.transcriptRevision, item.minutesRevision]);
         const changed = records.filter(item => item.capture === 'completed' && item.segments > 0
           && seen.current.get(item.id) !== stamp(item) && seen.current.get(item.id) !== 'oversized:' + stamp(item)).slice(0, 6);
         for (const item of changed) {
@@ -354,7 +357,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
             await queueMeeting(localVault, key, detail, workspaceDirectories.current?.find(dir => dir.id === detail.workspaceId));
             seen.current.set(item.id, stamp(item));
           } catch (failure) {
-            if (!(failure instanceof Error) || failure.message !== '会议超过同步大小上限') throw failure;
+            if (!(failure instanceof Error) || !['会议超过同步大小上限', 'invalid_share_content'].includes(failure.message)) throw failure;
             seen.current.set(item.id, 'oversized:' + stamp(item));
           }
           seenDirty = true;
@@ -363,21 +366,30 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         setOversized([...seen.current.values()].filter(value => value.startsWith('oversized:')).length);
         await update(localVault, key, signal, false);
         await receiveMobileRecordings(localVault, key, signal);
-        const next = await nextMobileRecording(localVault, key);
+        const acquiredAt = Date.now();
+        const next = await nextMobileRecording(localVault, key,
+          importClaims ? id => claimRecording(localVault, id, signal) : undefined);
         if (next) {
           signal.throwIfAborted();
+          if (next.claim === 'complete') {
+            await acknowledgeMobileRecording(localVault, next.id, next.confirmedOps, signal);
+            return;
+          }
           const created = await api<RecordDetail>('/private-sync/recording', 'POST', { vault: localVault.id, id: next.id, title: next.title }, signal);
           if (!created.deleted && !['sealed', 'completed'].includes(created.capture)) {
             const { permitQueueRecord, localManifests } = await import('../audio/queue');
             permitQueueRecord(created.id);
             const { importAudio } = await import('../audio/capture');
-            await importAudio(next.file, created, () => {}, signal, created.sources.find(source => source.kind === 'import'));
+            const guard = importClaims ? importGuard(localVault, next.id, signal, acquiredAt) : undefined;
+            await importAudio(next.file, created, () => {}, signal, created.sources.find(source => source.kind === 'import'), guard);
             const [item, manifests] = await Promise.all([api<RecordDetail>('/records/' + created.id, 'GET', undefined, signal), localManifests(created.id)]);
+            await guard?.(true);
             await api('/records/' + created.id + '/seal', 'POST', {
               sources: item.sources.map(source => ({ sourceId: source.id, sessionId: source.sessionId, epoch: source.epoch,
                 lastSequence: source.lastSequence ?? manifests.find(manifest => manifest.sourceId === source.id && manifest.epoch === source.epoch)?.lastSequence ?? source.watermark })),
             }, signal);
           }
+          if (importClaims) await claimRecording(localVault, next.id, signal, true);
           await acknowledgeMobileRecording(localVault, next.id, next.confirmedOps, signal);
           if (!signal.aborted) importedCallback.current?.();
         }
@@ -405,7 +417,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       background.current = work;
       void work.finally(() => { if (background.current === work) background.current = null; });
     };
-    const timer = setInterval(runCycle, automatic ? 3000 : 5000);
+    const timer = setInterval(runCycle, automatic ? 10000 : 15000);
     addEventListener('lingji:sync-wakeup', runCycle);
     runCycle();
     return () => {
@@ -413,13 +425,15 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       removeEventListener('lingji:sync-wakeup', runCycle);
       controller.abort();
     };
-  }, [ready, online, accountEmail, unlocked, vault, desktop, automatic, recording, accountChanged, seenStorageKey]);
+  }, [ready, online, accountEmail, unlocked, vault, desktop, automatic, recording, accountChanged, seenStorageKey, importClaims]);
 
   useEffect(() => {
     if (!ready || !online || !unlocked || !accountEmail || !vault || !liveAudio || !desktop) return;
     const controller = new AbortController();
     const { signal } = controller;
     const localVault = vault;
+    const receivePair = () => [createMobileAudioReceiver(localVault, signal, importClaims), createMobileAudioReceiver(localVault, signal, importClaims)];
+    let receivers = receivePair();
     let timer = 0, running = false, woken = false, failures = 0, retryAt = 0, idlePolls = 0, firstRun = true;
     function schedule(delay: number) {
       window.clearTimeout(timer);
@@ -444,8 +458,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
             if (!signal.aborted) importedCallback.current?.();
           };
           const [legacy, current] = await Promise.allSettled([
-            receiveLiveAudio(localVault, key, signal, notify),
-            liveAudioV2 ? receiveLiveAudio(localVault, key, signal, notify, true) : false,
+            receiveLiveAudio(localVault, key, signal, notify, false, receivers[0], importClaims),
+            liveAudioV2 ? receiveLiveAudio(localVault, key, signal, notify, true, receivers[1], importClaims) : false,
           ]);
           if (current.status === 'rejected') throw current.reason;
           if (legacy.status === 'rejected' && (!liveAudioV2 || (legacy.reason instanceof ApiError && legacy.reason.status === 429))) {
@@ -459,16 +473,18 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         }
         failures = 0;
         retryAt = 0;
+        if (!more && idlePolls === 1 && !receivedAny) receivers = receivePair();
         idlePolls = (more || receivedAny) ? 0 : Math.min(idlePolls + 1, 2);
       } catch (failure) {
         if (signal.aborted) return;
+        receivers = receivePair();
         retryAt = Date.now() + (failure instanceof ApiError && failure.status === 429
           ? 15_000 : Math.min(12_000, 1500 * 2 ** Math.min(failures++, 3)));
         setBackgroundIssue(syncError(failure));
       } finally {
         key.fill(0);
         running = false;
-        const idleDelay = idlePolls === 0 ? 1500 : document.hidden ? 8000 : idlePolls === 1 ? 1800 : 2500;
+        const idleDelay = idlePolls === 0 ? 1500 : document.hidden ? 8000 : idlePolls === 1 ? 1800 : 8000;
         schedule(woken || more ? 0 : idleDelay);
       }
     }
@@ -482,7 +498,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       removeEventListener('lingji:live-audio-ready', wakeup);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [ready, online, unlocked, accountEmail, vault, liveAudio, liveAudioV2, desktop]);
+  }, [ready, online, unlocked, accountEmail, vault, liveAudio, liveAudioV2, desktop, importClaims]);
 
   async function enter(device: DeviceVault, signal: AbortSignal, remember = false) {
     const { vault: localVault, root: key } = device;
@@ -773,7 +789,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     if (!session) return;
     await api('/private-sync/session', 'DELETE', undefined, signal);
     lock();
-    if (session.email) await setDeviceVaultLocked(session.email, true).catch(()=>{}); setNotice(''); setSession({ ...session, email: null }); accountChanged?.(null);
+    if (session.email) await setDeviceVaultLocked(session.email, true, true).catch(()=>{}); setNotice(''); setSession({ ...session, email: null }); accountChanged?.(null);
     setVault(undefined); setLegacyAccount(false); setNewLoginNeeded(false); setProfile(''); setName(''); setShowLogin(false); setTab('overview');
   });
   async function reclaimAudio() {
@@ -849,7 +865,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       </section>
     </div>}
     {feedback}
-    {oversized > 0 && <p className="account-feedback" role="status">{oversized} 场会议超过同步大小上限，仅保存在本机。</p>}
+    {oversized > 0 && <p className="account-feedback" role="status">{oversized} 场会议的大小或内容不符合同步要求，仅保存在本机。</p>}
       {backgroundIssue && <p className="account-feedback" role="status">{backgroundIssue}。将自动重试。</p>}
     <div hidden={tab !== 'account'}>
       {desktop && <div className="account-subpage-back"><Button variant="ghost" onClick={() => setTab('overview')}><ArrowLeft size={15}/>返回概览</Button></div>}

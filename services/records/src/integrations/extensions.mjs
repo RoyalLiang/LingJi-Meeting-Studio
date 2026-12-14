@@ -239,7 +239,13 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
       const output=await call('tools/call',{name:toolName,arguments:args});
       requireThat(!output.isError&&Array.isArray(output.content),'mcp_tool_failed',502);
       const content=output.content.filter(item=>item.type==='text'&&typeof item.text==='string').map(item=>item.text).join('\n');
-      requireThat(content.length>0&&content.length<=40000,'mcp_result_too_large',502);return content;
+      requireThat(content.length<=40000,'mcp_result_too_large',502);
+      if(content)return content;
+      if(output.structuredContent&&typeof output.structuredContent==='object'){
+        const structured=JSON.stringify(output.structuredContent);
+        requireThat(structured.length<=40000,'mcp_result_too_large',502);return structured;
+      }
+      return '';
     },signal);
   }
   return {builtins:builtinSkillStatuses,list,detail,skillPreview,installSkill,installPlugin,probe,check,change,remove,snapshot,validate,call};

@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { encryptShare, decryptShare, normalizeEncryptedEnvelope, shareFingerprint } from '../packages/records/src/encrypted-share.mjs';
-import { encryptedShareRoute } from '../apps/site/src/encrypted-shares.mjs';
+import { encryptedShareRoute, retentionQueries } from '../apps/site/src/encrypted-shares.mjs';
 import { createPublishedContent } from '../packages/records/src/published-content.mjs';
 import { exampleContent } from '../apps/site/src/example.mjs';
 import { createEncryptedSharing } from '../services/records/src/encrypted-sharing.mjs';
@@ -13,11 +14,14 @@ import { createRepository } from '../services/records/src/repository.mjs';
 import { createRecord, digest } from '../packages/records/src/record.mjs';
 import { createRecordServer } from '../services/records/src/server.mjs';
 
-async function relay(t, env = {}) {
+async function relay(t, env = {}, seed) {
   const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  sqlite.exec(await readFile(new URL('../apps/site/migrations/0001_shares.sql', import.meta.url), 'utf8'));
   sqlite.exec(await readFile(new URL('../apps/site/migrations/0002_encrypted_shares.sql', import.meta.url), 'utf8'));
   sqlite.exec(await readFile(new URL('../apps/site/migrations/0003_encrypted_share_checks.sql', import.meta.url), 'utf8'));
-  t.after(() => sqlite.close());
+  seed?.(sqlite);
+  sqlite.exec(await readFile(new URL('../apps/site/migrations/0004_encrypted_share_retention.sql', import.meta.url), 'utf8'));
   let loseResponse = false;
   const db = { withSession() { return this; }, prepare(sql) { return { bind(...args) { return { async first() { return sqlite.prepare(sql).get(...args); }, async run() { const result = sqlite.prepare(sql).run(...args); if (loseResponse && sql.startsWith('INSERT')) { loseResponse = false; throw Error('response lost'); } return { meta: { changes: Number(result.changes) } }; } }; } }; } };
   const call = (path, method = 'GET', value, ip = '192.0.2.1') => encryptedShareRoute(new Request('https://fixture.invalid' + path, { method, headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': ip }, ...(value ? { body: JSON.stringify(value) } : {}) }), { ...env, DB: db, ASSETS: { fetch: async () => new Response(await readFile(new URL('../apps/site/public/encrypted.html', import.meta.url), 'utf8')) } });
@@ -225,6 +229,7 @@ test('optional human verification binds anonymous creation and pending revocatio
   t.mock.method(globalThis,'fetch',async (url, options) => {
     assert.equal(url,'https://challenges.cloudflare.com/turnstile/v0/siteverify');
     assert.equal(options.body.get('secret'),'fixture-secret');
+    assert.equal(options.body.get('remoteip'),'192.0.2.1');
     return Response.json(result);
   });
   await assert.rejects(remote.call(path,'POST',{token:'sample'}), {status:403});
@@ -236,4 +241,158 @@ test('optional human verification binds anonymous creation and pending revocatio
   remote.sqlite.exec('DELETE FROM encrypted_share_checks');
   assert.equal((await remote.call('/api/encrypted-shares/'+published.url.split('/s/')[1].split('#')[0])).status,200);
   assert.deepEqual(await sharing.revoke('owner-a',source.id,pending.id),{revoked:true});
+});
+
+test('share status reads do not exhaust revocation and cleanup preserves replay safety', async t => {
+  const remote=await relay(t), body=wire(await encryptShare(exampleContent)), path='/api/encrypted-shares/'+body.token;
+  await remote.call('/api/encrypted-shares','POST',body,'192.0.2.42');
+  const row=remote.sqlite.prepare('SELECT * FROM encrypted_shares').get();
+  assert.notEqual(row.creator_hash,Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('192.0.2.42'))).toString('hex'));
+  for(let i=0;i<125;i++)assert.equal((await remote.call(path+'/status','GET',undefined,'192.0.2.42')).status,200);
+  assert.equal((await remote.call(path,'DELETE',{requestId:body.requestId,revokeToken:body.revokeToken},'192.0.2.42')).status,200);
+  remote.sqlite.exec('UPDATE encrypted_shares SET created_at=1,expires_at=2');
+  await remote.call('/api/encrypted-shares','POST',wire(await encryptShare(exampleContent)));
+  assert.equal(remote.sqlite.prepare('SELECT creator_hash FROM encrypted_shares WHERE id=?').get(row.id).creator_hash,'');
+  await assert.rejects(remote.call('/api/encrypted-shares','POST',body),{status:410});
+});
+
+test('failed pending upload does not block a racing revoke or allow new retries after local cancellation', async t => {
+  const root=await mkdtemp(join(tmpdir(),'lingji-revoke-')), repo=await createRepository({root,databaseUrl:''});
+  t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});
+  let calls=0;
+  const sharing=createEncryptedSharing(repo,{fetcher:async()=>{calls++;throw Error('offline');}});
+  const source=record(),requestId=crypto.randomUUID(),id='encrypted-share:'+requestId;
+  const input={requestId,scope:'minutes',confirmed:true,fingerprint:await shareFingerprint(createPublishedContent(source,'minutes'))};
+  const attempt=sharing.create('owner-a',source,input);
+  await Promise.all([assert.rejects(attempt,{code:'encrypted_share_unavailable'}),assert.rejects(sharing.revoke('owner-a',source.id,id),{code:'encrypted_share_unavailable'})]);
+  assert.equal(calls,2);
+  const item=await repo.get(id);
+  assert.equal(item.envelope,undefined);assert.ok(item.sealedKeys);
+  assert.ok((await sharing.list('owner-a',source.id))[0].cancellationPending);
+  await assert.rejects(sharing.create('owner-a',source,input),{code:'share_expired_or_revoked'});
+  await repo.change(id,value=>{value.expires=Date.now()-1;delete value.cancellationPending;});
+  assert.equal((await sharing.list('owner-a',source.id))[0].url,undefined);
+});
+
+test('rate limiter retains active per-client limits at capacity and expires old entries',async()=>{
+  const {requestBudget}=await import('../apps/site/src/request-limit.mjs');
+  const reserve=requestBudget(1,1),req=ip=>new Request('https://test.invalid',{headers:{'cf-connecting-ip':ip}});
+  assert.ok(reserve(req('a'),1));assert.equal(reserve(req('a'),2),null);
+  assert.ok(reserve(req('b'),3));assert.equal(reserve(req('a'),4),null);
+  assert.ok(reserve(req('c'),60002));
+});
+
+test('reaching the pending quota ignores deleted meetings but still counts active ones',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'lingji-pending-quota-')),repo=await createRepository({root,databaseUrl:''});
+  t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});
+  const source=record(),previous=record();previous.id=crypto.randomUUID();await repo.insert(previous);
+  for(let i=0;i<20;i++)await repo.insert({kind:'encrypted-share',id:'encrypted-share:'+crypto.randomUUID(),
+    recordId:previous.id,owner:'owner-a',createdAt:Date.now(),requestId:crypto.randomUUID()});
+  let requests=0;
+  const sharing=createEncryptedSharing(repo,{fetcher:async()=>{requests++;throw new Error('test network unavailable');}});
+  const input={scope:'minutes',requestId:crypto.randomUUID(),confirmed:true,fingerprint:await shareFingerprint(createPublishedContent(source,'minutes'))};
+  await assert.rejects(sharing.create('owner-a',source,input),{code:'share_limit'});
+  assert.equal(requests,0);
+  await repo.change(previous.id,current=>{current.deleted=true;});
+  await assert.rejects(sharing.create('owner-a',source,input),{code:'encrypted_share_unavailable'});
+  assert.equal(requests,1);
+});
+
+test('0004 preserves existing ciphertext, replay fences and the rolling quota across creator hash migration', async t => {
+  const old = wire(await encryptShare(exampleContent)), ip = '192.0.2.210', now = Date.now();
+  const sha = value => createHash('sha256').update(value).digest('hex');
+  const remote = await relay(t, {}, db => {
+    const payload = JSON.stringify(old.envelope);
+    const insert = db.prepare('INSERT INTO encrypted_shares VALUES(?,?,?,?,?,?,?,?,?,?)');
+    insert.run('first', old.requestId, sha(old.token), sha(old.revokeToken), sha(ip), payload, sha(payload), now, now+86400000, null);
+    for (let i = 0; i < 18; i++) insert.run('old'+i, 'request'+i, 'token'+i, 'hash', sha(ip), null, '', now, now+86400000, now);
+  });
+  const db = remote.sqlite, getSalt = () => db.prepare('SELECT salt FROM encrypted_share_salt').get().salt;
+  const salt = getSalt();
+  assert.match(salt, /^[A-F0-9]{64}$/);
+  db.exec(await readFile(new URL('../apps/site/migrations/0004_encrypted_share_retention.sql', import.meta.url), 'utf8'));
+  assert.equal(getSalt(), salt);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM encrypted_share_salt').get().n, 1);
+  const base = '/api/encrypted-shares', path = base + '/' + old.token;
+  assert.deepEqual((await (await remote.call(path)).json()).envelope, old.envelope);
+  assert.equal((await remote.call(base, 'POST', old, ip)).status, 200);
+  const next = wire(await encryptShare(exampleContent));
+  assert.equal((await remote.call(base, 'POST', next, ip)).status, 201);
+  assert.notEqual(db.prepare('SELECT creator_hash FROM encrypted_shares WHERE request_id=?').get(next.requestId).creator_hash, sha(ip));
+  const blocked = wire(await encryptShare(exampleContent));
+  await assert.rejects(remote.call(base, 'POST', blocked, ip), {status:429});
+  await assert.rejects(remote.call(base+'/'+blocked.token, 'DELETE', blocked, ip), {status:429});
+  assert.equal((await remote.call(path, 'DELETE', old, ip)).status, 200);
+  await assert.rejects(remote.call(base, 'POST', old, ip), {status:410});
+  db.prepare('UPDATE encrypted_shares SET created_at=? WHERE creator_hash=?').run(now-3600000, sha(ip));
+  assert.equal((await remote.call(base, 'POST', blocked, ip)).status, 201);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM encrypted_shares WHERE creator_hash=?').get(sha(ip)).n, 0);
+});
+
+test('global rolling quota counts tombstones but never blocks existing revocation or idempotent retry', async t => {
+  const remote = await relay(t), db = remote.sqlite, now = Date.now();
+  const base = '/api/encrypted-shares', active = wire(await encryptShare(exampleContent));
+  const pending = wire(await encryptShare(exampleContent));
+  const insert = db.prepare('INSERT INTO encrypted_shares VALUES(?,?,?,?,?,?,?,?,?,?)');
+  for (let i = 0; i < 1999; i++) insert.run('id'+i, 'request'+i, 'token'+i, 'hash', '', null, '', now, now+86400000, now);
+  assert.equal((await remote.call(base, 'POST', active)).status, 201);
+  await assert.rejects(remote.call(base, 'POST', pending), {status:429});
+  await assert.rejects(remote.call(base+'/'+pending.token, 'DELETE', pending), {status:429});
+  assert.equal((await remote.call(base, 'POST', active)).status, 200);
+  assert.equal((await remote.call(base+'/'+active.token, 'DELETE', active)).status, 200);
+  assert.equal((await remote.call(base+'/'+active.token, 'DELETE', active)).status, 200);
+  await assert.rejects(remote.call(base, 'POST', active), {status:410});
+  db.prepare("UPDATE encrypted_shares SET created_at=? WHERE id='id0'").run(now-86400000);
+  assert.equal((await remote.call(base+'/'+pending.token, 'DELETE', pending)).status, 200);
+  await assert.rejects(remote.call(base, 'POST', pending), {status:410});
+});
+
+test('scheduled cleanup uses partial indexes and bounded batches, keeps active data and replay fences and checks D1 receipts', async t => {
+  const {deployPublicSite} = await import('../scripts/deploy-public-site.mjs');
+  const remote = await relay(t), db = remote.sqlite, now = Date.now();
+  const base = '/api/encrypted-shares', expired = wire(await encryptShare(exampleContent)), active = wire(await encryptShare(exampleContent));
+  await remote.call(base, 'POST', expired);
+  await remote.call(base, 'POST', active);
+  db.prepare('UPDATE encrypted_shares SET expires_at=2,created_at=1 WHERE request_id=?').run(expired.requestId);
+  const insert = db.prepare('INSERT INTO encrypted_shares VALUES(?,?,?,?,?,?,?,?,?,?)');
+  for (let i = 0; i < 1999; i++) insert.run('id'+i, 'request'+i, 'token'+i, 'hash', 'creator', 'expired', 'digest', 1, 2, null);
+  const grant = db.prepare('INSERT INTO encrypted_share_checks VALUES(?,?)');
+  for (let i = 0; i < 129; i++) grant.run('grant'+i, 2);
+  grant.run('active', now + 60000);
+  const indexes = ['encrypted_shares_pending_expiry', 'encrypted_shares_creator_retention', 'encrypted_share_checks_expiry'];
+  const queries = retentionQueries(now);
+  for (const [i, query] of queries.entries()) {
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + query.sql).all(...query.params).map(row => row.detail).join(' ');
+    assert.ok(plan.includes(indexes[i]), plan);
+  }
+  const calls = [[],[],[]];
+  const env = {CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32), CLOUDFLARE_API_TOKEN:'test-secret'};
+  let failure;
+  const fetcher = async (url, options) => {
+    if (options.method === 'GET') return Response.json({success:true,result:{deployment_configs:{production:{
+      env_vars:{LINGJI_SITE_ID:{value:'lingji-public-site-v1'}},d1_databases:{DB:{id:'database-id'}}
+    }}}});
+    assert.equal(options.method, 'POST');
+    assert.ok(url.endsWith('/d1/database/database-id/query'));
+    const {sql,params} = JSON.parse(options.body);
+    const index = queries.findIndex(query => query.sql === sql);
+    if (failure && index === 0) return Response.json({success:true,result:failure});
+    const meta = db.prepare(sql).run(...params);
+    if (index >= 0) calls[index].push(meta.changes);
+    return Response.json({success:true,result:[{success:true,meta}]});
+  };
+  const run = () => deployPublicSite({env, cleanup:true, fetcher, run:assert.fail});
+  assert.deepEqual(await run(), {cleanup:true});
+  assert.deepEqual(calls[0], [...Array(31).fill(64), 16, 0]);
+  assert.deepEqual(calls[1], [...Array(15).fill(128), 80, 0]);
+  assert.deepEqual(calls[2], [128, 1, 0]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM encrypted_shares WHERE payload IS NULL AND creator_hash='' AND token_hash<>''").get().n, 2000);
+  assert.deepEqual(db.prepare('SELECT id FROM encrypted_share_checks').all().map(row=>row.id), ['active']);
+  assert.equal((await remote.call(base+'/'+active.token)).status, 200);
+  await assert.rejects(remote.call(base+'/'+expired.token), {status:404});
+  await assert.rejects(remote.call(base, 'POST', expired), {status:410});
+  calls.forEach(batch=>batch.length=0);
+  await run();
+  assert.deepEqual(calls, [[0],[0],[0]]);
+  for (failure of [[], [{success:false}], [{success:true,meta:{}}]]) await assert.rejects(run(), /cleanup failed/);
 });

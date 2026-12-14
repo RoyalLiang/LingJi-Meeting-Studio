@@ -12,7 +12,7 @@ const acceptsGzip=value=>{
 export async function sendHttpPayload(res,status,payload,headers={}){
   const source=Buffer.isBuffer(payload)?payload:Buffer.from(payload);let body=source,encoding;
   if(source.length>=1024&&source.length<=24*1024*1024&&status===200&&acceptsGzip(res.req?.headers['accept-encoding'])&&/^(?:text\/|application\/(?:json|javascript)|image\/svg\+xml)/i.test(headers['Content-Type']||'')){
-    let pending=compressed.get(source);if(!pending){pending=encode(source,{level:1}).catch(()=>source);compressed.set(source,pending);}
+    let pending=compressed.get(source);if(!pending){pending=encode(source,{level:1}).catch(()=>source).finally(()=>compressed.delete(source));compressed.set(source,pending);}
     const result=await pending;if(result.length<source.length){body=result;encoding='gzip';}
   }
   if(res.destroyed||res.writableEnded)return;

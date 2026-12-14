@@ -70,7 +70,7 @@ import { Button, Modal, Empty, Status } from './components/ui';
 
 
 
-import { Notes } from './components/Notes';
+import { Notes, type NoteDraft } from './components/Notes';
 import { CaptureController, capabilities, importAudio, type CaptureIssue } from './audio/controller';
 import type { CaptureSignal } from './audio/signal';
 import { clearRecordAudio, setLocalQueueBackend, drainQueue, resetAudioUploadBackoff, localManifests, pendingCount, setQueueRecords, downloadPendingAudio } from './audio/queue';
@@ -79,11 +79,12 @@ const SharedMeeting=lazy(()=>import('./components/SharedMeeting').then(module=>(
 const TranscriptHistory=lazy(()=>import('./components/Transcript').then(module=>({default:module.TranscriptHistory})));
 const LazyMinutesPanel=lazy(()=>import('./components/Minutes').then(module=>({default:module.MinutesPanel})));
 const MinutesPanel=memo(LazyMinutesPanel,(prev,next)=>
-  prev.record===next.record&&prev.visible===next.visible&&prev.busy===next.busy&&prev.settingsOpen===next.settingsOpen&&
+  (['id','capture','jobs','minutes','liveMinutes','minuteVersions','minutesRevision','notesRevision','autoMinutes','realtime','realtimeAudioConsent','segments','speakers','transcriptRevision','pendingChunks'] as const).every(key=>prev.record[key]===next.record[key])&&
+  prev.contextVisible===next.contextVisible&&prev.visible===next.visible&&prev.busy===next.busy&&prev.settingsOpen===next.settingsOpen&&
   prev.modelReady===next.modelReady&&prev.realtimeMode===next.realtimeMode&&prev.audioOnly===next.audioOnly&&
   prev.viewTarget===next.viewTarget&&prev.focusTarget===next.focusTarget&&prev.focusSuspended===next.focusSuspended&&
   prev.cite===next.cite&&prev.openTranscript===next.openTranscript&&prev.seekSource===next.seekSource&&
-  prev.automate===next.automate&&prev.closeSettings===next.closeSettings&&prev.historyActionsRef===next.historyActionsRef
+  prev.generate===next.generate&&prev.edit===next.edit&&prev.automate===next.automate&&prev.closeSettings===next.closeSettings&&prev.historyActionsRef===next.historyActionsRef
 );
 const CurrentDiscussion=lazy(()=>import('./components/CurrentDiscussion').then(module=>({default:module.CurrentDiscussion})));
 const TranslationPanel=lazy(()=>import('./components/TranslationPanel').then(module=>({default:module.TranslationPanel})));
@@ -101,16 +102,25 @@ function SharedView({ token }: { token: string }) {
   const [data, setData] = useState<SharedMeetingData>(), [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController(); let loading = false;
+    let retry:number|undefined,failures=0;
+    setData(undefined);setError('');
     const load = async () => {
       if (loading) return; loading = true;
-      try { const result = await api<SharedMeetingData>(`/shared/${token}`, 'GET', undefined, controller.signal); if (!controller.signal.aborted) { setData(result); setError(''); } }
-      catch (error) { if (!controller.signal.aborted) { setError(messageOf(error)); setData(undefined); } }
+      try { const result = await api<SharedMeetingData>(`/shared/${token}`, 'GET', undefined, controller.signal); if (!controller.signal.aborted) { failures=0;window.clearTimeout(retry);setData(result); setError(''); } }
+      catch (error) {
+        if(controller.signal.aborted)return;
+        const transient=!(error instanceof ApiError)||[408,429].includes(error.status)||error.status>=500;
+        if(transient&&failures++===0){
+          setError('连接中断，正在重新验证分享…');
+          retry=window.setTimeout(()=>void load(),2000);
+        }else{setError(messageOf(error));setData(undefined);}
+      }
       finally { loading = false; }
     };
     void load(); const timer = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 15000);
     const visible = () => { if (document.visibilityState === 'visible') void load(); };
     document.addEventListener('visibilitychange', visible);
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', visible); controller.abort(); };
+    return () => { clearInterval(timer); window.clearTimeout(retry); document.removeEventListener('visibilitychange', visible); controller.abort(); };
   }, [token]);
   return <Suspense fallback={<p role="status">正在加载共享纪要…</p>}><SharedMeeting data={data} error={error}/></Suspense>;
 }
@@ -209,6 +219,7 @@ function Workspace() {
   const [directories,setDirectories] = useState<WorkspaceDirectory[]>([]), [scope,setScope] = useState(() => { const value=new URLSearchParams(location.search).get('workspace') || 'all'; return /^(all|[a-f0-9-]{36})$/.test(value) ? value : 'all'; });
   const [archiveIds,setArchiveIds] = useState<string[]>([]), [archiveInitial,setArchiveInitial] = useState<string|null>(null), [editingDirectory,setEditingDirectory] = useState<WorkspaceDirectory|undefined>(), [homeVersion,setHomeVersion] = useState(0);
   const [connectionState, setConnectionState] = useState<ConnectionState>('idle');
+  const noteDrafts = useRef(new Map<string,NoteDraft>());
   const recordCache = useRef(new Map<string, RecordDetail>());
   const cacheEpoch = useRef(0);
   const listRequest = useRef(0), listView = useRef({query, scope});
@@ -247,9 +258,9 @@ function Workspace() {
   const [connectedKinds,setConnectedKinds]=useState<CaptureSignal['kind'][]>([]);
   const setSignals=(next:CaptureSignal[])=>{signals.update(next);const kinds=next.map(signal=>signal.kind);setConnectedKinds(previous=>previous.join(',')===kinds.join(',')?previous:kinds);};
   const [captureIssues, setCaptureIssues] = useState<CaptureIssue[]>([]);
-  const pendingQuickCleanup = useRef(false);
+  const pendingQuickCleanup = useRef<{id:string;cursor:string}|null>(null);
   const [recording, setRecording] = useState(false), [pending, setPending] = useState(0), [online, setOnline] = useState(navigator.onLine);
-  useEffect(()=>{if(recording)pendingQuickCleanup.current=false;},[recording]);
+  useEffect(()=>{if(recording)pendingQuickCleanup.current=null;},[recording]);
   useEffect(()=>{
     if(!authReady||recording||busy)return;
     const key=(event:KeyboardEvent)=>{
@@ -275,9 +286,12 @@ function Workspace() {
  const switchMeetingPage = (page:typeof meetingPage) => {
   if(page===meetingPage)return;
   meetingScroll.current[`${id}:${meetingPage}`]=scrollRoot.current?.scrollTop||0;
+  if(page!=='transcript')setTranscriptTarget(null);
   setMeetingPage(page);
  };
- useLayoutEffect(()=>{if(scrollRoot.current&&id)scrollRoot.current.scrollTop=meetingScroll.current[`${id}:${meetingPage}`]||0;},[id,meetingPage]);
+ useLayoutEffect(()=>{
+   if(meetingPage==='transcript' && transcriptTarget?.recordId===id)return;
+   if(scrollRoot.current&&id)scrollRoot.current.scrollTop=meetingScroll.current[`${id}:${meetingPage}`]||0;},[id,meetingPage]);
   const stopping = useRef(false), capture = useRef<CaptureController | null>(null), activeId = useRef(''), mounted = useRef(true), fileInput = useRef<HTMLInputElement>(null);
   const screenshotSession = record?.sources.find(source=>!source.stopped)?.sessionId;
   const screenshots = useMeetingScreenshots(record?.id,screenshotSession,authReady&&recording&&record?.capture==='recording');
@@ -352,14 +366,14 @@ function Workspace() {
   }, [loadList, authReady, syncCompanion]);
   useEffect(() => {
     if (activeId.current !== id || !authReady) { void capture.current?.stop(); capture.current = null; setSignals([]); }
-    activeId.current = id; if (!authReady) { cacheEpoch.current++; recordCache.current.clear(); } setRecord(recordCache.current.get(id) || null); setTranslationOpen(false); setEvidence(null);
+    activeId.current = id; if (!authReady) { cacheEpoch.current++; recordCache.current.clear(); noteDrafts.current.clear(); } setRecord(recordCache.current.get(id) || null); setTranslationOpen(false); setEvidence(null);
   }, [id, authReady]);
   useEffect(() => { const params=new URLSearchParams({workspace:scope});if(id)params.set('record',id); history.replaceState(null,'',`?${params}`); }, [id,scope]);
   useEffect(() => {
     if (!id || !authReady || syncCompanion) { setConnectionState('idle'); return; }
     const epoch = cacheEpoch.current;
     return subscribeToRecord<RecordDetail>({
-      recordId: id, localBackend,
+      recordId: id, localBackend, heartbeatExpected: true,
       applyDelta: applyRecordDelta,
       loadRecord: signal => api<RecordDetail>(`/records/${id}`, 'GET', undefined, signal),
       onRecord: detail => { if (epoch === cacheEpoch.current && mounted.current && activeId.current === id){trace('view.received',{recordId:detail.id,cursor:detail.cursor});rememberRecord(detail);} },
@@ -401,7 +415,7 @@ function Workspace() {
     document.addEventListener('visibilitychange', visible); void upload();
     return () => { removeEventListener('online', network); removeEventListener('offline', network); document.removeEventListener('visibilitychange', visible); clearInterval(timer); };
   }, [authReady, upload, localBackend, recording, Boolean(pending)]);
-  useEffect(() => { const warn = (event: BeforeUnloadEvent) => { if (recording || pending) { event.preventDefault(); event.returnValue = ''; } }; addEventListener('beforeunload', warn); return () => removeEventListener('beforeunload', warn); }, [recording, pending]);
+  useEffect(() => { const warn = (event: BeforeUnloadEvent) => { if (recording || pending || noteDrafts.current.size) { event.preventDefault(); event.returnValue = ''; } }; addEventListener('beforeunload', warn); return () => removeEventListener('beforeunload', warn); }, [recording, pending]);
   useEffect(() => { const escape = (e: KeyboardEvent) => { if (!e.isComposing && e.keyCode !== 229 && e.key === 'Escape' && !document.querySelector('dialog[open]')) setTranslationOpen(false); }; addEventListener('keydown', escape); return () => removeEventListener('keydown', escape); }, []);
   useEffect(() => { if(record) traceCommit(record.id,record.cursor); }, [record?.cursor]);
   useEffect(() => {
@@ -492,7 +506,10 @@ function Workspace() {
       const issues = await started; setCaptureIssues(issues); setRecording(controller.active);
       if (issues.length) {
         if (controller.active) setError(issues.map(issue => issue.message).join('；'));
-        else setModal('capture');
+        else {
+          pendingQuickCleanup.current={id:next.id,cursor:next.cursor};
+          setModal('capture');
+        }
       }
       // Refresh failure must not stop an already active capture or suppress automation.
       void (async () => {
@@ -610,6 +627,15 @@ function Workspace() {
   const backupPendingAudio = useCallback(() => { const currentId = activeId.current; void (currentId ? downloadPendingAudio(currentId) : Promise.resolve(false)).then(downloaded => { if (!downloaded) showToast('当前没有待传音频。'); }).catch(e => setError(messageOf(e))); }, [showToast]);
   const onPrivateSyncImported = useCallback(() => { void Promise.allSettled([loadList(), refresh()]); setHomeVersion(value => value + 1); }, [loadList, refresh]);
   const onPrivateSyncRestored = useCallback((restoredId: string) => { setModal(null); selectRecord(restoredId); void loadList().catch(failure => setError(messageOf(failure))); }, [selectRecord, loadList]);
+  const minutesMode=boot?.providers.minutesMode;
+  const finalMinutes=record?.capture==='completed';
+  const generateMinutes=useCallback(async(template:string,mode:string)=>{
+    await mutate(`/records/${id}/minutes`,'POST',{template,mode,scope:finalMinutes?'final':'live',retry:true,
+      realtimeAudioConsent:mode==='model'&&['openai-realtime','doubao-audio','doubao-audio-only'].includes(minutesMode||'')},false);
+  },[mutate,id,finalMinutes,minutesMode]);
+  const editMinutes=useCallback((minutes:MinutesModel)=>mutate(`/records/${id}/minutes`,'PATCH',{
+    revision:minutes.revision,minutes:manualMinutesContent(minutes)
+  }),[id,mutate]);
   const minutesCallbacksRef = useRef<{
     openTranscript: (segment: Segment) => void;
     automate: (enabled: boolean, intervalSeconds: number) => Promise<void>;
@@ -654,7 +680,6 @@ function Workspace() {
     closeTranslation();
     setAgentOpen(false);
     setModal(null);
-    pendingQuickCleanup.current=true;
     void quickRecord();
   };
   const showingMeeting=Boolean(record && !agentOpen && modal!=='settings');
@@ -700,7 +725,7 @@ function Workspace() {
           {showContextToggle && <Button className="context-toggle" aria-label={agentOpen && automationVisible ? '自动化任务' : '项目速览'} aria-controls="workbench-context" aria-expanded={contextOpen} onClick={()=>{setSidebarOpen(false);setContextOpen(!contextOpen);}}><SidebarSimple size={17} style={{transform:'scaleX(-1)'}}/><span>{contextLabel}</span></Button>}
         </div>
         <div className="workspace-automation-actions" ref={setGitActions}/>
-        <div className="sync-state" title="页面与记录服务的连接状态" data-connection-state={connectionState}><ConnectionStatus state={connectionState} localBackend={localBackend} online={online} pending={pending}/><ScrollToTop root={scrollRoot}/></div>
+        <div className="sync-state" title="页面与记录服务的连接状态" data-connection-state={connectionState}><ConnectionStatus state={connectionState} localBackend={localBackend} online={online} pending={pending}/>{!showingMeeting&&<ScrollToTop root={scrollRoot}/>}</div>
       </div>
     </header>
       <div className="record-header-host" ref={setRecordHeaderTarget} hidden={!record||agentOpen||modal==='settings'}/><GitSyncNotifier/><div className="workspace-body" data-playback-dock={hasPlaybackDock?'true':undefined}>{desktopAccount&&<div className="settings-route" hidden={!accountOpen}><section className="settings-page account-surface" onKeyDown={event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open]'))setModal(null);}} aria-label={online&&syncEmail?'个人中心':'本地空间'}>
@@ -711,7 +736,7 @@ function Workspace() {
       {id && !uploadIssue && connectionState==='reconnecting' && <FeedbackNotice key="connection-retry" message="实时更新暂时中断，正在重连记录服务。"/>}
       {id && record && connectionState==='unavailable' && <FeedbackNotice key="connection-unavailable" message="记录服务暂时不可用，正在自动重试。" action={{label: '重新连接', run: () => setRetryVersion(v=>v+1)}}/>}
 
-      {(visited.home||homeActive)&&<div className="workspace-surface" hidden={!homeActive}><WorkspaceHome workspaceName={workspaceNameOf} changeQuery={setQuery} active={homeActive} browseAll={browseAllMeetings} overviewChanged={setWorkspaceOverview} key={`${scope}:${homeVersion}`} scope={scope} section={workspacePage==='workspaces'?'overview':workspacePage} records={records} query={query} modelReady={boot.providers.textMinutes ?? minutesAvailable(boot.providers)} disabled={recording||busy} open={selectRecord} archive={openArchive} create={newDirectory} edit={editCurrentDirectory} quick={startQuickRecord}/></div>}{(visited.agent||agentOpen)&&<div className="workspace-surface" hidden={!agentOpen}><Suspense fallback={<p role="status">正在打开扩展中心…</p>}><MeetingAgentCenter isVisible={agentOpen&&modal!=='settings'} automationChanged={setAutomationVisible} tasksTarget={agentOpen?automationTasksTarget:null} openContext={openAgentContext} records={records} openRecord={selectRecord} footerTarget={agentOpen?gitActions:null}/></Suspense></div>}
+      {(visited.home||homeActive)&&<div className="workspace-surface" hidden={!homeActive}><WorkspaceHome workspaceName={workspaceNameOf} changeQuery={setQuery} active={homeActive} browseAll={browseAllMeetings} overviewChanged={setWorkspaceOverview} key={scope} refreshVersion={homeVersion} scope={scope} section={workspacePage==='workspaces'?'overview':workspacePage} records={records} query={query} modelReady={boot.providers.textMinutes ?? minutesAvailable(boot.providers)} disabled={recording||busy} open={selectRecord} archive={openArchive} create={newDirectory} edit={editCurrentDirectory} quick={startQuickRecord}/></div>}{(visited.agent||agentOpen)&&<div className="workspace-surface" hidden={!agentOpen}><Suspense fallback={<p role="status">正在打开扩展中心…</p>}><MeetingAgentCenter isVisible={agentOpen&&modal!=='settings'} automationChanged={setAutomationVisible} tasksTarget={agentOpen?automationTasksTarget:null} openContext={openAgentContext} records={records} openRecord={selectRecord} footerTarget={agentOpen?gitActions:null}/></Suspense></div>}
       {agentOpen ? null : !id&&workspacePage==='workspaces' ? <section className="directory-gallery"><header className="surface-heading"><div><h1>所有工作空间</h1></div><Button disabled={recording||busy} onClick={newDirectory}><FolderPlus size={17}/>新建工作空间</Button></header><div className="directory-grid"><button onClick={()=>chooseScope('all')}><span className="studio-folder-card-head"><Folder size={23}/><span className="studio-meta">{records.length} 场</span></span><strong>所有会议</strong></button>{directories.map(directory=><button key={directory.id} onClick={()=>chooseScope(directory.id)}><span className="studio-folder-card-head"><Folder size={23}/><span className="studio-meta">{records.filter(item=>item.workspaceId===directory.id).length} 场</span></span><strong>{directory.name}</strong>{directory.description&&<span>{directory.description}</span>}</button>)}</div></section> : !id ? null : !record ? <div className="empty" role="status">{connectionState==='unavailable' ? <><p>记录服务暂时不可用，正在自动重试。</p><Button onClick={()=>setRetryVersion(v=>v+1)}>重新连接</Button></> : connectionState==='inaccessible' ? '当前记录不可访问，请选择其他记录。' : '正在读取记录…'}</div> : <>{recordHeaderTarget&&createPortal(<section className="meeting-header glass" data-capture={record.capture} aria-label="会议头部"><div className="meeting-glass-topbar" data-tauri-drag-region="deep">
              <div className="meeting-topbar-start">
                <Button className="mobile-navigation" aria-label="打开项目导航" aria-controls="project-sidebar" aria-expanded={sidebarOpen} onClick={()=>{closeContext();setSidebarOpen(true);}}><SidebarSimple size={18}/></Button>
@@ -743,9 +768,9 @@ function Workspace() {
         {record.capture === 'completed' && record.usage.samples > 0 && record.pendingChunks === 0 && record.segments.length === 0 && <FeedbackNotice key={`empty:${id}:${record.transcriptRevision}`} message="音频已处理完成，但未识别出可用语音。请检查麦克风输入、系统权限或共享音轨，再开始一段试录。"/>}<div className="meeting-page-panels"><div hidden={meetingPage!=='minutes'}><Suspense fallback={<p className="meeting-loading" role="status">正在加载纪要…</p>}><MinutesPanel
           openTranscript={openMinutesTranscript}
           seekSource={playSourceSegment}
-          contextVisible viewTarget={meetingPage==='minutes'?meetingViewsTarget:null} visible={meetingPage==='minutes'&&modal!=='settings'} focusTarget={focusTarget} focusSuspended={translationOpen||modal==='settings'||expandedPlayback} historyActionsRef={setMinutesActions} key={`minutes:${record.id}`} audioOnly={boot.providers.minutesMode === 'doubao-audio-only'} inline settingsOpen={minutesSettingsOpen} closeSettings={closeMinutesSettings} modelReady={minutesAvailable(boot.providers,record.realtimeAudioConsent)} realtimeMode={['openai-realtime', 'doubao-audio', 'doubao-audio-only'].includes(boot.providers.minutesMode || '') && (record.realtimeAudioConsent || !boot.providers.textMinutes || boot.providers.minutesMode==='doubao-audio-only')} automate={automateMinutes} record={record} busy={busy} onClose={noopClose} cite={cite} generate={async (template,mode) => { await mutate(`/records/${id}/minutes`, 'POST', { template,mode,scope: record.capture === 'completed' ? 'final' : 'live',retry:true,realtimeAudioConsent: mode === 'model' && ['openai-realtime', 'doubao-audio', 'doubao-audio-only'].includes(boot.providers.minutesMode || '') }, false); }} edit={async minutes => { return mutate(`/records/${id}/minutes`, 'PATCH', { revision: minutes.revision, minutes:manualMinutesContent(minutes) }); }}/>
+          contextVisible={contextVisible} viewTarget={meetingPage==='minutes'?meetingViewsTarget:null} visible={meetingPage==='minutes'&&modal!=='settings'} focusTarget={focusTarget} focusSuspended={contextVisible||translationOpen||modal==='settings'||expandedPlayback} historyActionsRef={setMinutesActions} key={`minutes:${record.id}`} audioOnly={boot.providers.minutesMode === 'doubao-audio-only'} inline settingsOpen={minutesSettingsOpen} closeSettings={closeMinutesSettings} modelReady={minutesAvailable(boot.providers,record.realtimeAudioConsent)} realtimeMode={['openai-realtime', 'doubao-audio', 'doubao-audio-only'].includes(boot.providers.minutesMode || '') && (record.realtimeAudioConsent || !boot.providers.textMinutes || boot.providers.minutesMode==='doubao-audio-only')} automate={automateMinutes} record={record} busy={busy} onClose={noopClose} cite={cite} generate={generateMinutes} edit={editMinutes}/>
         </Suspense></div><div hidden={meetingPage!=='transcript'}><Suspense fallback={<p role="status">正在加载转录…</p>}><TranscriptHistory visible={meetingPage==='transcript'&&modal!=='settings'} expanded={meetingPage==='transcript'} actionsTarget={null} highlighted={transcriptTarget?.recordId===record.id?transcriptTarget.segmentId:undefined} key={`transcript:${record.id}`} record={record} changed={refreshTranscript} save={saveTranscript}/></Suspense>
-          </div><div hidden={meetingPage!=='notes'}><Notes getPlaybackTime={()=>playbackTime.current} key={`notes:${record.id}`} active={meetingPage==='notes'} record={record} save={async (notes, notesRevision) => { return mutate(`/records/${id}`, 'PATCH', { notes, notesRevision }); }}/>
+          </div><div hidden={meetingPage!=='notes'}><Notes drafts={noteDrafts.current} getPlaybackTime={()=>playbackTime.current} key={`notes:${record.id}`} active={meetingPage==='notes'} record={record} save={async (notes, notesRevision) => { return mutate(`/records/${id}`, 'PATCH', { notes, notesRevision }); }}/>
 
       </div></div></>}
       </div>{showingMeeting&&record&&<><div className={`meeting-playback-dock${expandedPlayback?'':' liquid-material liquid-dock'}`}><RecordingPlayback key={record.id} record={record} dock={{
@@ -764,12 +789,17 @@ function Workspace() {
 {modal === 'meeting-visual' && <Modal title="会议画面" onClose={()=>setModal(null)}><p>选择飞书或 Chrome 会议窗口，也可选择 Chrome 会议标签页。录制期间会自动截取变化的画面，并发送给配置的纪要模型作为补充资料。</p><div className="actions"><Button variant="primary" disabled={!recording||!screenshotSession} onClick={()=>{setModal(null);void screenshots.start();}}>选择会议窗口</Button></div></Modal>}
       {modal === 'capture' && <CaptureSetup connected={connectedKinds} signals={signals} issues={captureIssues} busy={busy} onConnect={kind => void startCapture(kind)} onMicrophoneOff={() => void toggleMicrophone()} onClose={() => {
         setModal(null);
-        const shouldClean = pendingQuickCleanup.current && record && !recording && !capture.current?.active && record.capture === 'idle' && record.sources.length === 0 && record.segments.length === 0 && !record.notes?.trim();
-        pendingQuickCleanup.current = false;
-        if (shouldClean && record) {
+        const pending=pendingQuickCleanup.current;
+        const shouldClean = pending && record && pending.id===record.id && pending.cursor===record.cursor && !busy &&
+          !recording && !capture.current?.active && record.capture === 'idle' && record.sources.length === 0 &&
+          record.segments.length === 0 && !record.notes?.trim() && !noteDrafts.current.has(record.id);
+        pendingQuickCleanup.current = null;
+        if (shouldClean && pending && record) {
           const orphanId = record.id;
           selectRecord('');
-          void api(`/records/${orphanId}`, 'DELETE').then(() => loadList()).catch(() => {});
+          void api(`/records/${orphanId}?emptyAt=${encodeURIComponent(pending.cursor)}`, 'DELETE')
+            .then(() => {recordCache.current.delete(orphanId);return loadList();})
+            .catch(error => setError(messageOf(error)));
         }
       }}/>}
     {modal === 'export' && record && <Suspense fallback={<Modal title="导出会议" onClose={()=>setModal(null)}><p role="status">正在打开导出选项…</p></Modal>}><ExportDialog key={record.id} record={record} close={()=>setModal(null)}/></Suspense>}
@@ -779,7 +809,7 @@ function Workspace() {
     {modal === 'search' && <MeetingSearch directories={directories} close={()=>setModal(null)} open={(meeting,query)=>{
   chooseScope(meeting.workspaceId||'all');selectRecord(meeting.id);setSearchMatch({recordId:meeting.id,query});
 }}/>}
-{modal === 'delete' && record && <Modal title="删除这条记录？" onClose={() => setModal(null)}><p>“{record.title}”将停止本机访问，旧处理任务失效，后台随后清理原音。公网加密链接不会自动撤销，请先在分享窗口撤销；否则仍可读取至到期。</p><div className="actions"><Button variant="danger" disabled={busy} onClick={async () => { const deletedId = id; if (await mutate(`/records/${id}`, 'DELETE')) { selectRecord(''); setModal(null); try { await clearRecordAudio(deletedId); } catch { setError('云端已禁访；本机音频缓冲清理失败，请在浏览器设置中清理此站点数据。'); } await loadList(); } }}>删除记录</Button><Button onClick={() => setModal(null)}>保留记录</Button></div></Modal>}
+{modal === 'delete' && record && <Modal title="删除这条记录？" onClose={() => setModal(null)}><p>“{record.title}”将停止本机访问，旧处理任务失效，后台随后清理原音。公网加密链接不会自动撤销，请先在分享窗口撤销；否则仍可读取至到期。</p><div className="actions"><Button variant="danger" disabled={busy} onClick={async () => { const deletedId = id; if (await mutate(`/records/${id}`, 'DELETE')) { noteDrafts.current.delete(deletedId); selectRecord(''); setModal(null); try { await clearRecordAudio(deletedId); } catch { setError('云端已禁访；本机音频缓冲清理失败，请在浏览器设置中清理此站点数据。'); } await loadList(); } }}>删除记录</Button><Button onClick={() => setModal(null)}>保留记录</Button></div></Modal>}
     {modal === 'import-text' && record && <Modal title="导入已有转录" onClose={() => setModal(null)} wide><form onSubmit={async e => { e.preventDefault(); const text = new FormData(e.currentTarget).get('text'); if (await mutate(`/records/${id}/import-text`, 'POST', { text })) setModal(null); }}><label>转录正文<textarea name="text" rows={12} required maxLength={100000} placeholder="按自然段粘贴已有转录。导入文本不会生成虚构的音频时间。"/></label><Button disabled={busy} variant="primary" type="submit">导入文字</Button></form></Modal>}
     {modal === 'learning' && record && <Suspense fallback={<p role="status">正在加载学习评审…</p>}><LearningReview record={record} service={learningService} close={()=>setModal(null)}/></Suspense>}
     {modal === 'share' && record && <ShareDialog key={record.id} record={record} localAccount={localBackend} close={() => setModal(null)} notify={showToast}/>}

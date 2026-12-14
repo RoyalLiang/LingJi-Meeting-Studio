@@ -17,6 +17,15 @@ export function hydrateCollections(value, rows, documents = {}) {
   for (const key of ['$collections','$counts','$version','$documents','$offsets','$audio','$audioVersion']) delete result[key];
   return result;
 }
+// A hydrated v2 record already owns an immutable encoded baseline. Reuse it
+// when comparing a transaction and hand the new rows to the writer once.
+export function storageSnapshot(value, baseline) {
+  return {
+    body: JSON.stringify(recordBody(value)),
+    rows: baseline?.rows ?? encodedCollections(value),
+    documents: baseline?.documents ?? encodedDocuments(value),
+  };
+}
 export function sameStorageSnapshot(before,after) {
   return before.body === after.body && Object.keys(before.documents).length === Object.keys(after.documents).length && Object.entries(before.documents).every(([field,value]) => after.documents[field] === value) && collectionFields.every(field => before.rows[field].length === after.rows[field].length && before.rows[field].every((item,index) => item === after.rows[field][index]));
 }

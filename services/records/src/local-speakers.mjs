@@ -26,6 +26,11 @@ export function labelLocalTurns(record, turns) {
     const [best, second] = ranked;
     if (best?.score >= 0.55 && second && best.score - second.score < 0.08) return publicTurn;
     let profile = best?.score >= 0.55 ? best.profile : null;
+    if (profile && best.score>=0.75) {
+      const n=Math.min(8,profile.samples||1);
+      profile.vector=normalizedVoice(profile.vector.map((value,index)=>n*value+vector[index]))||profile.vector;
+      profile.samples=n+1;
+    }
     if (!profile && meeting.profiles.length < 32) {
       profile = { id: speakerHash(record.id, randomUUID()), vector }; meeting.profiles.push(profile);
     }

@@ -88,3 +88,12 @@ for(const responses of [true,false])test(`native ${responses?'Responses':'Chat'}
  const events=responses?[{type:'response.incomplete',response:{status:'incomplete',usage}}]:[{usage,choices:[]}];
  await assert.rejects(readModelTurnResponse(stream(events),responses,{onUsage:async value=>{seen.push(value);}}));assert.deepEqual(seen,[usage]);
 });
+
+test('gateway status is retained for error pages and empty deltas do not start a preview',async()=>{
+ for(const [status,code] of [[413,'context_length_exceeded'],[429,'provider_rate_limited'],[502,'provider_http_502']]){
+  await assert.rejects(withResponse(new Response('<html>gateway</html>',{status})),{code});
+ }
+ const seen=[];
+ const value=await readModelTurnResponse(stream([{choices:[{delta:{content:''}}]},{choices:[{delta:{content:'{}'},finish_reason:'stop'}]}]),false,{onDelta:x=>seen.push(x)});
+ assert.deepEqual(seen,['{}']);assert.equal(Object.hasOwn(value.choices[0].message,'reasoning_content'),false);
+});

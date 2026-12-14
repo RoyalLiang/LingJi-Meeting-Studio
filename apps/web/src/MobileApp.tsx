@@ -157,7 +157,7 @@ export function MobileApp() {
       await boot.current;
       try { await api('/auth/logout', 'POST'); }
       catch (failure) { if (!(failure instanceof ApiError && failure.status === 401)) throw failure; }
-      if (currentEmail.current) await setDeviceVaultLocked(currentEmail.current, true).catch(()=>{});
+      if (currentEmail.current) await setDeviceVaultLocked(currentEmail.current, true, true).catch(()=>{});
       loginExpired.current = false;
       rememberEmail(null);
       storeLogin();

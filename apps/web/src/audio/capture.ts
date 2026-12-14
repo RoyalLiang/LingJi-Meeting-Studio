@@ -27,7 +27,10 @@ export class CaptureController {
   private microphoneEnabled = true;
   private connecting = new Map<CaptureKind, Promise<Source>>();
   private disconnected = new WeakSet<AudioWorkletNode>();
-  private streams: MediaStream[] = []; private contexts: AudioContext[] = []; private nodes: AudioWorkletNode[] = [];
+  private streams: MediaStream[] = [];
+  private graph?: {context:AudioContext; ready:Promise<void>; users:number};
+  private inputs = new Map<AudioWorkletNode,MediaStreamAudioSourceNode>();
+  private nodes: AudioWorkletNode[] = [];
   private writes = new Set<Promise<void>>(); private flushes = new Map<AudioWorkletNode, () => void>();
   private listeners = new Map<AudioWorkletNode, AbortController>();
   private disconnecting = new Map<CaptureKind, Promise<void>>();
@@ -57,6 +60,24 @@ export class CaptureController {
     this.connecting.set(kind, request);
     try { return await request; } finally { this.connecting.delete(kind); }
   }
+  private acquireGraph(){
+    if(!this.graph){
+      const context=new AudioContext({latencyHint:'interactive'});
+      const ready=context.resume().then(async()=>{
+        if(context.state!=='running')throw new Error('浏览器未启动音频处理，请检查站点权限后重新开始。');
+        await context.audioWorklet.addModule('/audio-worklet.js');
+      });
+      this.graph={context,ready,users:0};
+    }
+    this.graph.users++;
+    return this.graph;
+  }
+  private async releaseGraph(){
+    if(!this.graph||--this.graph.users>0)return;
+    const {context}=this.graph;
+    this.graph=undefined;
+    await context.close();
+  }
   private async connectSource(kind: CaptureKind, selectedDevice: string) {
     let retained = this.retained.get(kind);
     this.retained.delete(kind);
@@ -73,10 +94,10 @@ export class CaptureController {
     try {
       await ensureAudioCapacity();
       const recordId = await this.recordId;
-      context = new AudioContext({ latencyHint: 'interactive' }); await context.resume();
-      if (context.state !== 'running') throw new Error('浏览器未启动音频处理，请检查站点权限后重新开始。');
+      const graph=this.acquireGraph();
+      context=graph.context;
+      await graph.ready;
       const source = await api<Source>(`/records/${recordId}/sources`, 'POST', { kind, label: stream.getAudioTracks()[0]?.label || (kind === 'display' ? '共享音轨' : '默认麦克风') });
-      await context.audioWorklet.addModule('/audio-worklet.js');
       const input = context.createMediaStreamSource(stream), node = new AudioWorkletNode(context, 'meeting-pcm');
       const mute = context.createGain(); mute.gain.value = 0; input.connect(node).connect(mute).connect(context.destination);
       let sequence = 0, offset = 0;
@@ -116,9 +137,9 @@ export class CaptureController {
           this.onFailure(new Error(`${kind === 'display' ? '会议声音' : '我的声音'}已中断，已保存采集到的音频。${this.active ? '其他音源继续录制，可重新接入此音源。' : '会议已暂停，可恢复录制；尚未结束本场。'}`), true);
         }).catch(error => this.onFailure(error));
       }, { ...listening, once: true });
-      this.streams.push(stream); this.contexts.push(context); this.nodes.push(node); this.sources.push(source); this.active = true;
+      this.streams.push(stream); this.inputs.set(node,input); this.nodes.push(node); this.sources.push(source); this.active = true;
       return source;
-    } catch (error) { stream.getTracks().forEach(t => t.stop()); await context?.close(); throw error; }
+    } catch (error) { stream.getTracks().forEach(t => t.stop()); if(context)await this.releaseGraph(); throw error; }
   }
   private flush(node: AudioWorkletNode) {
     return new Promise<void>(resolve => {
@@ -146,14 +167,17 @@ export class CaptureController {
     }
     index = this.nodes.indexOf(node);
     if (index < 0) return;
-    const [stream] = this.streams.splice(index, 1), [context] = this.contexts.splice(index, 1), [source] = this.sources.splice(index, 1);
+    const [stream] = this.streams.splice(index, 1), [source] = this.sources.splice(index, 1);
     this.nodes.splice(index, 1);
     this.listeners.get(node)?.abort();
     this.listeners.delete(node);
     this.disconnected.add(node); node.port.onmessage = null; stream.getTracks().forEach(track => track.stop());
     this.signals = this.signals.filter(signal => signal.sourceId !== source.id);
     this.active = this.streams.length > 0; this.onMeter(0); this.onSignals(this.signals.map(signal => ({ ...signal })));
-    await context.close();
+    this.inputs.get(node)?.disconnect();
+    this.inputs.delete(node);
+    node.disconnect();
+    await this.releaseGraph();
   }
   async pause() { this.finishing = this.finish(true); await this.finishing; }
   async stop() {
@@ -172,21 +196,25 @@ export class CaptureController {
       if (retain) this.retained.set(this.sources[index].kind as CaptureKind, stream);
       else stream.getTracks().forEach(track => track.stop());
     });
-    await Promise.all(this.contexts.map(context => context.close()));
+    this.inputs.clear();
+    await Promise.all(this.nodes.map(() => this.releaseGraph()));
     await Promise.all(this.writes);
     this.listeners.forEach(controller => controller.abort());
     this.listeners.clear();
     this.nodes.forEach(node => { this.disconnected.add(node); node.port.onmessage = null; });
-    this.streams = []; this.nodes = []; this.contexts = []; this.sources = []; this.writeFailure = undefined; this.onMeter(0); this.signals = []; this.onSignals([]);
+    this.streams = []; this.nodes = []; this.sources = []; this.writeFailure = undefined; this.onMeter(0); this.signals = []; this.onSignals([]);
   }
 }
-export async function importAudio(file: File, record: RecordDetail, progress: (value: number) => void, signal?: AbortSignal, existingSource?: Source) {
+export async function importAudio(file: File, record: RecordDetail, progress: (value: number) => void, signal?: AbortSignal, existingSource?: Source, beforeEnqueue?: () => Promise<void>) {
   let source = existingSource, sequence = 0, offset = 0;
   const uploads=createImportUploadQueue(()=>drainQueue(),signal);
   await streamAudioImport(file, async pcm => {
     signal?.throwIfAborted();
     source ??= await api<Source>(`/records/${record.id}/sources`, 'POST', {kind:'import',label:file.name});
-    await enqueue(record.id, await makeChunk(source.id, source.epoch, sequence++, offset, pcm, source.sessionId));
+    const chunk = await makeChunk(source.id, source.epoch, sequence++, offset, pcm, source.sessionId);
+    if (beforeEnqueue) await beforeEnqueue();
+    signal?.throwIfAborted();
+    await enqueue(record.id, chunk);
     offset += pcm.byteLength / 2;
     await uploads.added();
   }, progress, signal);

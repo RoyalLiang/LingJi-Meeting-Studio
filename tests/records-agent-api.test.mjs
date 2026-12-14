@@ -50,6 +50,10 @@ test('agent HTTP smoke: real Pi and production model bridge preserve auth, idemp
     assert.equal(task.status,'completed',JSON.stringify(task));assert.equal(task.result.summary,'已确认周五评审。');assert.equal(task.stale,false);assert.equal(calls,2);
     assert.equal((await request(`/records/${record.id}`)).body.minutes,record.minutes);
     assert.equal((await request('/agent/tasks')).body.tasks.length,1);
+    const page=await request('/agent/tasks?view=summary&page=0&filter=completed');
+    assert.deepEqual(page.body.history.ids,[id]);
+    assert.equal(page.body.history.counts.all,1);
+    assert.equal((await request('/agent/tasks?page=-1')).status,400);
     const second=await createRecordServer({root,port:0});await second.start();
     try {
       const secondary=`http://127.0.0.1:${second.server.address().port}/api`;

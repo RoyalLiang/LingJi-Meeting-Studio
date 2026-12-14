@@ -8,6 +8,37 @@ import { createRecord,addSource,digest,publicRecord } from '../packages/records/
 import { once } from 'node:events';
 import { EventEmitter } from 'node:events';
 const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
+test('Postgres private sync serializes claims, accounts for both logs and recovers a trimmed receipt cursor', {skip: !databaseUrl}, async t => {
+  assert.match(new URL(databaseUrl).pathname,/test/i);
+  const {Pool}=await import('pg');
+  const {createPrivateSyncStore}=await import('../services/records/src/private-sync-store.mjs');
+  const pool=new Pool({connectionString:databaseUrl});
+  const id=crypto.randomUUID(), owner='audit-'+id;
+  const store=await createPrivateSyncStore({pool,root:tmpdir()});
+  const large=owner+':delta-large', receipts=owner+':live-receipts';
+  t.after(async()=>{
+    for (const table of ['sync_import_claims','sync_delta','sync_vaults']) {
+      await pool.query('DELETE FROM '+table+' WHERE owner IN ($1,$2,$3)',[owner,large,receipts]);
+    }
+    await store.close();
+    await pool.end();
+  });
+  for (const stream of [owner,large,receipts]) await store.initialize(stream,{id});
+  const claims=await Promise.all(['A','B'].map(device=>store.claimImport(owner,id,'item',device,false,1)));
+  assert.deepEqual(claims.map(v=>v.state).sort(),['busy','owned']);
+  const next=claims[0].state==='busy'?'A':'B';
+  assert.equal((await store.claimImport(owner,id,'item',next,false,300002)).state,'owned');
+  assert.equal((await store.claimImport(owner,id,'item',next,true,300003)).state,'owned');
+  const op={id:crypto.randomUUID(),body:'x'.repeat(600000)};
+  await store.push(large,id,[op],owner);
+  assert.equal((await store.pull(owner,id,0,true)).largeHead,1);
+  assert.equal((await store.pullSubstream(owner,large,id,0)).operations[0].id,op.id);
+  assert.equal((await store.usage(owner)).meetings,Buffer.byteLength(JSON.stringify(op)));
+  assert.equal((await store.usage(owner)).audio,0);
+  assert.equal(await store.emptyUpgradeAvailable(owner),false);
+  for (let i=0;i<12;i++) await store.push(receipts,id,[{id:crypto.randomUUID(),body:'x'.repeat(100000)}],owner);
+  assert.equal((await store.pullSubstream(owner,receipts,id,0)).trimmed,true);
+});
 test('Postgres notifications commit, suppress rollback, reconnect and index retained knowledge', { skip: !databaseUrl }, async t => {
   assert.match(new URL(databaseUrl).pathname, /test/i, 'Use a dedicated test database');
   const root = await mkdtemp(join(tmpdir(), 'evolution-postgres-'));

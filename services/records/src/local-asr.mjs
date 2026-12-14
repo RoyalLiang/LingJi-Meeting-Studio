@@ -32,7 +32,7 @@ export const localSpeakersConfigured = config => localModels(config).speakers ==
 
 const failure = code => new DomainError(code, 503);
 
-export async function verifyLocalAsrAssets(directory, { model = LOCAL_ASR_MODEL } = {}) {
+export async function verifyLocalAsrAssets(directory, { model = LOCAL_ASR_MODEL, deferSpeakerWeights = false } = {}) {
   let manifest;
   try { manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8')); }
   catch { throw failure('local_asr_assets_missing'); }
@@ -54,6 +54,9 @@ export async function verifyLocalAsrAssets(directory, { model = LOCAL_ASR_MODEL 
     try {
       const stat = await lstat(path);
       requireThat(stat.isFile() && stat.size === file.bytes, 'local_asr_assets_invalid', 503);
+      // The speaker child hashes its weights once before loading the SDK.
+      // The parent still verifies the native libraries before spawning it.
+      if(deferSpeakerWeights && speakers && required.includes(file.path))continue;
       const hash = createHash('sha256');
       for await (const bytes of createReadStream(path)) hash.update(bytes);
       requireThat(hash.digest('hex') === file.sha256, 'local_asr_assets_invalid', 503);
@@ -77,6 +80,7 @@ function stopWorker(child) {
 
 export class LocalAsrClient {
   #child; #starting; #verified = false; #pending = new Map(); #sequence = 0;
+  #streams = new Map();
   #queue = Promise.resolve(); #queued = 0; #stopped = false; #idle;
   constructor(directory, { workerPath = worker, model = LOCAL_ASR_MODEL, verify = verifyLocalAsrAssets, timeoutMs = 120000, idleMs = 180000 } = {}) {
     this.directory = directory; this.workerPath = workerPath; this.model = model; this.verify = verify;
@@ -93,10 +97,11 @@ export class LocalAsrClient {
       if (process.platform === 'darwin') env.DYLD_LIBRARY_PATH = join(this.directory, 'node_modules', `sherpa-onnx-darwin-${process.arch}`);
       const child = spawn(process.execPath, [this.workerPath, this.directory], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       this.#child = child;
+      this.#streams.clear();
       return new Promise((resolveStart, rejectStart) => {
         let buffer = '', ready = false;
         const decoder = new StringDecoder('utf8');
-        const timer = setTimeout(() => abort('local_asr_timeout'), this.timeoutMs); timer.unref();
+        const timer = setTimeout(() => abort('local_asr_timeout'), this.model===LOCAL_SPEAKER_MODEL?Math.max(30000,this.timeoutMs):this.timeoutMs); timer.unref();
         const abort = code => {
           clearTimeout(timer);
           if (this.#child !== child) return;
@@ -124,10 +129,20 @@ export class LocalAsrClient {
             const pending = this.#pending.get(message.id);
             if (!pending) return abort('local_asr_invalid_response');
             if (!message.error && (typeof message.text !== 'string' || message.text.length > 8000 || (message.language !== undefined && !['zh', 'en', 'ja', 'ko', 'yue'].includes(message.language)))) return abort('local_asr_invalid_response');
+            if (message.voices !== undefined) {
+              if (!pending.diarize || !Array.isArray(message.voices) || message.voices.length>64 ||
+                  !message.voices.every(normalizedVoice) || !Array.isArray(message.diarization) || message.diarization.length>64)
+                return abort('local_asr_invalid_response');
+              for(const turn of message.diarization)if(turn?.voice!==undefined){
+                if(!Number.isSafeInteger(turn.voice)||!message.voices[turn.voice])return abort('local_asr_invalid_response');
+                turn.embedding=message.voices[turn.voice];delete turn.voice;
+              }
+              delete message.voices;
+            }
             if (!message.error && (message.diarization !== undefined && (!pending.diarize || !validDiarization(message.diarization, pending.durationMs)) || pending.diarize && message.diarization === undefined || message.embedding !== undefined && (!pending.embedding || !normalizedVoice(message.embedding)) || pending.embedding && message.embedding === undefined || message.diarizationError !== undefined && message.diarizationError !== 'local_diarization_unavailable')) return abort('local_asr_invalid_response');
             if (!message.error && pending.context && (message.startSample !== pending.context.sampleOffset || message.endSample !== pending.context.endSample)) return abort('local_asr_invalid_response');
             this.#pending.delete(message.id); clearTimeout(pending.timer);
-            if (message.error) pending.reject(failure('local_asr_inference_failed'));
+            if (message.error) pending.reject(failure(message.error === 'local_asr_stream_reset' ? message.error : 'local_asr_inference_failed'));
             else pending.resolve({ text: message.text, ...(message.diarization ? { diarization: message.diarization } : {}), ...(message.embedding ? { embedding: message.embedding } : {}), ...(message.diarizationError ? { diarizationError: message.diarizationError } : {}), ...(message.language ? { language: message.language } : {}), ...(Number.isSafeInteger(message.startSample)&&Number.isSafeInteger(message.endSample)&&message.startSample>=0&&message.endSample>=message.startSample?{startSample:message.startSample,endSample:message.endSample}:{}) });
           }
         });
@@ -145,18 +160,37 @@ export class LocalAsrClient {
     const result = this.#queue.then(async () => {
       const child = await this.#start();
       if (this.#stopped) throw failure('local_asr_shutdown');
-      const id = ++this.#sequence;
-      return new Promise((resolveRequest, rejectRequest) => {
+      const online = context && this.model === LOCAL_STREAMING_ASR_MODEL;
+      const previous = online && this.#streams.get(context.key);
+      const end = online && context.sampleOffset + bytes.length / 2;
+      const send = (pcm, requestContext) => new Promise((resolveRequest, rejectRequest) => {
+        const id = ++this.#sequence;
         const timer = setTimeout(() => {
-          if (this.#child === child) this.#child = undefined;
           if (this.#child === child) this.#child = undefined;
           stopWorker(child); this.#pending.delete(id); rejectRequest(failure('local_asr_timeout'));
         }, this.timeoutMs); timer.unref();
         this.#pending.set(id, { resolve: resolveRequest, reject: rejectRequest, timer, diarize, embedding, durationMs: bytes.length / 32, ...(context ? { context: { sampleOffset: context.sampleOffset, endSample: context.sampleOffset + bytes.length / 2 } } : {}) });
-        child.stdin.write(JSON.stringify({ id, pcm: bytes.toString('base64'), ...(diarize ? { diarize: true } : {}), ...(embedding ? { embedding: true } : {}),...(context?{context}:{}) }) + '\n', error => {
+        child.stdin.write(JSON.stringify({ id, pcm: pcm.toString('base64'), ...(diarize ? { diarize: true } : {}), ...(embedding ? { embedding: true } : {}),...(requestContext?{context:requestContext}:{}) }) + '\n', error => {
           if (error) { clearTimeout(timer); this.#pending.delete(id); rejectRequest(failure('local_asr_unavailable')); }
         });
       });
+      if (!online) return send(bytes, context);
+      this.#streams.delete(context.key);
+      const interval = { key: context.key, sampleOffset: context.sampleOffset, final: context.final };
+      let value;
+      if (previous && previous.start === context.sampleOffset && previous.end < end) {
+        try {
+          value = await send(bytes.subarray((previous.end - context.sampleOffset) * 2), { ...interval, appendOffset: previous.end });
+        } catch (error) {
+          if (error.code !== 'local_asr_stream_reset' || this.#child !== child) throw error;
+        }
+      }
+      value ??= await send(bytes, interval);
+      if (!context.final && this.#child === child) {
+        if (this.#streams.size >= 32) this.#streams.delete(this.#streams.keys().next().value);
+        this.#streams.set(context.key, { start: context.sampleOffset, end });
+      }
+      return value;
     });
     this.#queue = result.catch(() => {});
     return result.then(value => metadata ? value : value.text).finally(() => {
@@ -186,7 +220,7 @@ const speakerRetryAt = new Map();
 function localClient(directory, speakers = false) {
   requireThat(accepting, 'local_asr_shutdown', 503);
   const key = speakers ? directory + ':speakers' : directory;
-  if (!clients.has(key)) clients.set(key, new LocalAsrClient(directory, speakers ? { workerPath: fileURLToPath(new URL('./local-speaker-worker.mjs', import.meta.url)), model: LOCAL_SPEAKER_MODEL, timeoutMs: 8000 } : {}));
+  if (!clients.has(key)) clients.set(key, new LocalAsrClient(directory, speakers ? { workerPath: fileURLToPath(new URL('./local-speaker-worker.mjs', import.meta.url)), model: LOCAL_SPEAKER_MODEL, verify:(path,options)=>verifyLocalAsrAssets(path,{...options,deferSpeakerWeights:true}), timeoutMs: 8000 } : {}));
   return clients.get(key);
 }
 export async function transcribeLocalAsr(bytes, config, options = {}) {
@@ -208,8 +242,10 @@ export async function transcribeLocalAsr(bytes, config, options = {}) {
     requireThat(slices.length <= 64, 'local_asr_invalid_response', 503);
     speakerRetryAt.delete(directory);
   } catch {
-    if (speakerRetryAt.size >= 32) speakerRetryAt.delete(speakerRetryAt.keys().next().value);
-    speakerRetryAt.set(directory, Date.now() + 30000);
+    if((speakerRetryAt.get(directory)||0)<=Date.now()){
+      if (speakerRetryAt.size >= 32) speakerRetryAt.delete(speakerRetryAt.keys().next().value);
+      speakerRetryAt.set(directory, Date.now() + 30000);
+    }
     const result = await localClient(directory).transcribe(bytes, { metadata: true });
     return options.metadata ? { ...result, diarizationError: 'local_diarization_unavailable' } : result.text;
   }

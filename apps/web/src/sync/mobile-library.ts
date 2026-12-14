@@ -1,3 +1,4 @@
+import { hasHeldAudio } from './mobile';
 import { databaseOpener, storageError } from '../local-database.ts';
 import { derivePurposeKey, seal, sealBinary, unseal, unsealBinary, type BinaryEnvelope, type EncryptedOperation, type Envelope, type Vault } from './vault';
 import { unpackLocalMobilePcm, wavHeader, WAV_PCM_LIMIT, type PackedLocalMobilePcm } from './mobile-pcm';
@@ -33,36 +34,47 @@ const database = databaseOpener(() => {
   return db;
 });
 
-async function writeRecording(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording, sequence?: number, chunk?: BinaryEnvelope) {
-  const metadata = sequence === undefined || sequence % 16 === 0
-    ? await seal(root, vault, 'phone-recording/1', entry.id, new TextEncoder().encode(JSON.stringify(entry))) : null;
+export async function appendRecordingFrames(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording, sequence: number,
+    frames: PackedLocalMobilePcm[], offset?: number, key?: CryptoKey) {
+  const id = entry.id;
+  const chunks = await Promise.all(frames.map(async (pcm, i) => {
+    const bytes = new Uint8Array(3 + pcm.bytes.length);
+    bytes[0] = pcm.codec === 'delta-gzip' ? 2 : pcm.codec === 'gzip' ? 1 : 0;
+    new DataView(bytes.buffer).setUint16(1, pcm.length);
+    bytes.set(pcm.bytes, 3);
+    try { return await sealBinary(root, vault, 'phone-pcm/2', id + ':' + (sequence + i), bytes, key); }
+    finally { bytes.fill(0); }
+  }));
+  // The encrypted sample offsets are only hints. Old recordings still scan sequentially.
+  const anchor = offset === undefined ? -1 : frames.findIndex((_, i) => (sequence + i) % 32 === 0);
+  const position = anchor < 0 ? 0 : offset! * 2 + frames.slice(0, anchor).reduce((sum, pcm) => sum + pcm.length, 0);
+  const seek = anchor > -1 && position ? await sealBinary(root, vault, 'phone-seek/1', id + ':' + (sequence + anchor),
+    new TextEncoder().encode(String(position))) : undefined;
+  const metadata = !frames.length || frames.some((_, i) => (sequence + i) % 16 === 0)
+    ? await seal(root, vault, 'phone-recording/1', id, new TextEncoder().encode(JSON.stringify(entry))) : null;
   const db = await database();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['recordings', 'audio'], 'readwrite', { durability: 'strict' });
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(storageError(tx.error, '手机回听未保存'));
-    if (metadata) tx.objectStore('recordings').put({ id: entry.id, ...metadata }, [vault.id, entry.id]);
-    if (chunk && sequence !== undefined) tx.objectStore('audio').put(chunk, [vault.id, entry.id, sequence]);
+    if (metadata) tx.objectStore('recordings').put({ id, ...metadata }, [vault.id, id]);
+    const audio = tx.objectStore('audio');
+    chunks.forEach((chunk, i) => audio.put(chunk, [vault.id, id, sequence + i]));
+    if (seek) audio.put(seek, ['seek', vault.id, id, sequence + anchor]);
   });
   if (metadata) clearMobileLibraryCache(vault.id);
 }
 
 export async function appendMobileRecording(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording, sequence: number, pcm: PackedLocalMobilePcm) {
-  const bytes = new Uint8Array(3 + pcm.bytes.length);
-  bytes[0] = pcm.codec === 'delta-gzip' ? 2 : pcm.codec === 'gzip' ? 1 : 0;
-  new DataView(bytes.buffer).setUint16(1, pcm.length);
-  bytes.set(pcm.bytes, 3);
-  let chunk;
-  try { chunk = await sealBinary(root, vault, 'phone-pcm/2', entry.id + ':' + sequence, bytes); }
-  finally { bytes.fill(0); }
-  await writeRecording(vault, root, entry, sequence, chunk);
+  await appendRecordingFrames(vault, root, entry, sequence, [pcm]);
 }
 
 export async function finishMobileRecording(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording) {
-  await writeRecording(vault, root, entry);
+  await appendRecordingFrames(vault, root, entry, 0, []);
 }
 
 export async function deleteMobileRecording(vault: Vault, id: string, hide = true) {
+  if (await hasHeldAudio(vault, id)) throw new Error('录音尚未发送，请先在会议详情中发送到电脑');
   const db = await database();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['recordings', 'audio'], 'readwrite');
@@ -71,6 +83,7 @@ export async function deleteMobileRecording(vault: Vault, id: string, hide = tru
     tx.objectStore('recordings').delete([vault.id, id]);
     const audio = tx.objectStore('audio');
     audio.delete(IDBKeyRange.bound([vault.id, id], [vault.id, id, []]));
+    audio.delete(IDBKeyRange.bound(['seek', vault.id, id], ['seek', vault.id, id, []]));
     if (hide) audio.put(true, ['hidden', vault.id, id]);
   });
   const cached = metadataCache.get(vault.id);
@@ -120,7 +133,21 @@ export async function mobilePlaybackWindow(vault: Vault, root: Uint8Array<ArrayB
   const wanted = Math.max(0, Math.round(seconds * 16000)) * 2;
   if (!offsets.length) offsets.push(0);
   let sequence = offsets.length - 1;
-  while (sequence > 0 && offsets[sequence] > wanted) sequence--;
+  while (sequence > 0 && (offsets[sequence] === undefined || offsets[sequence] > wanted)) sequence--;
+  const anchor = Math.floor(wanted / (32 * 32_000)) * 32;
+  if (anchor > sequence) {
+    const sealed = await request<BinaryEnvelope | undefined>(db.transaction('audio').objectStore('audio').get(['seek', vault.id, id, anchor]));
+    if (sealed) {
+      try {
+        const bytes = await unsealBinary(root, vault, 'phone-seek/1', id + ':' + anchor, sealed);
+        const at = Number(new TextDecoder().decode(bytes));
+        if (Number.isSafeInteger(at) && at > 0 && at <= wanted && at <= WAV_PCM_LIMIT && !(at % 2)) {
+          sequence = anchor;
+          offsets[sequence] = at;
+        }
+      } catch { /* A damaged seek index must not prevent authenticated sequential playback. */ }
+    }
+  }
   let start = offsets[sequence], size = 0;
   const result = (more: boolean) => pieces.length ? {
     blob: new Blob([wavHeader(size), ...pieces], { type: 'audio/wav' }),

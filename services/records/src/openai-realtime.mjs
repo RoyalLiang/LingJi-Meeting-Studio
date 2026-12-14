@@ -36,23 +36,36 @@ export function openRealtime(config) {
         signal?.removeEventListener('abort', abort);
         if (error) reject(error); else resolve(value);
       };
-      const abort = () => finish(new DomainError('realtime_cancelled', 409));
+      const abort = () => {
+        if (settled) return;
+        if (event.type === 'response.create' && socket.readyState === WebSocket.OPEN) {
+          try { socket.send(JSON.stringify({ type: 'response.cancel' }), () => {}); } catch { /* The connection is retired below. */ }
+        }
+        finish(new DomainError('realtime_cancelled', 409));
+        // A late commit or untagged delta must never leak into the next request.
+        closed = true; socket.terminate();
+      };
       const errorEvent = () => finish(fail('realtime_connection_failed'));
       const closeEvent = () => finish(fail('realtime_connection_closed'));
-      const timer = setTimeout(() => finish(fail('realtime_timeout')), timeoutMs);
+      const timer = setTimeout(() => { finish(fail('realtime_timeout')); socket.terminate(); }, timeoutMs);
       const message = data => {
         try {
           const value = JSON.parse(data.toString());
           if (value.type === 'error') { finish(fail('realtime_provider_error')); return; }
           onEvent?.(value);
-          if (receive(value)) finish(null, value);
-        } catch { finish(fail('invalid_realtime_response')); }
+          if (receive?.(value)) finish(null, value);
+        } catch (error) { finish(error instanceof DomainError ? error : fail('invalid_realtime_response')); socket.terminate(); }
       };
       socket.on('message', message); socket.once('error', errorEvent); socket.once('close', closeEvent);
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) { abort(); return; }
       if (failure || closed) { finish(failure || fail('realtime_connection_closed')); return; }
-      socket.send(JSON.stringify(event), error => { if (error) errorEvent(); });
+      try {
+        socket.send(JSON.stringify(event), error => {
+          if (error) errorEvent();
+          else if (!receive) finish();
+        });
+      } catch { errorEvent(); }
     });
   }
 
@@ -69,14 +82,16 @@ export function openRealtime(config) {
 
   return {
     ready,
-    async audio(bytes) {
+    async audio(bytes, {signal, timeoutMs = 15000} = {}) {
+      signal?.throwIfAborted();
       await ready;
+      signal?.throwIfAborted();
       requireThat(bytes.length > 0 && bytes.length <= 16000 * 2 * 15, 'invalid_realtime_audio', 422);
       const padded = bytes.length < 3200 ? Buffer.concat([bytes, Buffer.alloc(3200 - bytes.length)]) : bytes;
       requireThat(!failure && !closed, 'realtime_connection_closed', 502);
       // append has no acknowledgement; commit below is the acknowledgement barrier.
-      await new Promise((resolve, reject) => socket.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: pcm24k(padded).toString('base64') }), error => error ? reject(fail('realtime_connection_failed')) : resolve()));
-      const committed = await exchange({ type: 'input_audio_buffer.commit' }, event => event.type === 'input_audio_buffer.committed', { timeoutMs: 15000 });
+      await exchange({ type: 'input_audio_buffer.append', audio: pcm24k(padded).toString('base64') }, null, { signal, timeoutMs });
+      const committed = await exchange({ type: 'input_audio_buffer.commit' }, event => event.type === 'input_audio_buffer.committed', { signal, timeoutMs });
       requireThat(typeof committed.item_id === 'string', 'invalid_realtime_response', 502);
       return committed.item_id;
     },
@@ -86,14 +101,21 @@ export function openRealtime(config) {
       const started = Date.now(); let text = '', firstTokenMs = null, preview = Promise.resolve();
       options.signal?.throwIfAborted();
       await options.onRequest?.();
-      const done = await exchange({ type: 'response.create', response: { conversation: 'none', metadata: { requestId: randomUUID() }, output_modalities: ['text'], instructions, input } }, event => event.type === 'response.done', {
+      const requestId = randomUUID();
+      let responseId;
+      const done = await exchange({ type: 'response.create', response: { conversation: 'none', metadata: { requestId }, output_modalities: ['text'], instructions, input } }, event =>
+        event.type === 'response.done' && (event.response?.metadata?.requestId ?? requestId) === requestId &&
+        (!responseId || event.response?.id === responseId), {
         ...options,
         onEvent(event) {
-          if (event.type !== 'response.output_text.delta') return;
+          if (event.type === 'response.created' && (event.response?.metadata?.requestId ?? requestId) === requestId) responseId = event.response?.id;
+          if (event.type !== 'response.output_text.delta' || responseId && event.response_id !== responseId) return;
           text += event.delta || '';
           requireThat(text.length <= 1000000, 'llm_response_too_large', 502);
           firstTokenMs ??= Date.now() - started;
-          if (options.onDelta) preview = preview.then(() => options.onDelta(event.delta, { firstTokenMs, elapsedMs: Date.now() - started }));
+          if (options.onDelta) preview = preview.then(() => options.onDelta(event.delta, { firstTokenMs, elapsedMs: Date.now() - started })).catch(error => {
+            if (error?.code === 'stale_job' || options.signal?.aborted) throw error;
+          });
           preview.catch(() => {});
         },
       });

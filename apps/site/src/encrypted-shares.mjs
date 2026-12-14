@@ -1,17 +1,38 @@
+import { requestBudget } from './request-limit.mjs';
 import { ShareContentError, MAX_PUBLISHED_BYTES } from '../../../packages/records/src/published-content.mjs';
 import { normalizeEncryptedEnvelope, SHARE_TOKEN } from '../../../packages/records/src/encrypted-share.mjs';
 
 const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff' };
 const json = (value, status = 200) => Response.json(value, { status, headers });
 const hash = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))), byte => byte.toString(16).padStart(2, '0')).join('');
-const requests = new Map();
+const upload = requestBudget(10000, 120), read = requestBudget(10000, 120), revoke = requestBudget(10000, 120), status = requestBudget(10000, 600);
 function limit(request) {
-  const now = Date.now(), key = request.headers.get('cf-connecting-ip') || 'unknown';
-  if (requests.size >= 10000) for (const [id, value] of requests) if (value.until <= now) requests.delete(id);
-  let value = requests.get(key);
-  if (!value || value.until <= now) value = { until: now + 60000, count: 0 };
-  if (value.count >= 120 || (!requests.has(key) && requests.size >= 10000)) throw new ShareContentError('share_upload_limit', 429);
-  value.count++; requests.set(key, value);
+  const reserve = request.method === 'DELETE' ? revoke : request.method === 'GET'
+    ? (new URL(request.url).pathname.endsWith('/status') ? status : read) : upload;
+  if (!reserve(request)) throw new ShareContentError('share_upload_limit', 429);
+}
+async function creator(request, env, db) {
+  const secret = env.SHARE_RATE_SECRET || env.SHARE_TURNSTILE_SECRET_KEY || env.SITE_SESSION_SECRET ||
+    (await db.prepare('SELECT salt FROM encrypted_share_salt WHERE id=?').bind(1).first())?.salt;
+  requireThat(secret, 'sharing_not_configured', 503);
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  // Count pre-migration uploads until their hourly window closes. Never persist the old IP hash again.
+  const [creatorHash, legacyHash] = await Promise.all([hash(JSON.stringify(['lingji-creator/v1', secret, ip])), hash(ip)]);
+  return { creatorHash, legacyHash };
+}
+const expireChecks = now => ({
+  sql: 'DELETE FROM encrypted_share_checks WHERE id IN (SELECT id FROM encrypted_share_checks WHERE expires_at<=? ORDER BY expires_at LIMIT 128)',
+  params: [now]
+});
+export function retentionQueries(now) {
+  return [
+    {sql:"UPDATE encrypted_shares SET payload=NULL WHERE id IN (SELECT id FROM encrypted_shares WHERE expires_at<=? AND payload IS NOT NULL ORDER BY expires_at LIMIT 64)", params:[now]},
+    {sql:"UPDATE encrypted_shares SET creator_hash='' WHERE id IN (SELECT id FROM encrypted_shares WHERE created_at<=? AND creator_hash<>'' ORDER BY created_at LIMIT 128)", params:[now-3600000]},
+    expireChecks(now)
+  ];
+}
+async function expireShares(db, now) {
+  for (const {sql, params} of retentionQueries(now)) await db.prepare(sql).bind(...params).run();
 }
 async function input(request, maxBytes = MAX_PUBLISHED_BYTES) {
   if (!request.headers.get('content-type')?.startsWith('application/json')) throw new ShareContentError('invalid_encrypted_share', 400);
@@ -26,9 +47,9 @@ async function input(request, maxBytes = MAX_PUBLISHED_BYTES) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 const requireThat = (condition, code = 'invalid_encrypted_share', status = 400) => { if (!condition) throw new ShareContentError(code, status); };
-function insertShare(db, { id, requestId, tokenHash, revokeHash, creatorHash, payload, payloadHash, now, revoked = null }) {
+function insertShare(db, { id, requestId, tokenHash, revokeHash, creatorHash, legacyHash, payload, payloadHash, now, revoked = null }) {
   // A tombstone consumes the same durable upload quota as a new encrypted object.
-  return db.prepare('INSERT INTO encrypted_shares (id,request_id,token_hash,revoke_hash,creator_hash,payload,payload_hash,created_at,expires_at,revoked_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM encrypted_shares WHERE creator_hash=? AND created_at>?)<20 AND (SELECT COUNT(*) FROM encrypted_shares WHERE created_at>?)<2000').bind(id, requestId, tokenHash, revokeHash, creatorHash, payload, payloadHash, now, now + 86400000, revoked, creatorHash, now - 3600000, now - 86400000).run();
+  return db.prepare('INSERT INTO encrypted_shares (id,request_id,token_hash,revoke_hash,creator_hash,payload,payload_hash,created_at,expires_at,revoked_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM encrypted_shares WHERE creator_hash IN (?,?) AND created_at>?)<20 AND (SELECT COUNT(*) FROM encrypted_shares WHERE created_at>?)<2000').bind(id, requestId, tokenHash, revokeHash, creatorHash, payload, payloadHash, now, now + 86400000, revoked, creatorHash, legacyHash, now - 3600000, now - 86400000).run();
 }
 
 function checkEnabled(env) {
@@ -55,7 +76,7 @@ async function checkPage(request, env, id) {
   let result;
   try {
     const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST', body: new URLSearchParams({ secret: env.SHARE_TURNSTILE_SECRET_KEY, response: token }),
+      method: 'POST', body: new URLSearchParams({ secret: env.SHARE_TURNSTILE_SECRET_KEY, response: token, ...(request.headers.get('cf-connecting-ip') ? {remoteip:request.headers.get('cf-connecting-ip')} : {}) }),
       signal: AbortSignal.timeout(8000),
     });
     if (response.ok) result = await response.json();
@@ -64,7 +85,8 @@ async function checkPage(request, env, id) {
   requireThat(result.success === true && result.hostname === new URL(request.url).hostname &&
     result.action === 'encrypted_share' && result.cdata === id, 'share_check_failed', 403);
   const db = env.DB.withSession('first-primary'), now = Date.now();
-  await db.prepare('DELETE FROM encrypted_share_checks WHERE expires_at<=?').bind(now).run();
+  const expired = expireChecks(now);
+  await db.prepare(expired.sql).bind(...expired.params).run();
   await db.prepare('INSERT INTO encrypted_share_checks(id,expires_at) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at').bind(id, now + 300000).run();
   return json({ verified: true });
 }
@@ -85,7 +107,7 @@ export async function encryptedShareRoute(request, env) {
     requireThat(value && SHARE_TOKEN.test(value.token) && SHARE_TOKEN.test(value.revokeToken) && value.token !== value.revokeToken && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value.requestId));
     requireThat(Object.keys(value).sort().join(',') === 'envelope,requestId,revokeToken,token');
     const envelope = normalizeEncryptedEnvelope(value.envelope), payload = JSON.stringify(envelope);
-    const [tokenHash, revokeHash, payloadHash, creatorHash] = await Promise.all([hash(value.token), hash(value.revokeToken), hash(payload), hash(request.headers.get('cf-connecting-ip') || 'unknown')]);
+    const [tokenHash, revokeHash, payloadHash] = await Promise.all([hash(value.token), hash(value.revokeToken), hash(payload)]);
     const find = () => db.prepare('SELECT * FROM encrypted_shares WHERE token_hash=?').bind(tokenHash).first();
     const reply = row => {
       requireThat(row.request_id === value.requestId && row.revoke_hash === revokeHash, 'publish_request_conflict', 409);
@@ -96,9 +118,10 @@ export async function encryptedShareRoute(request, env) {
     const existing = await find(); if (existing) return reply(existing);
     await requireCheck(env, db, value.requestId, value.token, now);
     const id = crypto.randomUUID(), expires = now + 86400000;
+    const identity = await creator(request, env, db);
     // Quotas and insertion share one SQLite statement, including across Worker instances.
     try {
-      const result = await insertShare(db, { id, requestId: value.requestId, tokenHash, revokeHash, creatorHash, payload, payloadHash, now });
+      const result = await insertShare(db, { id, requestId: value.requestId, tokenHash, revokeHash, ...identity, payload, payloadHash, now });
       requireThat(result.meta.changes, 'share_upload_limit', 429);
     } catch (error) {
       let committed; try { committed = await find(); } catch { throw new ShareContentError('publish_retry_required', 503); }
@@ -106,13 +129,14 @@ export async function encryptedShareRoute(request, env) {
       if (error instanceof ShareContentError) throw error;
       throw new ShareContentError('publish_retry_required', 503);
     }
-    await db.prepare('UPDATE encrypted_shares SET payload=NULL WHERE expires_at<=? AND payload IS NOT NULL').bind(now).run().catch(() => {});
+    await expireShares(db, now).catch(() => {});
     return json({ id, path: `/s/${value.token}`, expires }, 201);
   }
   const match = path.match(/^\/api\/encrypted-shares\/([A-Za-z0-9_-]{43})(\/status)?$/);
   requireThat(match, 'not_found', 404);
   const tokenHash = await hash(match[1]);
-  const find = () => db.prepare('SELECT * FROM encrypted_shares WHERE token_hash=?').bind(tokenHash).first();
+  const fields = match[2] ? 'revoked_at,expires_at,payload IS NOT NULL AS present' : '*';
+  const find = () => db.prepare('SELECT ' + fields + ' FROM encrypted_shares WHERE token_hash=?').bind(tokenHash).first();
   let row = await find();
   if (request.method === 'DELETE' && !match[2]) {
     const value = await input(request);
@@ -121,7 +145,7 @@ export async function encryptedShareRoute(request, env) {
     if (!row) {
       await requireCheck(env, db, value.requestId, match[1], now);
       let limited = false;
-      try { const result = await insertShare(db, { id: crypto.randomUUID(), requestId: value.requestId, tokenHash, revokeHash, creatorHash: await hash(request.headers.get('cf-connecting-ip') || 'unknown'), payload: null, payloadHash: '', now, revoked: now }); limited = !result.meta.changes; } catch { /* Reconcile a racing create or a committed tombstone before reporting success. */ }
+      try { const result = await insertShare(db, { id: crypto.randomUUID(), requestId: value.requestId, tokenHash, revokeHash, ...await creator(request, env, db), payload: null, payloadHash: '', now, revoked: now }); limited = !result.meta.changes; } catch { /* Reconcile a racing create or a committed tombstone before reporting success. */ }
       row = await find();
       requireThat(row, limited ? 'share_upload_limit' : 'publish_retry_required', limited ? 429 : 503);
     }
@@ -130,7 +154,7 @@ export async function encryptedShareRoute(request, env) {
     return json({ revoked: true });
   }
   requireThat(request.method === 'GET', 'method_not_allowed', 405);
-  requireThat(row && !row.revoked_at && row.expires_at > now && row.payload, 'share_expired_or_revoked', 404);
+  requireThat(row && !row.revoked_at && row.expires_at > now && (match[2] ? row.present : row.payload), 'share_expired_or_revoked', 404);
   if (match[2]) return json({ valid: true, expires: row.expires_at });
   requireThat(await hash(row.payload) === row.payload_hash, 'shared_content_unavailable', 503);
   return json({ envelope: JSON.parse(row.payload), expires: row.expires_at });

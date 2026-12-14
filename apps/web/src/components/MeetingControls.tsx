@@ -27,8 +27,8 @@ export function MeetingControls({ record, recording, busy, phase = 'idle', ready
   const microphoneOn = signals.some(signal => signal.kind === 'microphone');
   const { ended, job, failed, audioFailed, finishing, blocked } = meetingControlsState(record);
   const nodes = job?.progress?.total ? `（${job.progress.completed}/${job.progress.total} 个节点）` : '';
-  const title = progress ? '正在导入音频' : recording ? '对话正在被记住' : audioFailed ? '录音已结束，尾段转录待重试' : finishing ? '录音已结束，正在后台收尾' : ended && failed ? '录音已结束，纪要待重试' : ended ? '本场已收好，留住每一个共识' : paused ? '先停一停，随时接着聊' : '想说的，现在就记';
-  const summaryProgress = job?.status==='queued' ? '纪要与重点速览已排队，可继续使用应用。' : job?.progress?.stage==='synthesis' ? `正在汇总${job.scope==='live' ? '本轮纪要' : '会议终稿'}与重点速览${nodes}，可继续使用应用。` : `正在整理纪要与重点速览${nodes}，可继续使用应用。`;
+  const title = progress ? '正在导入音频' : recording ? '对话正在被记住' : audioFailed ? '录音已结束，尾段转录待重试' : finishing ? '录音已结束，正在后台收尾' : ended && failed ? '录音已结束，纪要待重试' : ended ? '本场已收好' : paused ? '录音已暂停' : '准备录音';
+  const summaryProgress = job?.status==='queued' ? '纪要与重点速览已排队。' : job?.progress?.stage==='synthesis' ? `正在汇总${job.scope==='live' ? '本轮纪要' : '会议终稿'}与重点速览${nodes}。` : `正在整理纪要与重点速览${nodes}。`;
   const description = repairing ? '音频补传完成后即可继续。' : progress || (audioFailed ? job ? `尾段转录已暂停。${summaryProgress}请在转录提示中重试。` : '尾段转录已暂停，已完成的转录和重点仍可查看。请在转录提示中重试。' : finishing ? record.pendingChunks > 0 ? `正在处理尾段转录（${record.pendingChunks} 个音频包），纪要与重点速览将继续更新。` : record.capture==='sealed' ? '正在补传与转录已保存的尾段音频，已开启的总结会继续更新。' : summaryProgress : ended && failed ? '整理未完成，已保存的转录和重点仍可查看。' : record.pendingChunks > 0 ? '正在处理音频…' : recording ? '正在聆听' : '');
   const remembering=recording&&!progress;
   const quietStatus=remembering&&!repairing&&!ended;

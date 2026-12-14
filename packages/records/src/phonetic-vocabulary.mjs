@@ -7,6 +7,8 @@ export function phoneticCandidates(segments, entries, lexicon) {
     const chars = Array.from(entry.text);
     if (chars.length < 2 || chars.length > 12 || chars.some(char => !data.readings[char])) continue;
     const sounds = chars.map(char => data.readings[char]);
+    // Two untoned characters are too ambiguous for an automatic suggestion.
+    if(chars.length===2 && sounds.some(readings=>!readings.some(sound=>/[1-5]$/.test(sound))))continue;
     for (const sound of sounds[0]) {
       const matches = byFirst.get(sound) || [];
       matches.push({ entry, chars, sounds }); byFirst.set(sound, matches);

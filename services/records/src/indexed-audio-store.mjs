@@ -33,13 +33,13 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
   async function asynchronous(client,operation){
     let next=operation.next();while(!next.done){try{const result=await client.query(next.value.sql,next.value.params);next=operation.next(next.value.select?result.rows:result);}catch(error){next=operation.throw(error);}}return next.value;
   }
-  function sqliteTransaction(operation){
-    db.exec('BEGIN IMMEDIATE');try{const result=synchronous(operation);db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}
+  function sqliteTransaction(operation,readOnly){
+    db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');try{const result=synchronous(operation);db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}
   }
-  async function pgTransaction(operation){
-    const client=await pool.connect();try{await client.query('BEGIN');const result=await asynchronous(client,operation);await client.query('COMMIT');return result;}catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+  async function pgTransaction(operation,readOnly){
+    const client=await pool.connect();try{await client.query(readOnly?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN');const result=await asynchronous(client,operation);await client.query('COMMIT');return result;}catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
   }
-  const transaction=operation=>pool?pgTransaction(operation):sqliteTransaction(operation);
+  const transaction=(operation,readOnly=false)=>pool?pgTransaction(operation,readOnly):sqliteTransaction(operation,readOnly);
   const raw=row=>pool?row.data:JSON.parse(row.data);
   const storedHeader=row=>pool?row?.data:sqliteStore.header(row?JSON.parse(row.data):null);
   function* getHeader(id,lock=false){return storedHeader((yield select(`SELECT data FROM ${pool?'record_aggregates':'aggregates'} WHERE id=$1${pool&&lock?' FOR UPDATE':''}`,[id]))[0]);}
@@ -111,7 +111,7 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
       requireThat(Number.isSafeInteger(metadata.sequence)&&metadata.sequence>=0&&metadata.sequence<1000000,'invalid_sequence',400);
       const chunk={sessionId:metadata.sessionId,sourceId:metadata.sourceId,epoch:metadata.epoch,sequence:metadata.sequence,sampleOffset:metadata.sampleOffset,sampleCount:metadata.sampleCount,sampleRate:metadata.sampleRate,digest:metadata.digest,traceId:metadata.traceId,object:'preflight'};
       // No transaction spans the durable object write. Revalidate every fence after taking the write lock.
-      const preview=await transaction((function*(){return yield* inspect(owned(yield* getHeader(id,true),owner),chunk);})());
+      const preview=await transaction((function*(){return yield* inspect(owned(yield* getHeader(id),owner),chunk);})(),true);
       if(!preview.accepted)return preview.result;
       const object=await putAudio(id,bytes);
       const outcome=await transaction((function*(){
@@ -133,7 +133,7 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
           const summary=header.$audio;
           summary.pendingChunks++;summary.durationMs=Math.max(summary.durationMs,(source.timelineOffsetMs||0)+(accepted.sampleOffset+accepted.sampleCount)/16);
           summary.audio=header.sources.map(source=>source.id===result.sourceId?result:{...summary.audio.find(item=>item.sourceId===source.id),cursor:header.cursor});
-          header.workAt ||= {};header.workAt.audio=Date.now();if(header.realtimeAudioConsent&&header.autoMinutes?.enabled&&header.capture!=='completed')header.workAt.realtime=Date.now();
+          header.workAt ||= {};header.workAt.audio=Date.now();if(header.realtimeAudioConsent&&header.autoMinutes?.enabled&&header.capture==='recording'&&source.watermark>(header.realtime?.observed?.[source.id]??header.realtime?.through?.[source.id]??-1))header.workAt.realtime=Math.max(Date.now(),header.realtime?.retryAt||0);
           header.nextWorkAt=Math.min(...Object.values(header.workAt).filter(value=>typeof value==='number'));
           const set={cursor:header.cursor,updatedAt:header.updatedAt,usage:header.usage,sources:publicSources(header.sources),transcription:publicTranscription(header),audio:summary.audio,pendingChunks:summary.pendingChunks,durationMs:summary.durationMs,nextWorkAt:header.nextWorkAt};
           const first=raw((yield select("SELECT data FROM record_collections WHERE record_id=$1 AND field='events' ORDER BY position LIMIT 1",[id]))[0]).cursor;

@@ -53,7 +53,13 @@ test('capture import durably queues contiguous chunks and drains bounded batches
     enqueue:async(_id,chunk)=>saved.push(chunk),drainQueue:async()=>{drains++;},ArrayBuffer,
   });
   await exports.importAudio({name:'synthetic.wav'},{id:'r'},()=>{});
-  assert.equal(saved.length,10);assert.ok(drains>0&&drains<=10);assert.equal(saved[9].offset,1440000);assert.equal(saved[9].samples,10);assert.deepEqual(saved.map(chunk=>chunk.sequence),[0,1,2,3,4,5,6,7,8,9]);
+  assert.equal(saved.length,10);
+  assert.ok(drains>0&&drains<=10);assert.equal(saved[9].offset,1440000);assert.equal(saved[9].samples,10);assert.deepEqual(saved.map(chunk=>chunk.sequence),[0,1,2,3,4,5,6,7,8,9]);
+  let checked=0;
+  await assert.rejects(exports.importAudio({name:'claimed.wav'},{id:'r2'},()=>{},undefined,undefined,async()=>{
+    if(++checked===3)throw new Error('lease changed');
+  }),/lease changed/);
+  assert.deepEqual(saved.slice(10).map(chunk=>chunk.sequence),[0,1]);
 });
 
 test('stopping an import leaves the durable background upload running without blocking cancellation',async()=>{

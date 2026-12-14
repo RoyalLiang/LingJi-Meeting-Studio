@@ -34,8 +34,14 @@ export function searchHighlights(text, query) {
 const cjkPair = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2}$/u;
 export const isCjkPair = text => cjkPair.test(text);
 export function cjkSearchTokens(text) {
-  const chars=Array.from(foldSearchText(text));
-  return [...new Set(chars.slice(0,-1).map((char,i)=>char+chars[i+1]).filter(isCjkPair))].join(' ');
+  const tokens = new Set();
+  let previous = '';
+  for (const char of foldSearchText(text)) {
+    const pair = previous + char;
+    if (isCjkPair(pair)) tokens.add(pair);
+    previous = char;
+  }
+  return [...tokens].join(' ');
 }
 export function searchGrams(query) {
   const chars=Array.from(foldSearchText(query));
@@ -82,8 +88,32 @@ export async function createRecordSearch({ db, pool }) {
       if (deleted) db.prepare('DELETE FROM record_search_cjk WHERE rowid=?').run(row.rowid);
       else db.prepare('INSERT OR REPLACE INTO record_search_cjk(rowid,search) VALUES(?,?)').run(row.rowid,cjkSearchTokens(text));
     },
-    async updatePg(client, id, text) {
-      await client.query("UPDATE record_list_projection SET grams=lingji_record_search_grams_v1($2),search_digest='v4:'||md5($2) WHERE id=$1 AND search_digest IS DISTINCT FROM 'v4:'||md5($2)", [id, text]);
+    async writePg(client, id, list) {
+      // The aggregate is locked by the caller. Keep the transcript in a row:
+      // a parameter to the immutable tokenizer can be folded at plan time,
+      // even when the digest matches. Skip identical list projections.
+      // On a strict append, the last two old characters cover all 2/3-grams
+      // spanning the boundary. Rebuild on edits, truncation or stale indexes.
+      await client.query(`WITH incoming AS MATERIALIZED (SELECT $2::jsonb AS data),
+        changes AS (
+          SELECT i.data, i.data->>'search' AS body, p.data->>'search' AS prior,
+            p.grams, p.search_digest AS digest
+          FROM incoming i LEFT JOIN record_list_projection p ON p.id=$1
+          WHERE p.data IS DISTINCT FROM i.data OR p.grams IS NULL OR p.search_digest IS DISTINCT FROM 'v4:'||md5(i.data->>'search')
+        )
+        INSERT INTO record_list_projection(id,data,grams,search_digest)
+        SELECT $1,data,CASE
+          WHEN grams IS NULL OR digest IS DISTINCT FROM 'v4:'||md5(prior)
+            THEN lingji_record_search_grams_v1(body)
+          WHEN body=prior THEN grams
+          WHEN starts_with(body,prior) THEN ARRAY(
+            SELECT DISTINCT gram FROM unnest(grams ||
+              lingji_record_search_grams_v1(substr(body,greatest(1,length(prior)-1)))) AS additions(gram)
+            ORDER BY gram)
+          ELSE lingji_record_search_grams_v1(body)
+        END,'v4:'||md5(body) FROM changes
+        ON CONFLICT(id) DO UPDATE SET data=excluded.data, grams=excluded.grams, search_digest=excluded.search_digest`,
+      [id, JSON.stringify(list)]);
     },
     async list(owner, scope = 'all', query = '') {
       requireThat(typeof query === 'string' && query.length <= 200 && !query.includes('\0'), 'invalid_search_query', 400);

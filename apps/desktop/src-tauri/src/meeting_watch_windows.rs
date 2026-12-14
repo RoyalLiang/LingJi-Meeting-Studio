@@ -59,6 +59,11 @@ unsafe fn owned_string(value: PWSTR) -> Result<String> {
 fn process_path(pid: u32) -> Result<String> {
     unsafe {
         let process = Process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
+        let mut short = [0u16; 512];
+        let mut count = short.len() as u32;
+        if QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(short.as_mut_ptr()), &mut count).is_ok() {
+            return String::from_utf16(&short[..count as usize]).map_err(|_| unavailable());
+        }
         let mut buffer = vec![0u16; 32768];
         let mut length = buffer.len() as u32;
         QueryFullProcessImageNameW(

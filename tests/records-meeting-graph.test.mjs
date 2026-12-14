@@ -23,7 +23,10 @@ test('nine meetings use owned child tasks then aggregate validated original cita
  const agent=await createMeetingAgentRuntime({repo,env});t.after(async()=>{await agent.close();await meetingTasks(repo).close();globalThis.fetch=original;await repo.close();await rm(root,{recursive:true,force:true});});
  const task=await agent.request('owner',{requestId:'nine',recordIds:records.map(record=>record.id),prompt:'汇总决策',scopeConfirmed:true});let state;
  for(let i=0;i<500;i++){state=await agent.get('owner',task.id);if(['completed','failed','blocked'].includes(state.status))break;await new Promise(resolve=>setTimeout(resolve,10));}
- assert.equal(state.status,'completed',JSON.stringify(state));assert.equal(state.result.decisions.length,9);assert.ok(state.timeline.some(item=>item.kind==='children'&&item.count===9));assert.ok(state.ledger.totalTokens>=300);
+ assert.equal(state.status,'completed',JSON.stringify(state));assert.equal(state.prompt,'汇总决策');
+ const retry=await agent.request('owner',{requestId:'nine',recordIds:records.map(record=>record.id),prompt:'汇总决策',scopeConfirmed:true});
+ assert.equal(retry.id,task.id);assert.equal(retry.prompt,'汇总决策');
+ assert.equal(state.result.decisions.length,9);assert.ok(state.timeline.some(item=>item.kind==='children'&&item.count===9));assert.ok(state.ledger.totalTokens>=300);
  const files=(await readdir(join(root,'meeting-agent-jobs'))).filter(file=>file.endsWith('.sqlite'));assert.equal(files.length,10);
  await repo.change(records[0].id,record=>{record.deleted=true;});await agent.get('owner',task.id);
  assert.equal((await readdir(join(root,'meeting-agent-jobs'))).filter(file=>file.endsWith('.sqlite')).length,0);

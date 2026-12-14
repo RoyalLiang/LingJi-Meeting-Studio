@@ -22,6 +22,11 @@ function fixture() {
   r.segments=[{id:'saved',revision:2,text:'后来修改后的文本'},{id:'private',revision:1,text:'无关的私密原文'}];
   r.notes='人工核对';return r;
 }
+test('task downloads require saved action items',()=>{
+ for (const format of ['issues','ics']) {
+  for (const minutes of [null,{actions:[]}]) assert.throws(()=>exportRecord({...fixture(),minutes},format),{code:'minutes_actions_unavailable',status:409});
+ }
+});
 test('Markdown exports complete saved minutes with frozen evidence, Unicode and proper tables',()=>{
   const text=exportMinutesMarkdown(fixture());
   for(const section of ['# 发布与验收计划','转录版本 3 · 纪要版本 2 · 人工修订','讨论主题','关键决策','验收表','发言人总结','行动候选','| 事项 | 负责人 | 时间 |','人工核对','[^1]: saved@1 01:01 说话人1 — 周五完成验收'])assert.ok(text.includes(section),section);

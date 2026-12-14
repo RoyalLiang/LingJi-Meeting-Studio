@@ -9,18 +9,47 @@ const RATE = 16000, MAX_SAMPLES = RATE * 30, MAX_CHUNKS = 128;
 const enabled = config => ['funasr', 'sensevoice-local'].includes(config.ASR_PROVIDER) && config.MINUTES_MODE !== 'doubao-audio-only';
 const sameService = (a,b) => enabled(b) && a.ASR_PROVIDER === b.ASR_PROVIDER && (a.ASR_PROVIDER === 'sensevoice-local' ? a.LINGJI_LOCAL_ASR_DIR === b.LINGJI_LOCAL_ASR_DIR : ['FUNASR_API_URL','FUNASR_MODEL','FUNASR_API_KEY'].every(key => (a[key] || '') === (b[key] || '')));
 
+// Keep a short-lived working set only while a live preview is awaiting its
+// next packet. Publication still checks ownership and generation. The final
+// recognition always rereads any cached parts from durable storage.
+const windows = new WeakMap();
+function rememberWindow(repo, key, chunks, parts) {
+  let cache = windows.get(repo);
+  if (!cache) windows.set(repo, cache = new Map());
+  const previous = cache.get(key);
+  if (previous) { clearTimeout(previous.timer); cache.delete(key); }
+  if (cache.size >= 8) {
+    const oldest = cache.keys().next().value;
+    clearTimeout(cache.get(oldest).timer);
+    cache.delete(oldest);
+  }
+  const timer = setTimeout(() => cache.delete(key), 6000);
+  timer.unref();
+  cache.set(key, { timer, packets: new Map(chunks.map((chunk, i) => [chunk.object, parts[i]])) });
+}
+
+const tails = new WeakMap();
+function quietTail(bytes) {
+  if (tails.has(bytes)) return tails.get(bytes);
+  let quiet = 0;
+  for (let at = Math.floor((bytes.length - 1) / 640) * 640; at >= 0; at -= 640) {
+    const end = Math.min(at + 640, bytes.length); let squares = 0;
+    for (let p = at; p < end; p += 2) squares += (bytes.readInt16LE(p) / 32768) ** 2;
+    const count = (end - at) / 2;
+    if (Math.sqrt(squares / count) >= 0.001) break;
+    quiet += count;
+  }
+  tails.set(bytes, quiet);
+  return quiet;
+}
+
 // Choose only durable packet boundaries. FunASR performs model VAD inside each
 // resulting utterance; this quiet-tail heuristic is not a streaming model.
 function batchEnd(parts, chunks, stopped, oldestAt, now) {
   let samples = 0, quiet = 0;
   for (let i = 0; i < parts.length; i++) {
-    const bytes = parts[i];
-    for (let at = 0; at < bytes.length; at += 640) {
-      const end = Math.min(at + 640, bytes.length); let squares = 0;
-      for (let p = at; p < end; p += 2) squares += (bytes.readInt16LE(p) / 32768) ** 2;
-      const count = (end - at) / 2;
-      quiet = Math.sqrt(squares / count) < 0.001 ? quiet + count : 0;
-    }
+    const tail = quietTail(parts[i]);
+    quiet = tail === chunks[i].sampleCount ? quiet + tail : tail;
     samples += chunks[i].sampleCount;
     if (samples >= RATE * 2 && quiet >= RATE * 0.6) return i + 1;
   }
@@ -77,10 +106,21 @@ export async function processFunasrAudio(repo, candidate, config, transcriber = 
       }
     };
     try {
+      const streamKey = `${candidate.id}:${claim.sourceId}:${claim.epoch}:${claim.generation}`;
+      const cache = windows.get(repo), window = cache?.get(streamKey);
+      if (window) { clearTimeout(window.timer); cache.delete(streamKey); }
+      const cached = new Set();
+      const read = async chunk => {
+        const bytes = await repo.readAudio(chunk.object);
+        requireThat(bytes.length === chunk.sampleCount * 2, 'invalid_funasr_audio', 422);
+        return bytes;
+      };
       const parts = [];
-      for (let at = 0; at < claim.chunks.length; at += 4) parts.push(...await Promise.all(claim.chunks.slice(at,at+4).map(async c => {
-        const bytes = await repo.readAudio(c.object);
-        requireThat(bytes.length === c.sampleCount * 2, 'invalid_funasr_audio', 422); return bytes;
+      for (let at = 0; at < claim.chunks.length; at += 4) parts.push(...await Promise.all(claim.chunks.slice(at,at+4).map((chunk, index) => {
+        const bytes = claim.streaming && !claim.stopped && window?.packets.get(chunk.object);
+        if (!bytes || bytes.length !== chunk.sampleCount * 2) return read(chunk);
+        cached.add(at + index);
+        return bytes;
       })));
       const latest = await inspect();
       if (!owns(latest)) return;
@@ -93,7 +133,7 @@ export async function processFunasrAudio(repo, candidate, config, transcriber = 
       try{
         const pcm=Buffer.concat(parts),known=claim.language==='auto'?latestSource.asr?.streamingLanguage:claim.language;
         const language=known?Promise.resolve(known):pcm.length>=RATE*4?transcribeLocalAsr(pcm.subarray(0,RATE*8),config,{metadata:true}).then(result=>result.language):Promise.resolve(undefined);
-        const [preview,detected]=await Promise.all([Promise.resolve().then(()=>stream(pcm,config,{key:`${candidate.id}:${claim.sourceId}:${claim.epoch}:${claim.generation}`,sampleOffset:claim.chunks[0].sampleOffset,final:claim.stopped||draining})),language]);
+        const [preview,detected]=await Promise.all([Promise.resolve().then(()=>stream(pcm,config,{key:streamKey,sampleOffset:claim.chunks[0].sampleOffset,final:claim.stopped||draining})),language]);
         const current=await readConfig(repo.root);
         if(sameService(config,current))await changeState(r=>{
           if(!owns(r))return;
@@ -113,7 +153,14 @@ export async function processFunasrAudio(repo, candidate, config, transcriber = 
       }
     }
     const end = batchEnd(parts, claim.chunks, claim.stopped || draining, claim.oldestAt, Date.now());
-      if (!end) { await changeState( r => { if (owns(r)) release(r,!latestSource.stopped); }); return; }
+      if (!end) {
+        await changeState(r => {
+          if (!owns(r)) return;
+          if (claim.streaming && !latestSource.stopped) rememberWindow(repo, streamKey, claim.chunks, parts);
+          release(r,!latestSource.stopped);
+        });
+        return;
+      }
       const selected = claim.chunks.slice(0,end);
       if (end < claim.chunks.length) {
         let released = false;
@@ -128,6 +175,11 @@ export async function processFunasrAudio(repo, candidate, config, transcriber = 
         });
         if (!released) return;
         claim.chunks = selected;
+      }
+      for (let at = 0; at < selected.length && cached.size; at += 4) {
+        await Promise.all(selected.slice(at, at + 4).map(async (chunk, i) => {
+          if (cached.has(at + i)) parts[at + i] = await read(chunk);
+        }));
       }
       const currentConfig = await readConfig(repo.root);
       if (!sameService(config,currentConfig)) { await changeState(r=>{if(owns(r))release(r);}); return; }

@@ -31,7 +31,7 @@
 }
 .mobile-sync-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--phone-accent); }
 
-.mobile-workspace[data-page=record] { position: relative; }
+.mobile-workspace[data-page=record] { position: relative; min-height: max(100dvh, calc(470px + env(safe-area-inset-top, 0px) + var(--phone-dock-offset))); }
 .quick-mobile-recording {
   position: absolute; inset: 0; display: grid; justify-items: center;
   grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);

@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { normalizePublishedContent } from '../packages/records/src/published-content.mjs';
+import { retentionQueries } from '../apps/site/src/encrypted-shares.mjs';
 import { exampleContent } from '../apps/site/src/example.mjs';
 import { downloadBase, microsoftStoreListing } from '../apps/site/src/downloads.mjs';
 
@@ -50,7 +51,21 @@ export async function deployPublicSite({env=process.env,fetcher=fetch,run=comman
   if(cleanup){
     if(!project)throw new Error('Pages project is not provisioned.');
     const id=project.deployment_configs.production.d1_databases?.DB?.id;if(!id)throw new Error('D1 binding missing.');
-    await api(`/d1/database/${id}/query`,'POST',{sql:'DELETE FROM shares WHERE expires_at < ?',params:[Date.now()-86400000]});
+    const execute = async query => {
+      const [result] = await api(`/d1/database/${id}/query`, 'POST', query);
+      if (result?.success !== true || !Number.isSafeInteger(result.meta?.changes) || result.meta.changes < 0) {
+        throw new Error('Share cleanup failed or returned no change count.');
+      }
+      return result.meta.changes;
+    };
+    const now = Date.now();
+    await execute({sql:'DELETE FROM shares WHERE expires_at < ?',params:[now-86400000]});
+    // One run covers more than a full day of new uploads. Preserve tombstones for replay protection.
+    for (const query of retentionQueries(now)) {
+      for (let batch=0;batch<40;batch++) {
+        if (await execute(query) === 0) break;
+      }
+    }
     return {cleanup:true};
   }
   const databases=await api(`/d1/database?name=${resourceName}`), existing=databases.find(d=>d.name===resourceName);
@@ -60,6 +75,10 @@ export async function deployPublicSite({env=process.env,fetcher=fetch,run=comman
   const publishing=Boolean(client && secret && owner);
   if(client || secret || owner){
     if(!/^[A-Za-z0-9_.-]{12,128}$/.test(client) || secret.length<32 || !/^\d+$/.test(owner))throw new Error('Configure GitHub OAuth client ID, secret and immutable publisher ID.');
+    if(env.PUBLISHER_GITHUB_LOGIN){
+      if(!/^[A-Za-z0-9-]{1,39}$/.test(env.PUBLISHER_GITHUB_LOGIN))throw new Error('Invalid publisher GitHub login.');
+      vars.PUBLISHER_GITHUB_LOGIN=env.PUBLISHER_GITHUB_LOGIN;
+    }
     Object.assign(vars,{GITHUB_CLIENT_ID:client,PUBLISHER_GITHUB_ID:owner,PUBLIC_SITE_ORIGIN:'https://rookiecode.com'});
   }else if(project?.deployment_configs?.production?.env_vars?.GITHUB_CLIENT_SECRET)throw new Error('OAuth configuration is missing; refusing to remove an existing publisher configuration.');
   if(env.DOWNLOADS_BASE_URL)vars.DOWNLOADS_BASE_URL=downloadBase(env.DOWNLOADS_BASE_URL);

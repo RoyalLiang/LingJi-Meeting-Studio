@@ -4,7 +4,7 @@ use axum::{
     http::{header, Request, Response, StatusCode},
     Router,
 };
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use subtle::ConstantTimeEq;
 
 pub const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; frame-src 'none'; child-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
@@ -16,6 +16,7 @@ pub struct Proxy {
     origin: String,
     assets: AssetLoader,
     secret: String,
+    tickets: Arc<Mutex<VecDeque<(String, Instant)>>>,
     cookie_name: String,
 }
 
@@ -44,6 +45,20 @@ fn hop_header(name: &str) -> bool {
             | "set-cookie"
             | "forwarded"
     ) || name.starts_with("x-forwarded-")
+}
+
+fn connection_option(headers: &header::HeaderMap, name: &str) -> bool {
+    headers.get_all(header::CONNECTION).iter().any(|value| {
+        value.to_str().map_or(true, |tokens| tokens.split(',').any(|token| token.trim().eq_ignore_ascii_case(name)))
+    })
+}
+
+fn valid_api_path(path: &str) -> bool {
+    path.starts_with("/api/") && path.split('/').all(|segment| {
+        let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
+        !matches!(decoded.as_str(), "." | "..") && !decoded.contains('\\')
+            && !decoded.contains("%2f") && !decoded.contains("%5c")
+    })
 }
 
 async fn native_json_response(mut response: reqwest::Response) -> Result<serde_json::Value, String> {
@@ -80,7 +95,7 @@ impl Proxy {
         upstream: String,
         origin: String,
         assets: AssetLoader,
-    ) -> Result<Self, reqwest::Error> {
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         Self::new_with_session(upstream, origin, assets, None)
     }
     pub fn new_with_session(
@@ -88,20 +103,20 @@ impl Proxy {
         origin: String,
         assets: AssetLoader,
         session: Option<&str>,
-    ) -> Result<Self, reqwest::Error> {
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let jar = Arc::new(reqwest::cookie::Jar::default());
         if let Some(cookie) = session {
             jar.add_cookie_str(
                 cookie,
-                &url::Url::parse(&upstream).expect("validated backend origin"),
+                &url::Url::parse(&upstream)?,
             );
         }
         // Authentication cookies stay in this upstream's memory jar. They never become localhost cookies.
         let mut secret = [0u8; 32];
-        getrandom::fill(&mut secret).expect("OS random source");
+        getrandom::fill(&mut secret).map_err(|_| "无法创建本机安全会话")?;
         let cookie_name = format!(
             "tts_client_{}",
-            url::Url::parse(&origin).unwrap().port().unwrap()
+            url::Url::parse(&origin)?.port().ok_or("本机服务端口无效")?
         );
         Ok(Self {
             client: reqwest::Client::builder()
@@ -113,12 +128,28 @@ impl Proxy {
             upstream,
             origin,
             assets,
+            tickets: Arc::default(),
             secret: secret.iter().map(|byte| format!("{byte:02x}")).collect(),
             cookie_name,
         })
     }
     pub fn startup_url(&self) -> String {
-        format!("{}/?clientKey={}", self.origin, self.secret)
+        // A WebView gets one short-lived bootstrap ticket. The session cookie
+        // never appears in the address bar, navigation history or download URLs.
+        let mut random = [0u8; 32];
+        if getrandom::fill(&mut random).is_err() { return self.origin.clone(); }
+        let ticket: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        if let Ok(mut tickets) = self.tickets.lock() {
+            if tickets.len() >= 8 { tickets.pop_front(); }
+            tickets.push_back((ticket.clone(), Instant::now()));
+        }
+        format!("{}/?clientKey={ticket}", self.origin)
+    }
+    fn redeem(&self, ticket: &str) -> bool {
+        let Ok(mut tickets) = self.tickets.lock() else { return false; };
+        tickets.retain(|(_, issued)| issued.elapsed() < Duration::from_secs(60));
+        let index = tickets.iter().position(|(expected, _)| bool::from(expected.as_bytes().ct_eq(ticket.as_bytes())));
+        index.and_then(|i| tickets.remove(i)).is_some()
     }
     pub fn router(self) -> Router {
         Router::new().fallback(handle).with_state(self)
@@ -170,7 +201,8 @@ impl Proxy {
 }
 
 async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<Body> {
-    let expected_host = proxy.origin.strip_prefix("http://").unwrap();
+    let Some(expected_host) = proxy.origin.strip_prefix("http://") else { return error(StatusCode::FORBIDDEN, "invalid_host"); };
+    if request.uri().authority().is_some() { return error(StatusCode::BAD_REQUEST, "invalid_target"); }
     if request
         .headers()
         .get(header::HOST)
@@ -186,8 +218,10 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
     }
     if request.method() == "GET"
         && request.uri().path() == "/"
-        && request.uri().query() == Some(format!("clientKey={}", proxy.secret).as_str())
+        && request.uri().query().is_some_and(|query| query.starts_with("clientKey="))
     {
+        let ticket = request.uri().query().and_then(|query| query.strip_prefix("clientKey=")).unwrap_or("");
+        if !proxy.redeem(ticket) { return error(StatusCode::FORBIDDEN, "invalid_ticket"); }
         return Response::builder()
             .status(StatusCode::SEE_OTHER)
             .header(header::LOCATION, "/")
@@ -201,7 +235,7 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
             .header(header::CACHE_CONTROL, "no-store")
             .header("Referrer-Policy", "no-referrer")
             .body(Body::empty())
-            .unwrap();
+            .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "invalid_session"));
     }
     let prefix = format!("{}=", proxy.cookie_name);
     let authenticated = request
@@ -220,6 +254,7 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
     }
     let path = request.uri().path();
     if path.starts_with("/api/") {
+        if !valid_api_path(path) { return error(StatusCode::BAD_REQUEST, "invalid_path"); }
         if !matches!(request.method().as_str(), "GET" | "HEAD")
             && request.headers().get(header::ORIGIN).is_none()
         {
@@ -229,7 +264,7 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
         let (parts, body) = request.into_parts();
         let mut outgoing = proxy.client.request(parts.method, upstream_url);
         for (name, value) in &parts.headers {
-            if !hop_header(name.as_str()) && name != header::ORIGIN && name != header::REFERER {
+            if !hop_header(name.as_str()) && !connection_option(&parts.headers, name.as_str()) && name != header::ORIGIN && name != header::REFERER {
                 outgoing = outgoing.header(name, value);
             }
         }
@@ -248,13 +283,13 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
         }
         let mut response = Response::builder().status(upstream.status());
         for (name, value) in upstream.headers() {
-            if !hop_header(name.as_str()) {
+            if !hop_header(name.as_str()) && !connection_option(upstream.headers(), name.as_str()) {
                 response = response.header(name, value);
             }
         }
         return response
             .body(Body::from_stream(upstream.bytes_stream()))
-            .unwrap();
+            .unwrap_or_else(|_| error(StatusCode::BAD_GATEWAY, "invalid_service_response"));
     }
     if !matches!(request.method().as_str(), "GET" | "HEAD") {
         return error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
@@ -282,7 +317,7 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
             } else {
                 Body::from(bytes)
             })
-            .unwrap(),
+            .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "invalid_asset")),
         None => error(StatusCode::NOT_FOUND, "not_found"),
     }
 }
@@ -396,7 +431,14 @@ mod tests {
             browser.get(&origin).send().await.unwrap().status(),
             StatusCode::FORBIDDEN
         );
-        let response = browser.get(startup).send().await.unwrap();
+        let response = browser.get(&startup).send().await.unwrap();
+        assert_eq!(browser.get(startup).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(valid_api_path("/api/recordings/sound.wav"));
+        for path in ["/api/../", "/api/%2E./", "/api/sound%2ffile"] { assert!(!valid_api_path(path)); }
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::CONNECTION, "keep-alive, X-Debug".parse().unwrap());
+        assert!(connection_option(&headers, "x-debug"));
+        assert!(!connection_option(&headers, "accept"));
         assert!(response.status().is_success());
         assert!(response.headers()["content-security-policy"]
             .to_str()

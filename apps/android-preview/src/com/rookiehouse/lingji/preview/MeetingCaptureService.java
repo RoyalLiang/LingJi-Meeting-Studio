@@ -2,6 +2,12 @@ package com.rookiehouse.lingji.preview;
 
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.PowerManager;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -23,11 +29,55 @@ public final class MeetingCaptureService extends Service {
     private static MeetingCaptureService active;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger queued = new AtomicInteger();
-    private volatile AudioRecord input;
-    private volatile boolean running, paused;
+    private final byte[] bytes = new byte[SAMPLES * 2];
+    private long sent;
+    private static String authorized;
+    private String captureId, owner;
+    private NativeMicrophone recording;
+    private NativeMicrophone.MeetingWriter writer;
+
+    static synchronized void authorize(String id) { authorized = id; }
+
+    // A late service start or a simultaneous first frame must not create an
+    // untracked file after the activity confirms cancellation.
+    static synchronized void revoke(String id) {
+        if (id != null && id.equals(authorized)) authorized = null;
+    }
+
+    private boolean openMeeting() throws IOException {
+        synchronized (MeetingCaptureService.class) {
+            if (!running || !captureId.equals(authorized) || !MeetingCallListener.connected()) return false;
+            if (owner == null || NativeMicrophone.findMeeting(this, owner) != null) throw new IOException("Recover previous meeting first");
+            recording = new NativeMicrophone(this, captureId, owner);
+            writer = RecordingService.openMeeting(recording);
+            return true;
+        }
+    }
+    private volatile boolean running, paused, finishing;
+    private long nextStorageCheck;
+    private boolean storageWarning;
+
+    // One hour of mono PCM alone needs 115.2 MB. This is an early
+    // warning, never a reason to discard audio or stop a working mic.
+    static boolean lowSpace(long usable) { return usable >= 0 && usable < 120_000_000L; }
+
+    private void checkStorage() {
+        long now = SystemClock.elapsedRealtime();
+        if (now < nextStorageCheck) return;
+        nextStorageCheck = now + 15_000;
+        boolean low = lowSpace(getNoBackupFilesDir().getUsableSpace());
+        if (low && !storageWarning) report("system-audio-warning:手机剩余空间不足 120 MB，请尽快腾出空间或结束录音");
+        storageWarning = low;
+    }
+
+    static void finish() {
+        if (active != null) active.finishing = true;
+        else send("system-audio-ended");
+    }
 
     static void acknowledge() {
-        if (active != null) active.queued.updateAndGet(count -> Math.max(0, count - 1));
+        MeetingCaptureService instance = active;
+        if (instance != null) instance.queued.updateAndGet(count -> Math.max(0, count - 1));
     }
 
     static void changePause(boolean pause, int elapsed) {
@@ -38,8 +88,19 @@ public final class MeetingCaptureService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (running) return START_NOT_STICKY;
-        showStatus(false, 0, "等待会议通话");
+        try {
+            android.app.Notification notice = RecordingService.notification(this, false, 0, "等待会议通话");
+            if (Build.VERSION.SDK_INT >= 30) startForeground(2, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            else startForeground(2, notice);
+        } catch (RuntimeException denied) {
+            send("system-audio-error:请回到聆记并允许麦克风权限后重试");
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        captureId = intent == null ? null : intent.getStringExtra("capture");
+        owner = intent == null ? null : intent.getStringExtra("owner");
         active = this;
+        MeetingCallListener.watch(true);
         running = true;
         new Thread(this::monitor, "lingji-meeting-audio").start();
         return START_NOT_STICKY;
@@ -62,18 +123,55 @@ public final class MeetingCaptureService extends Service {
             }
             if (running && MeetingCallListener.connected()) capture(audio);
             if (running && !MeetingCallListener.connected()) report("system-audio-error:通话通知授权已关闭");
-        } catch (RuntimeException failure) {
-            if (running) report("system-audio-error:麦克风暂时不可用，已接收片段会保存");
+        } catch (IOException | RuntimeException failure) {
+            if (running) {
+                if (captureId != null && lowSpace(getNoBackupFilesDir().getUsableSpace())) {
+                    report("system-audio-error:录音中断，手机空间不足。请腾出空间后检查录音并恢复未保存的片段");
+                } else report("system-audio-error:录音中断，请检查麦克风权限与可用存储空间");
+            }
         } finally {
             main.post(this::stopSelf);
         }
     }
 
-    private void capture(AudioManager audio) {
+    private void capture(AudioManager audio) throws IOException {
+        PowerManager.WakeLock lock = getSystemService(PowerManager.class)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LingJi:meeting");
+        if (captureId != null) {
+            lock.acquire();
+            try { capture(audio, null); }
+            finally {
+                try { if (writer != null) writer.close(); }
+                finally { if (lock.isHeld()) lock.release(); }
+            }
+            return;
+        }
+        File file = File.createTempFile("meeting-", ".pcm", getNoBackupFilesDir());
+        try (RandomAccessFile spool = new RandomAccessFile(file, "rw")) {
+            // Only the live service owns this backlog. A process exit closes the unlinked file.
+            if (!file.delete()) throw new IOException("Unable to secure meeting spool");
+            lock.acquire();
+            try { capture(audio, spool); }
+            finally {
+                if (lock.isHeld()) lock.release();
+                // A bridge ACK represents a durable write, including a short
+                // last packet. Keep the backlog open until all ACKs arrive.
+                while (running && sent < spool.length()) {
+                    drain(spool);
+                    if (sent < spool.length()) SystemClock.sleep(50);
+                }
+                main.post(() -> { if (running) send("system-audio-tail"); });
+                while (running && queued.get() != 0) SystemClock.sleep(50);
+            }
+        } finally {
+            if (file.exists()) file.delete();
+        }
+    }
+
+    private void capture(AudioManager audio, RandomAccessFile spool) throws IOException {
         int minimum = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         AudioRecord recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
             RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minimum, SAMPLES * 8));
-        input = recorder;
         NoiseSuppressor noise = null;
         short[] samples = new short[SAMPLES];
         boolean started = false, warned = false;
@@ -87,14 +185,15 @@ public final class MeetingCaptureService extends Service {
                 } catch (RuntimeException ignored) {}
             }
             recorder.startRecording();
-            while (running && MeetingCallListener.connected()) {
+            while (running && !finishing && (recording == null || !recording.ending) && MeetingCallListener.connected()) {
                 int size = 0;
                 while (running && size < SAMPLES) {
                     int count = recorder.read(samples, size, SAMPLES - size, AudioRecord.READ_BLOCKING);
                     if (count <= 0) throw new IllegalStateException("Audio read interrupted");
                     size += count;
                 }
-                if (!running) break;
+                if (!running || finishing || recording != null && recording.ending || !MeetingCallListener.connected()) break;
+                if (spool != null) drain(spool);
                 if (!inMeeting(audio)) {
                     long now = SystemClock.elapsedRealtime();
                     if (endedAt == 0) endedAt = now;
@@ -110,35 +209,68 @@ public final class MeetingCaptureService extends Service {
                 }
                 if (paused) continue;
                 if (!started) {
+                    if (captureId != null && !openMeeting()) return;
                     started = true;
                     main.post(() -> {
                         if (!running) return;
                         showStatus(false, 0, null);
-                        send("system-audio-detected");
+                        send(captureId == null ? "system-audio-detected" : "system-audio-detected:" + captureId);
                     });
                 }
-                queue(samples);
+                queue(samples, spool);
             }
         } finally {
-            input = null;
-            if (noise != null) noise.release();
-            recorder.release();
+            try { if (noise != null) noise.release(); } finally { recorder.release(); }
         }
     }
 
-    private void queue(short[] samples) {
-        if (queued.incrementAndGet() > 32) throw new IllegalStateException("Mobile recorder stalled");
-        byte[] bytes = new byte[SAMPLES * 2];
+    private void queue(short[] samples, RandomAccessFile spool) throws IOException {
         for (int i = 0; i < SAMPLES; i++) {
             bytes[2 * i] = (byte)samples[i];
             bytes[2 * i + 1] = (byte)(samples[i] >> 8);
         }
+        if (writer != null) {
+            writer.append(bytes);
+            checkStorage();
+            return;
+        }
+        if (queued.get() < 32 && spool.length() == 0) {
+            dispatchFrame();
+            return;
+        }
+        long end = spool.length();
+        spool.seek(end);
+        try { spool.write(bytes); }
+        catch (IOException failure) {
+            // A short final write must not make the earlier full frames unreadable.
+            spool.setLength(end);
+            throw failure;
+        }
+    }
+
+    private void drain(RandomAccessFile spool) throws IOException {
+        long end = spool.length();
+        if (sent == end) return;
+        spool.seek(sent);
+        while (running && sent < end && queued.get() < 32) {
+            spool.readFully(bytes);
+            sent += bytes.length;
+            dispatchFrame();
+        }
+        if (sent == end) {
+            spool.setLength(0);
+            sent = 0;
+        }
+    }
+
+    private void dispatchFrame() {
+        queued.incrementAndGet();
         String data = Base64.encodeToString(bytes, Base64.NO_WRAP);
         main.post(() -> { if (running) send("system-audio-frame:" + data); });
     }
 
     private void showStatus(boolean pause, int elapsed, String waiting) {
-        startForeground(2, RecordingService.notification(this, pause, elapsed, waiting));
+        RecordingService.updateNotification(this, 2, pause, elapsed, waiting);
     }
 
     private void report(String message) { main.post(() -> { if (running) send(message); }); }
@@ -149,10 +281,10 @@ public final class MeetingCaptureService extends Service {
 
     @Override public void onDestroy() {
         running = false;
-        if (active == this) active = null;
-        AudioRecord recorder = input;
-        if (recorder != null) {
-            try { recorder.stop(); } catch (IllegalStateException ignored) {}
+        revoke(captureId);
+        if (active == this) {
+            active = null;
+            MeetingCallListener.watch(false);
         }
         send("system-audio-ended");
         super.onDestroy();

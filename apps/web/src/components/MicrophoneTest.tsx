@@ -10,10 +10,10 @@ import { Button } from './ui';
 
 export function MicrophoneTest({ disabled, refresh }: { disabled: boolean; refresh: () => Promise<void> }) {
   const [testing, setTesting] = useState(false), [message, setMessage] = useState(''), [level, setLevel] = useState(0);
-  const resources = useRef<{ context?: AudioContext; stream?: MediaStream; native?: NativeStream; frame?: number; timer?: number; token: number }>({ token: 0 });
+  const resources = useRef<{ context?: AudioContext; stream?: MediaStream; native?: NativeStream; sampleTimer?: number; timer?: number; token: number }>({ token: 0 });
   function stop() {
     const current = resources.current; current.token++;
-    if (current.frame) cancelAnimationFrame(current.frame);
+    if (current.sampleTimer) clearTimeout(current.sampleTimer);
     if (current.timer) clearTimeout(current.timer);
     current.stream?.getTracks().forEach(track => track.stop()); void current.context?.close();
     void current.native?.stop(true).catch(() => {}); delete current.native;
@@ -21,19 +21,20 @@ export function MicrophoneTest({ disabled, refresh }: { disabled: boolean; refre
   }
   useEffect(() => () => {
     const current = resources.current; current.token++;
-    if (current.frame) cancelAnimationFrame(current.frame); if (current.timer) clearTimeout(current.timer);
+    if (current.sampleTimer) clearTimeout(current.sampleTimer); if (current.timer) clearTimeout(current.timer);
     current.stream?.getTracks().forEach(track => track.stop()); void current.context?.close();
     void current.native?.stop(true).catch(() => {});
   }, []);
   async function start() {
     stop(); const token = resources.current.token;
     setTesting(true); setMessage('请对着麦克风说一句话，测试只在本机进行。');
+    const reduced=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (isTauri()) {
       let heard = false;
       try {
         const native = await startNativeStream('microphone', preferredDevice(), async packet => {
           if (token !== resources.current.token) return;
-          const { rms } = pcmSignal(packet.buffer); heard ||= rms >= 0.0005; setLevel(Math.min(1, rms * 8));
+          const { rms } = pcmSignal(packet.buffer); heard ||= rms >= 0.0005; setLevel(reduced?Number(heard):Math.min(1, rms * 8));
           if (heard) setMessage('已收到原生麦克风输入；测试音频未上传。');
         }, error => { if (token === resources.current.token) { setMessage(messageOf(error)); stop(); } });
         if (token !== resources.current.token) { await native.stop(true); return; }
@@ -58,9 +59,9 @@ export function MicrophoneTest({ disabled, refresh }: { disabled: boolean; refre
         if (token !== resources.current.token) return;
         analyser.getFloatTimeDomainData(samples);
         const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
-        heard ||= rms >= 0.0005; setLevel(Math.min(1, rms * 8));
+        heard ||= rms >= 0.0005; setLevel(reduced?Number(heard):Math.min(1, rms * 8));
         if (heard) setMessage(`已收到声音 · ${stream.getAudioTracks()[0]?.label || '当前麦克风'}`);
-        resources.current.frame = requestAnimationFrame(sample);
+        resources.current.sampleTimer = window.setTimeout(sample,80);
       };
       sample(); await refresh();
       if (token !== resources.current.token) return;

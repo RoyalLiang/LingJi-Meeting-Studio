@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FileMd, Waveform } from '@phosphor-icons/react';
 import type { RecordDetail } from '../model';
 import { recordingAudioUrl, recordingPlaybackState } from '../audio/recording-playback';
@@ -11,6 +11,8 @@ export function ExportDialog({ record, close }: { record: RecordDetail; close: (
  const minutes = record.minutes?.edited ? record.minutes : minutesForShare(record), playback = recordingPlaybackState(record);
  const [footerTarget,setFooterTarget]=useState<HTMLDivElement|null>(null);
  const [format,setFormat]=useState('markdown');
+ const hasActions = Boolean(record.minutes?.actions?.length);
+ useEffect(() => { if (!hasActions && (format === 'ics' || format === 'issues')) setFormat('markdown'); }, [format, hasActions]);
  const [sourceId,setSourceId]=useState(playback.available?playback.sources[0].id:'');
  const source=playback.available?playback.sources.find(item=>item.id===sourceId)||playback.sources[0]:null;
  return <Modal title="导出会议" onClose={close} className="export-modal" footer={format==='feishu'?<div className="export-footer" ref={setFooterTarget}/>:undefined} wide={format==='feishu'}>
@@ -19,7 +21,7 @@ export function ExportDialog({ record, close }: { record: RecordDetail; close: (
     {value:'markdown',label:'会议纪要 · Markdown'},
     {value:'feishu',label:'飞书云文档'},
     {value:'json',label:'完整记录备份 · JSON'},
-    ...(minutes?.actions?.length?[{value:'ics',label:'行动候选 · 日历 ICS'},{value:'issues',label:'工单候选 · JSON'}]:[]),
+    ...(hasActions?[{value:'ics',label:'行动候选 · 日历 ICS'},{value:'issues',label:'工单候选 · JSON'}]:[]),
     {value:'audio',label:'原始录音 · WAV'}
    ]}/></label>
    {format==='feishu'?<FeishuExport record={record} footerTarget={footerTarget}/>:

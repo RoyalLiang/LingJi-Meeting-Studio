@@ -1,4 +1,4 @@
-import { readFile, writeFile, rename, appendFile } from "node:fs/promises";
+import { readFile, writeFile, rename, appendFile, readdir, lstat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 export const reviewRoundPattern = /^r\d{3,6}$/;
@@ -63,6 +63,105 @@ export async function loadReviewRound(workspace, name) {
   };
 }
 const queues = new Map();
+async function serialized(dir, action) {
+  const pending = (queues.get(dir) || Promise.resolve()).catch(() => {}).then(action);
+  queues.set(dir, pending);
+  try { return await pending; }
+  finally { if (queues.get(dir) === pending) queues.delete(dir); }
+}
+async function replaceFile(path,text){
+  const temporary=path+"."+randomUUID()+".tmp";
+  try{
+    await writeFile(temporary,text,{mode:0o600,flag:"wx"});
+    await rename(temporary,path);
+  }finally{await rm(temporary,{force:true});}
+}
+async function checkPath(path){
+  const info=await optional(path,lstat,null);
+  if(info?.isSymbolicLink())throw Object.assign(Error("learning_unsafe_workspace"),{code:"learning_unsafe_workspace"});
+}
+// Legacy interrupted launches can leave shared plaintext outside rounds/. Only
+// touch documented artifacts with an exact source match. Never delete a folder.
+export async function forgetLearningScratch(workspace,recordId){
+  const scrub=async dir=>{
+    const read=async(name,reader)=>{
+      const path=join(dir,name);
+      await checkPath(path);
+      return optional(path,reader,null);
+    };
+    const snapshot=await read("records.json",readJson);
+    for(const name of ["candidates.jsonl","asr-candidates.jsonl","reviews.jsonl"]){
+      const rows=await read(name,readLines);
+      if(!rows)continue;
+      const kept=rows.filter(row=>{
+        const id=row.source?.recordId||row.recordId;
+        return id!==recordId;
+      });
+      if(kept.length!==rows.length)await replaceFile(join(dir,name),kept.map(row=>JSON.stringify(row)+"\n").join(""));
+    }
+    for(const name of ["registry.json","split-map.json"]){
+      const map=await read(name,readJson);
+      if(!map||!Object.hasOwn(map,recordId))continue;
+      delete map[recordId];await replaceFile(join(dir,name),JSON.stringify(map));
+    }
+    if(snapshot?.records?.some(row=>row.id===recordId)){
+      snapshot.records=snapshot.records.filter(row=>row.id!==recordId);
+      await replaceFile(join(dir,"records.json"),JSON.stringify(snapshot));
+    }
+  };
+  for(const entry of await readdir(workspace,{withFileTypes:true})){
+    if(!entry.isDirectory())continue;
+    const dir=join(workspace,entry.name);
+    if(/^(intake|asr)-r\d{3,6}$/.test(entry.name))await scrub(dir);
+    if(entry.name==="inputs"){
+      for(const input of await readdir(dir,{withFileTypes:true})){
+        if(input.isDirectory()&&/^r\d{3,6}-[a-f0-9-]{36}$/.test(input.name))await scrub(join(dir,input.name));
+      }
+    }
+  }
+}
+// A training round can contain records from several meetings. Remove only the
+// specified record and its sample ids. Write the records index last for retries.
+export async function forgetReviewRecord(workspace, name, recordId) {
+  const dir=roundDirectory(workspace,name);
+  return serialized(dir, async()=>{
+    for(const name of ["records.json","dataset","prelabel"])await checkPath(join(dir,name));
+    const snapshot=await optional(join(dir,"records.json"),readJson,null);
+    if(!snapshot?.records.some(row=>row.id===recordId))return false;
+    const ids=new Set(), files=new Map();
+    const matches=row=>row.recordId===recordId||row.source?.recordId===recordId;
+    const indexes=["annotation-results.jsonl","dataset/cases.jsonl","prelabel/cases.jsonl"];
+    for(const file of indexes){
+      await checkPath(join(dir,file));
+      const rows=await optional(join(dir,file),readLines,[]);
+      for(const row of rows)if(matches(row)&&row.sample_id)ids.add(row.sample_id);
+      files.set(file,rows);
+    }
+    const replace=(file,text)=>replaceFile(join(dir,file),text);
+    const keep=row=>!matches(row)&&!ids.has(row.sample_id);
+    const sets=["train","dev","test","weak-test","review","label-audit","asr-candidates","effective-reviews","asr-supervision"];
+    for(const file of ["reviews.jsonl","review-history.jsonl","reviews-input.jsonl","teacher.jsonl",
+      "base-predictions.jsonl","adapter-predictions.jsonl","asr-candidates.jsonl",
+      ...["prelabel","dataset"].flatMap(folder=>sets.map(set=>folder+"/"+set+".jsonl")),...indexes]){
+      await checkPath(join(dir,file));
+      const rows=files.get(file)||await optional(join(dir,file),readLines,[]);
+      let changed=false;
+      const filtered=[];
+      for(const row of rows){
+        if(!keep(row)){changed=true;continue;}
+        if(Array.isArray(row.reviews)){
+          const next=row.reviews.filter(keep);
+          if(next.length!==row.reviews.length){changed=true;if(!next.length)continue;row.reviews=next;}
+        }
+        filtered.push(row);
+      }
+      if(changed)await replace(file,filtered.map(row=>JSON.stringify(row)+"\n").join(""));
+    }
+    snapshot.records=snapshot.records.filter(row=>row.id!==recordId);
+    await replace("records.json",JSON.stringify(snapshot));
+    return true;
+  });
+}
 export async function saveReviews(workspace, name, input) {
   const dir = roundDirectory(workspace, name),
     data = await loadReviewRound(workspace, name),
@@ -117,10 +216,10 @@ export async function saveReviews(workspace, name, input) {
       reviewedAt: new Date().toISOString(),
     });
   }
-  const previous = queues.get(dir) || Promise.resolve();
-  const pending = previous
-    .catch(() => {})
-    .then(async () => {
+  await serialized(dir,async () => {
+      const current=await loadReviewRound(workspace,name);
+      const valid=new Map(current.cases.map(row=>[row.sample_id,row.input_hash]));
+      if(cleaned.some(row=>valid.get(row.sample_id)!==row.input_hash))throw Error("stale_review");
       const rows = await optional(join(dir, "reviews.jsonl"), readLines, []),
         map = new Map(rows.map((row) => [row.sample_id, row]));
       for (const review of cleaned) map.set(review.sample_id, review);
@@ -138,12 +237,6 @@ export async function saveReviews(workspace, name, input) {
       );
       await rename(temporary, path);
     });
-  queues.set(dir, pending);
-  try {
-    await pending;
-  } finally {
-    if (queues.get(dir) === pending) queues.delete(dir);
-  }
   return { saved: cleaned.length };
 }
 export function trainingPlan(cases) {

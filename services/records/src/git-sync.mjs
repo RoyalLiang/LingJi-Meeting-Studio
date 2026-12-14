@@ -121,7 +121,7 @@ export async function createGitSync({repo,agent,extensions,localAccount=false,re
       }else if(phase==='organize'){
         const {rule}=await guard(job,runtime.signal);
         if(!job.modelConfigHash){const config=await readConfig(repo.root);job=await update(job.id,{modelConfigHash:modelHash(config),model:config.LLM_MODEL||'injected-test-model'});}
-        const child=job.agentId?await agent.get(job.owner,job.agentId):await agent.request(job.owner,{recordIds:[job.recordId],prompt:rule.prompt,requestId:`git-sync:${digest(`${job.id}:${job.agentAttempt||0}`)}`,scopeConfirmed:true,minutesOnly:true,includeNotes:rule.includeNotes,skillId:rule.scope.skill.id,skillVersion:rule.scope.skill.version,skillIds:(rule.scope.skills||[rule.scope.skill]).map(s=>s.id),skillVersions:Object.fromEntries((rule.scope.skills||[rule.scope.skill]).map(s=>[s.id,s.version])),pluginIds:rule.scope.plugins.map(p=>p.id),pluginVersions:Object.fromEntries(rule.scope.plugins.map(p=>[p.id,p.version])),remoteToolsConfirmed:true},{jobId:job.id,managed:job.managed===true,root:rule.root,project:{id:job.project.id,path:job.project.path,defaultBranch:job.baseBranch},mode:rule.mode||null,directory:rule.directory||null,pendingArchive:Boolean(job.files),feedback:job.feedback||[],instruction:job.managed?'The user requirements and selected meeting/repository scope are immutable. Follow the selected Skills to choose the process, archive directory and write mode where not specified. Ask the user when necessary. Use manage_git_sync to archive before completing.':'Organize the meeting according to the selected guidance; the application will perform the archive.'});
+        const child=job.agentId?await agent.get(job.owner,job.agentId):await agent.request(job.owner,{recordIds:[job.recordId],prompt:rule.prompt,requestId:`git-sync:${digest(`${job.id}:${job.agentAttempt||0}`)}`,scopeConfirmed:true,minutesOnly:true,includeNotes:rule.includeNotes,skillId:rule.scope.skill.id,skillVersion:rule.scope.skill.version,skillIds:(rule.scope.skills||[rule.scope.skill]).map(s=>s.id),skillVersions:Object.fromEntries((rule.scope.skills||[rule.scope.skill]).map(s=>[s.id,s.version])),pluginIds:rule.scope.plugins.map(p=>p.id),pluginVersions:Object.fromEntries(rule.scope.plugins.map(p=>[p.id,p.version])),remoteToolsConfirmed:true},{jobId:job.id,managed:job.managed===true,root:rule.root,project:{id:job.project.id,path:job.project.path,defaultBranch:job.baseBranch},mode:rule.mode||"mr",directory:rule.directory||null,pendingArchive:Boolean(job.files),feedback:job.feedback||[],instruction:job.managed?'The user requirements and selected meeting/repository scope are immutable. Use the supplied write mode. Follow selected Skills for the process and archive directory within that scope. Archive only Markdown, text and JSON documents outside hidden directories. Ask the user when necessary. Use manage_git_sync to archive before completing.':'Organize the meeting according to the selected guidance; the application will perform the archive.'});
         if(!job.agentId)job=await update(job.id,{agentId:child.id});
         if(['queued','running','cancelling'].includes(child.status)){await update(job.id,{status:child.interaction?'waiting':'running'});await runtime.sleepUntil(Date.now()+agentPollMs,{phase},taskContext);return;}
         const archived=await repo.get(job.id);if(job.managed&&archived.commit&&archived.url&&(archived.mode!=='mr'||archived.iid||archived.integrated)){await update(job.id,{status:'succeeded',phase:'done',error:null});await runtime.commit(()=>terminal({status:'completed',result:{jobId:job.id}}),taskContext);return;}
@@ -260,13 +260,15 @@ export async function createGitSync({repo,agent,extensions,localAccount=false,re
       }
       if(args.action==='archive'){
       requireThat(args.files===undefined||Array.isArray(args.files)&&args.files.length>0&&args.files.length<=20,'invalid_git_sync',400);
-      const mode=rule.mode||args.mode,directory=rule.directory||(args.directory==='.'?'':gitArchivePath(args.directory||'docs/meetings'));
-      requireThat(['mr','direct'].includes(mode)&&(!rule.mode||!args.mode||rule.mode===args.mode)&&(!rule.directory||!args.directory||rule.directory===args.directory),'git_scope_changed',409);
+      // Only a saved rule confirmed by the user can select the default branch.
+      const mode=rule.mode||'mr',directory=rule.directory||gitArchivePath(args.directory||'docs/meetings');
+      requireThat(['mr','direct'].includes(mode)&&(!args.mode||mode===args.mode)&&(!rule.directory||!args.directory||rule.directory===args.directory),'git_scope_changed',409);
       const meeting=await recordFor(owner,job.recordId),stem=`${job.archiveKey.slice(0,12)}/${gitMeetingFilename(meeting,rule.timezone||'Asia/Shanghai')}`,prefix=directory?`${directory}/`:'';
       const proposed=args.files?[...args.files]:[{path:stem,content:args.content}];
       if(args.files&&!proposed.some(file=>file.path===stem))proposed.unshift({path:stem,content:job.original});
       requireThat(proposed.every(file=>typeof file.content==='string'&&file.content.trim()&&file.content.length<=100000),'invalid_git_sync',400);
-      const paths=proposed.map(file=>prefix+gitArchivePath(file.path));requireThat(new Set(paths).size===paths.length,'invalid_git_sync',400);
+      const paths=proposed.map(file=>prefix+gitArchivePath(file.path));
+      requireThat(paths.every(path=>!path.split('/').some(part=>part.startsWith('.'))&&/\.(?:md|txt|json)$/i.test(path))&&new Set(paths).size===paths.length,'invalid_git_sync',400);
       const filePath=paths[0],manifestPath=`${prefix}${stem.replace(/\.md$/,'.source.json')}`;requireThat(!paths.includes(manifestPath),'invalid_git_sync',400);
       const files=Object.fromEntries(proposed.map((file,index)=>[paths[index],file.content+'\n']));
       files[manifestPath]=JSON.stringify({recordId:job.recordId,minutesRevision:job.minutesRevision,transcriptRevision:job.transcriptRevision,sourceHash:job.sourceHash,archiveKey:job.archiveKey,skills:rule.scope.skills.map(({id,version})=>({id,version})),skillFiles:(rule.scope.guides||[]).map(({key,name,path,version})=>({key,name,path,version})),citations:gitCitations((await recordFor(owner,job.recordId)).minutes),originalMarkdown:job.original},null,2)+'\n';
@@ -275,6 +277,9 @@ export async function createGitSync({repo,agent,extensions,localAccount=false,re
       if(job.files)requireThat(JSON.stringify(job.files)===JSON.stringify(files)&&job.mode===mode,'git_write_conflict',409);
       job=await update(id,{files,filePath,manifestPath,mode,directory,commitMessage:args.commitMessage||job.commitMessage||`docs: ${job.recordId}`,mergeTitle:args.title||job.mergeTitle||`会议归档：${job.title}`.slice(0,200),branch:mode==='mr'?`lingji/archive-${job.recordId}-${job.archiveKey.slice(0,12)}`:job.baseBranch});
       }else requireThat(args.action==='reconcile'&&job.files&&job.mode,'git_agent_archive_required',409);
+      requireThat(job.mode===(rule.mode||'mr')&&job.directory&&Object.keys(job.files).every(path=>
+        path.startsWith(job.directory+'/')&&!path.split('/').some(part=>part.startsWith('.'))&&/\.(?:md|txt|json)$/i.test(path)
+      ),'git_scope_changed',409);
       try{
       const beforeWrite=async()=>{await guard(job,signal,true);job=await update(id,{writeStarted:true});await guard(job,signal);};
       const result=await writeRemote('commit',rule,job,signal,beforeWrite);job=await update(id,{...result,url:`${gitRoot(rule.root).origin}/${job.project.path}/-/commit/${result.commit}`});

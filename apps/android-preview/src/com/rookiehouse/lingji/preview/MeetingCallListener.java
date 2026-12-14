@@ -14,26 +14,44 @@ public final class MeetingCallListener extends NotificationListenerService {
         "com.ss.android.lark", "com.larksuite.suite", "com.microsoft.teams", "us.zoom.videomeetings", "com.tencent.wemeet.app"
     ));
     private static final Set<String> calls = ConcurrentHashMap.newKeySet();
-    private static volatile boolean connected;
+    private static volatile boolean connected, watching;
+    private static MeetingCallListener listener;
+
+    static void watch(boolean enabled) {
+        watching = enabled;
+        calls.clear();
+        if (enabled && listener != null) listener.refresh();
+    }
 
     static boolean connected() { return connected; }
     static boolean inMeeting() { return !calls.isEmpty(); }
 
     @Override public void onListenerConnected() {
+        listener = this;
+        if (watching) refresh();
+    }
+
+    private void refresh() {
         calls.clear();
-        StatusBarNotification[] active = getActiveNotifications();
+        connected = false;
+        StatusBarNotification[] active;
+        try { active = getActiveNotifications(); }
+        catch (SecurityException denied) { return; }
         if (active != null) for (StatusBarNotification notification : active) onNotificationPosted(notification);
         connected = true;
     }
 
     @Override public void onListenerDisconnected() {
+        if (listener != this) return;
+        listener = null;
         connected = false;
         calls.clear();
     }
 
     @Override public void onNotificationPosted(StatusBarNotification entry) {
-        if (!APPS.contains(entry.getPackageName())) return;
+        if (!watching || entry == null || entry.getKey() == null || !APPS.contains(entry.getPackageName())) return;
         Notification notification = entry.getNotification();
+        if (notification == null) { calls.remove(entry.getKey()); return; }
         int type = Build.VERSION.SDK_INT >= 34 && notification.extras != null
             ? notification.extras.getInt(Notification.EXTRA_CALL_TYPE) : 0;
         if (entry.isOngoing() && Notification.CATEGORY_CALL.equals(notification.category)
@@ -41,5 +59,5 @@ public final class MeetingCallListener extends NotificationListenerService {
         else calls.remove(entry.getKey());
     }
 
-    @Override public void onNotificationRemoved(StatusBarNotification entry) { calls.remove(entry.getKey()); }
+    @Override public void onNotificationRemoved(StatusBarNotification entry) { if (watching && entry != null && entry.getKey() != null) calls.remove(entry.getKey()); }
 }

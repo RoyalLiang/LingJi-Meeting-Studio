@@ -58,14 +58,24 @@ export async function downloadRoute(request, env, fetcher = fetch) {
     for (const header of ['range', 'if-range', 'if-none-match', 'if-modified-since']) if (request.headers.has(header)) forwarded.set(header, request.headers.get(header));
     const response = await fetcher(`${base}v${match[1]}/${match[2]}`, {method: request.method, headers: forwarded, redirect: 'manual', signal: request.signal});
     if (![200, 206, 304, 416].includes(response.status)) {await response.body?.cancel(); return failure(response.status === 404 ? 404 : 502, 'download_unavailable');}
+    if (response.status === 416 || response.status === 304) {
+      await response.body?.cancel();
+      const headers = new Headers({'Cache-Control': response.status === 416 ? 'no-store' : 'public, max-age=86400'});
+      for (const name of ['etag', 'last-modified', 'content-range', 'accept-ranges']) if (response.headers.has(name)) headers.set(name, response.headers.get(name));
+      return new Response(null, {status:response.status, headers});
+    }
     if (response.headers.has('content-encoding') && response.headers.get('content-encoding') !== 'identity') {await response.body?.cancel(); return failure(502, 'download_encoded_response');}
     if (/text\/html|application\/json/i.test(response.headers.get('content-type') || '')) {await response.body?.cancel(); return failure(502, 'download_invalid_response');}
     const headers = new Headers({'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${match[2]}"`, 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff'});
-    if (response.status === 416) headers.set('Cache-Control', 'no-store');
-    for (const header of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) if (response.headers.has(header)) headers.set(header, response.headers.get(header));
+    const type = response.headers.get('content-type') || '';
+    if (response.status === 206 && /^multipart\/byteranges\s*;/i.test(type)) headers.set('Content-Type', type);
+    if (request.method === 'HEAD') await response.body?.cancel();
+    for (const header of ['content-range', 'accept-ranges', 'etag', 'last-modified']) if (response.headers.has(header)) headers.set(header, response.headers.get(header));
     let body = request.method === 'HEAD' ? null : response.body;
-    const length = Number(response.headers.get('content-length'));
-    if (body && response.headers.has('content-length') && Number.isSafeInteger(length) && length >= 0 && typeof globalThis.FixedLengthStream === 'function') {
+    const rawLength = response.headers.get('content-length');
+    const length = rawLength && /^\d+$/.test(rawLength) ? Number(rawLength) : NaN;
+    if (Number.isSafeInteger(length)) headers.set('Content-Length', String(length));
+    if (body && Number.isSafeInteger(length) && typeof globalThis.FixedLengthStream === 'function') {
       const fixed = new globalThis.FixedLengthStream(length);
       // The readable reports truncated/oversized transfers to the browser.
       void body.pipeTo(fixed.writable).catch(() => {});

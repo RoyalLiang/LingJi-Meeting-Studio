@@ -1,6 +1,18 @@
-import { WAV_PCM_LIMIT } from './mobile-pcm';
+import { MOBILE_PCM_BYTES, WAV_PCM_LIMIT } from './mobile-pcm';
 
-export type NativeCheckpoint = { id: string; at: number; offset: number; sequence: number; marks: number[] };
+export type NativeCheckpoint = { id: string; at: number; offset: number; sequence: number; marks: number[]; meeting?: true };
+
+// A short block can only be the final one. Replaying from the middle
+// would use a different byte range for a previously committed sequence.
+export function meetingRecoveryIssue(saved: NativeCheckpoint, bytes: number): string {
+  if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > WAV_PCM_LIMIT + 1) return '无法确认会议临时文件大小，已保留恢复信息';
+  const length = bytes - bytes % 2;
+  const start = saved.offset * 2;
+  if (start > length || (start < length && start % MOBILE_PCM_BYTES !== 0)) {
+    return '临时文件长度与保存进度不符，已暂停恢复。请保留应用数据并检查已保存的回听';
+  }
+  return '';
+}
 
 export function readNativeCheckpoint(key: string): NativeCheckpoint | null {
   try {
@@ -9,6 +21,7 @@ export function readNativeCheckpoint(key: string): NativeCheckpoint | null {
       || !Number.isSafeInteger(value.at) || value.at < 0 || value.at > 8.64e15
       || !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > WAV_PCM_LIMIT / 2
       || !Number.isSafeInteger(value.sequence) || value.sequence < 0 || value.sequence > value.offset
+      || (value.meeting !== undefined && (value.meeting !== true || value.sequence !== Math.ceil(value.offset * 2 / MOBILE_PCM_BYTES)))
       || !Array.isArray(value.marks) || !value.marks.every((n: number) => Number.isSafeInteger(n) && n >= 0)) return null;
     return value;
   } catch { return null; }

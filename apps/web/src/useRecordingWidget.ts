@@ -15,7 +15,9 @@ export function useRecordingWidget(report:RecordingWidgetState, onError:(message
       if(active && latest.current.recording && !warned.current){warned.current=true;onError('悬浮录音窗未能打开，录音仍在继续。可在主窗口或系统托盘控制录音。');}
     });
     if(!report.recording)warned.current=false;
-    update();const timer=setInterval(update,1000);
+    update();
+    if(!report.recording)return ()=>{active=false;};
+    const timer=setInterval(update,1000);
     return()=>{active=false;clearInterval(timer);};
-  },[report.recording,report.paused,report.canResume,report.microphoneOn,report.busy,report.suppressAutoMinimize,onError]);
+  },[report.recording,report.paused,report.canResume,report.microphoneOn,report.busy,report.suppressAutoMinimize,recordId,onError]);
 }

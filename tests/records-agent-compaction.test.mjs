@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {configuredModels,meetingFailureCode} from '../services/records/src/meeting-agent.mjs';
+import {configuredModels,meetingFailureCode,checkpointFragment} from '../services/records/src/meeting-agent.mjs';
 import {MEETING_COMPACTION} from '../services/records/src/meeting-agent-context.mjs';
 
 async function compact(t,fail=false){
@@ -56,3 +56,24 @@ async function overflowRecovery(t,again=false){
 }
 test('real Pi generation compacts and retries overflow once without dropping native tools',async t=>overflowRecovery(t));
 test('repeated overflow terminates after one Pi compaction instead of a retry loop',async t=>overflowRecovery(t,true));
+
+test('compaction advances by whole Unicode characters or rejects an oversized checkpoint',()=>{
+ const text='😀审查记录'.repeat(3000);
+ let start=0,copy='';
+ while(start<text.length){
+  const {end,part}=checkpointFragment(text,start,'摘要',4916);
+  assert.ok(end>start&&(end===text.length||end-start>=255));
+  const fragment=JSON.parse(part).conversationFragment;assert.ok(fragment.isWellFormed());
+  copy+=fragment;start=end;
+ }
+ assert.equal(copy,text);
+ assert.throws(()=>checkpointFragment(text,0,'长'.repeat(2200),4916),{code:'agent_input_too_large'});
+});
+
+test('cancellation during capacity acquisition always releases the slot',async()=>{
+ const abort=new AbortController();let release=0;
+ const bridge=configuredModels(null,{LLM_MODEL:'test'},1000,undefined,async()=>{abort.abort();return ()=>{release++;};});
+ const model=bridge.models.getModel(bridge.model.provider,bridge.model.modelId);
+ const result=await bridge.models.completeSimple(model,{messages:[]},{signal:abort.signal});
+ assert.equal(result.stopReason,'aborted');assert.equal(release,1);
+});

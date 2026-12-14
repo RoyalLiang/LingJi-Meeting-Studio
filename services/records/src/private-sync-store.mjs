@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { requireThat } from '../../../packages/records/src/record.mjs';
 
 export const SYNC_PAGE_BYTES = 512 * 1024;
+export const LARGE_SYNC_BYTES = 4 * 1024 * 1024;
 const PAGE_OPERATIONS = 64;
 const VAULT_QUOTA = 1024 * 1024 * 1024;
 const LIVE_RECEIPT_QUOTA = 1024 * 1024;
@@ -16,6 +17,7 @@ const schema = [
   'CREATE TABLE IF NOT EXISTS sync_audio_retention (owner TEXT PRIMARY KEY, acknowledged BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_audio_confirmed (owner TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(owner,seq))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retired_ops (owner TEXT NOT NULL, op TEXT NOT NULL, seq BIGINT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(owner,op))',
+  'CREATE TABLE IF NOT EXISTS sync_import_claims (owner TEXT NOT NULL, item TEXT NOT NULL, device TEXT NOT NULL, expires BIGINT NOT NULL, PRIMARY KEY(owner,item))',
   'CREATE TABLE IF NOT EXISTS sync_credentials (owner TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,id))',
   'CREATE TABLE IF NOT EXISTS sync_pairs (owner TEXT NOT NULL, id TEXT NOT NULL, expires BIGINT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,id))',
   'CREATE INDEX IF NOT EXISTS sync_pair_expiry ON sync_pairs(owner,expires)',
@@ -128,9 +130,9 @@ export async function createPrivateSyncStore({ root, pool }) {
   const reserved = row => Number(row.head) < -Date.now();
   async function canReplaceEmpty(conn, owner, row) {
     if (!row || Number(row.head) > 0 || reserved(row)) return false;
-    const associated = await run(conn, `SELECT 1 FROM sync_vaults WHERE owner IN ($2,$3,$4,$5) AND head>0
+    const associated = await run(conn, `SELECT 1 FROM sync_vaults WHERE owner IN ($2,$3,$4,$5,$7) AND head>0
       UNION ALL SELECT 1 FROM sync_credentials WHERE owner=$1
-      UNION ALL SELECT 1 FROM sync_pairs WHERE owner=$1 AND expires>$6 LIMIT 1`, [owner, ...audioOwners(owner), owner + ':live-receipts', Date.now()]);
+      UNION ALL SELECT 1 FROM sync_pairs WHERE owner=$1 AND expires>$6 LIMIT 1`, [owner, ...audioOwners(owner), owner + ':live-receipts', Date.now(), owner + ':delta-large']);
     return associated.length === 0;
   }
 
@@ -164,10 +166,10 @@ export async function createPrivateSyncStore({ root, pool }) {
     },
     usage(owner, includeReclaimable = false) {
       return read(async conn => {
-        const rows = await run(conn, 'SELECT owner,bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4)', [owner, ...audioOwners(owner)]);
+        const rows = await run(conn, 'SELECT owner,bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4,$5)', [owner, ...audioOwners(owner), owner + ':delta-large']);
         const usage = {
-          meetings: Number(rows.find(row => row.owner === owner)?.bytes || 0),
-          audio: rows.filter(row => row.owner !== owner).reduce((bytes, row) => bytes + Number(row.bytes), 0),
+          meetings: Number(rows.find(row => row.owner === owner)?.bytes || 0) + Number(rows.find(row => row.owner === owner + ':delta-large')?.bytes || 0),
+          audio: rows.filter(row => row.owner !== owner && row.owner !== owner + ':delta-large').reduce((bytes, row) => bytes + Number(row.bytes), 0),
           quota: VAULT_QUOTA,
         };
         if (includeReclaimable) {
@@ -200,11 +202,11 @@ export async function createPrivateSyncStore({ root, pool }) {
       return write(async conn => {
         // Meeting and audio writes share the parent lock and one quota.
         const receipts = parentOwner && owner === parentOwner + ':live-receipts';
-        const audio = parentOwner && !receipts;
+        const audio = parentOwner && !receipts && owner !== parentOwner + ':delta-large';
         const account = parentOwner ?? owner;
         const audioStreams = audioOwners(account);
         if (parentOwner) {
-          const [parent] = await run(conn, 'SELECT data,head FROM sync_vaults WHERE owner=$1' + (pool ? (audio ? ' FOR UPDATE' : ' FOR SHARE') : ''), [parentOwner]);
+          const [parent] = await run(conn, 'SELECT data,head FROM sync_vaults WHERE owner=$1' + (pool ? (receipts ? ' FOR SHARE' : ' FOR UPDATE') : ''), [parentOwner]);
           requireThat(parent && !reserved(parent), 'sync_legacy_history', 409);
           requireThat(decode(parent)?.id === vaultId, 'sync_vault_unavailable', 404);
         }
@@ -214,7 +216,7 @@ export async function createPrivateSyncStore({ root, pool }) {
         const acknowledgements = [];
         let head = Math.max(0, Number(row.head)), bytes = Number(row.bytes);
         // A full audio journal must still accept receipts for durable desktop audio.
-        const other = receipts ? [] : await run(conn, 'SELECT bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4) AND owner<>$5', [account, ...audioStreams, owner]);
+        const other = receipts ? [] : await run(conn, 'SELECT bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4,$5) AND owner<>$6', [account, ...audioStreams, account + ':delta-large', owner]);
         let quota = receipts ? LIVE_RECEIPT_QUOTA : VAULT_QUOTA - other.reduce((total, entry) => total + Number(entry.bytes), 0);
         const pending = new Map();
         for (const operation of operations) {
@@ -234,6 +236,22 @@ export async function createPrivateSyncStore({ root, pool }) {
           acknowledgements.push({ id: operation.id, seq: head });
         }
         if (pending.size === 0) return { acknowledgements };
+        // Receipts are replayable hints. Never reclaim unconfirmed audio or meetings here.
+        if (receipts && bytes > quota) {
+          const target = quota - Math.floor(quota / 8);
+          while (bytes > target) {
+            const oldest = await run(conn, `SELECT seq,${operationBytes} AS bytes FROM sync_delta
+              WHERE owner=$1 ORDER BY seq LIMIT 128`, [owner]);
+            if (!oldest.length) break;
+            let through;
+            for (const entry of oldest) {
+              through = entry.seq;
+              bytes -= Number(entry.bytes);
+              if (bytes <= target) break;
+            }
+            await run(conn, 'DELETE FROM sync_delta WHERE owner=$1 AND seq<=$2', [owner, through]);
+          }
+        }
         if (!receipts && bytes > quota) {
           if (audio) bytes -= await reclaimAudio(conn, owner, bytes - quota);
           for (const stream of audioStreams) {
@@ -249,7 +267,7 @@ export async function createPrivateSyncStore({ root, pool }) {
         return { acknowledgements };
       });
     },
-    pull(owner, vaultId, after) {
+    pull(owner, vaultId, after, extended = false) {
       return read(async conn => {
         const [row] = await run(conn, 'SELECT data,head FROM sync_vaults WHERE owner=$1', [owner]);
         requireThat(decode(row)?.id === vaultId, 'sync_vault_unavailable', 404);
@@ -267,12 +285,14 @@ export async function createPrivateSyncStore({ root, pool }) {
         }
         const trimmed = rows.length ? Number(rows[0].seq) > after + 1 : after < head;
         const cursor = operations.at(-1)?.seq ?? (trimmed ? head : after);
-        return { operations, cursor, more: cursor < head, ...(trimmed ? { trimmed: true } : {}) };
+        const [large] = extended ? await run(conn, 'SELECT head FROM sync_vaults WHERE owner=$1', [owner + ':delta-large']) : [];
+        return { operations, cursor, more: cursor < head, ...(trimmed ? { trimmed: true } : {}), ...(extended ? {largeHead: Number(large?.head ?? 0)} : {}) };
       });
     },
     pullSubstream(parentOwner, owner, vaultId, after) {
       return read(async conn => {
-        const audio = owner !== parentOwner + ':live-receipts';
+        const large = owner === parentOwner + ':delta-large';
+        const audio = !large && owner !== parentOwner + ':live-receipts';
         const rows = await run(conn, 'SELECT owner,data,head FROM sync_vaults WHERE owner IN ($1,$2)', [parentOwner, owner]);
         const parent = rows.find(item => item.owner === parentOwner);
         requireThat(decode(parent)?.id === vaultId, 'sync_vault_unavailable', 404);
@@ -287,13 +307,13 @@ export async function createPrivateSyncStore({ root, pool }) {
         const [checkpoint] = audio ? await run(conn, 'SELECT acknowledged FROM sync_audio_retention WHERE owner=$1', [owner]) : [];
         const deltaRows = await run(conn,
           'SELECT seq,data FROM sync_delta WHERE owner=$1 AND seq>$2 AND seq<=$3 ORDER BY seq LIMIT $4',
-          [owner, after, head, PAGE_OPERATIONS]);
+          [owner, after, head, large ? 1 : PAGE_OPERATIONS]);
         const operations = [];
         let bytes = 0;
         for (const next of deltaRows) {
           if (operations.length && Number(next.seq) !== operations.at(-1).seq + 1) break;
           bytes += Buffer.byteLength(next.data) + 32;
-          if (bytes > SYNC_PAGE_BYTES) break;
+          if (bytes > (large ? LARGE_SYNC_BYTES : SYNC_PAGE_BYTES)) break;
           operations.push({ ...decode(next), seq: Number(next.seq) });
         }
         const trimmed = deltaRows.length ? Number(deltaRows[0].seq) > after + 1 : after < head;
@@ -322,8 +342,24 @@ export async function createPrivateSyncStore({ root, pool }) {
         return { acknowledged: Number((updated || existing).acknowledged), bytes: Number(row.bytes) };
       });
     },
+    claimImport(owner, vault, item, device, finish, now, inspect = false) {
+      return write(async conn => {
+        const [parent] = await run(conn, 'SELECT data,head FROM sync_vaults WHERE owner=$1' + (pool ? ' FOR UPDATE' : ''), [owner]);
+        requireThat(decode(parent)?.id === vault && !reserved(parent), 'sync_vault_unavailable', 404);
+        const [current] = await run(conn, 'SELECT device,expires FROM sync_import_claims WHERE owner=$1 AND item=$2', [owner, item]);
+        // A sealed import stays assigned. Other devices synchronize its meeting instead of running ASR.
+        if (current && Number(current.expires) === 0) return { state: current.device === device ? 'owned' : 'complete' };
+        if (inspect) return { state: 'busy' };
+        if (finish) requireThat(current?.device === device, 'sync_claim_changed', 409);
+        if (current && current.device !== device && Number(current.expires) > now) return { state: 'busy' };
+        await run(conn, `INSERT INTO sync_import_claims(owner,item,device,expires) VALUES($1,$2,$3,$4)
+          ON CONFLICT(owner,item) DO UPDATE SET device=excluded.device, expires=excluded.expires`, [owner,item,device,finish ? 0 : now + 5 * 60_000]);
+        return { state: 'owned' };
+      });
+    },
     saveAuthChallenge(id, payload, now, ttlMs, limit) {
       return write(async conn => {
+        if (pool) await run(conn, "SELECT pg_advisory_xact_lock(hashtext('lingji.sync.opaque.capacity'))");
         await run(conn, "DELETE FROM sync_challenges WHERE purpose='opaque-auth' AND expires<=$1", [now]);
         const [count] = await run(conn, "SELECT COUNT(*) AS n FROM sync_challenges WHERE purpose='opaque-auth'", []);
         requireThat(Number(count?.n || 0) < limit, 'authentication_busy', 429);
@@ -339,12 +375,20 @@ export async function createPrivateSyncStore({ root, pool }) {
     },
     challenge(owner, purpose, challenge, now) {
       return write(async conn => {
+        if (purpose === 'register' || purpose === 'unlock') {
+          await run(conn, 'DELETE FROM sync_challenges WHERE owner=$1 AND expires<=$2', [owner, now]);
+          purpose += ':' + fingerprint(challenge);
+        }
         await run(conn, 'INSERT INTO sync_challenges(owner,purpose,challenge,expires) VALUES($1,$2,$3,$4) ON CONFLICT(owner,purpose) DO UPDATE SET challenge=excluded.challenge,expires=excluded.expires',
           [owner, purpose, challenge, now + 5 * 60_000]);
       });
     },
-    takeChallenge(owner, purpose, now) {
+    takeChallenge(owner, purpose, now, challenge) {
       return write(async conn => {
+        if (purpose === 'register' || purpose === 'unlock') {
+          if (!challenge) return null;
+          purpose += ':' + fingerprint(challenge);
+        }
         const [row] = await run(conn, 'DELETE FROM sync_challenges WHERE owner=$1 AND purpose=$2 RETURNING challenge,expires', [owner, purpose]);
         return row && Number(row.expires) > now ? row.challenge : null;
       });

@@ -45,6 +45,14 @@ const SavedWaveform=memo(function SavedWaveform({peaks,reveal,compact=false}:{pe
   return <><svg className="player-waveform" viewBox={`0 0 ${viewW} 48`} preserveAspectRatio="none" aria-hidden="true">{bars}</svg><span className="player-wave-fill" ref={reveal}><span className="player-wave-reveal"><svg className="player-waveform player-waveform-played" viewBox={`0 0 ${viewW} 48`} preserveAspectRatio="none" aria-hidden="true">{bars}</svg></span></span></>;
 });
 
+const RateSelector=memo(function RateSelector({rate,change}:{rate:number;change:(value:string)=>void}){
+  return (
+    <div className="player-rate"><Select label={`播放速度，当前 ${rate} 倍`} triggerContent={<><Gauge size={17} aria-hidden="true"/><span className="player-rate-value">{rate}×</span></>} value={String(rate)} menuMinWidth={112}
+      options={rates.map(value => ({ value: String(value), label: `${value}×` }))}
+      onChange={change}/></div>
+  );
+});
+
 export function AudioPlayer(props: Props) {
   return <PlaybackControls key={props.sources.map(source => source.src).join('|')} {...props}/>;
 }
@@ -86,6 +94,7 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
       if (dockTimeLabel.current.textContent !== dockText) dockTimeLabel.current.textContent = dockText;
     }
   }
+  const [changeRate]=useState(()=>(next:string)=>{const value=Number(next);transport.setRate(value);setRate(value);paint();});
   const [scrub] = useState(() => new PlaybackScrub(transport, position=>{progressClock.reset(position,nowMs());paint(position);setTime(position);}));
 
   useEffect(() => () => { operation.current++; scrub.finish(false, false); transport.pause(); }, [transport, scrub]);
@@ -109,9 +118,10 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
   useEffect(() => {
     if (!playing || !progressing) return;
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const cadence=reduced?150:1000/30;
     let frame = 0, lastPaint = 0;
     const update = (now: number) => {
-      if (!scrub.active && (!reduced || now - lastPaint >= 150)) {
+      if (!scrub.active && now-lastPaint>=cadence-1) {
         lastPaint = now;
         paint();
       }
@@ -207,9 +217,7 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
         <ArrowClockwise size={25} aria-hidden="true"/><span aria-hidden="true">15</span>
       </Button>
     </div>
-    <div className="player-rate"><Select label={`播放速度，当前 ${rate} 倍`} triggerContent={<><Gauge size={17} aria-hidden="true"/><span className="player-rate-value">{rate}×</span></>} value={String(rate)} menuMinWidth={112}
-      options={rates.map(value => ({ value: String(value), label: `${value}×` }))}
-      onChange={next => { const value = Number(next); transport.setRate(value); setRate(value); paint(); }}/></div>
+    <RateSelector rate={rate} change={changeRate}/>
       {dock&&<Button className="player-control studio-player-expand" aria-label={dock.expanded?'收起沉浸回听':'沉浸回听'} aria-expanded={dock.expanded} onClick={dock.toggleExpanded}>{dock.expanded?<ArrowsInSimple size={17}/>:<ArrowsOutSimple size={17}/>}</Button>}
     </div>
     {error && <Toast message={error} error dismiss={() => setError('')} action={{ label: '重试播放', run: () => void play(), disabled: starting }}/>}

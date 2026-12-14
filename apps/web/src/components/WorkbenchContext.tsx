@@ -1,6 +1,6 @@
 import { GlassNavigation } from './AccountNavigation';
 import type { AccountOverview } from './PrivateSyncSettings';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, LinkSimple, X } from '@phosphor-icons/react';
 import { timecode, type Evidence, type MinutesItem, type RecordDetail, type RecordListItem, type Segment } from '../model';
 import type { WorkspaceOverview } from '../workspace-model';
@@ -51,11 +51,32 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
   },[open,close,drawer]);
   const minutes=record?.minutes?.edited?record.minutes:record?.capture==='completed'?record.minutes||record.liveMinutes:record?.liveMinutes||record?.minutes;
   const citeSelected=(ref:Evidence)=>cite(ref,minutes?.evidenceSnapshot,minutes?.transcriptRevision);
-  const points=minutes?.highlights?.length?minutes.highlights:minutes?.decisions?.length?minutes.decisions:minutes?.sections.flatMap(section=>section.items).slice(0,3)||[];
+  const points = useMemo(() => {
+    if (minutes?.highlights?.length) return minutes.highlights;
+    if (minutes?.decisions?.length) return minutes.decisions;
+    const preview: MinutesItem[] = [];
+    for (const section of minutes?.sections || []) {
+      preview.push(...section.items.slice(0, 3 - preview.length));
+      if (preview.length === 3) break;
+    }
+    return preview;
+  }, [minutes]);
   const actions=minutes?.actions||[];
-  const sourceItems=[...points,...actions];
-  const evidenceVersions=new Map((minutes?.evidenceSnapshot||[]).map(segment=>[`${segment.id}:${segment.revision}`,segment]));
-  const sourceRefs=[...new Map(sourceItems.flatMap(item=>item.evidence).map(ref=>[`${ref.segmentId}:${ref.revision}`,ref])).entries()];
+  const needsSources=open&&mode==='meeting'&&tab==='来源'&&!translation;
+  const {evidenceVersions, sourceRefs} = useMemo(() => {
+    const evidenceVersions = new Map<string, Segment>();
+    const refs = new Map<string, Evidence>();
+    if (needsSources) {
+      for (const list of [points, minutes?.actions || []]) {
+        for (const item of list) for (const ref of item.evidence) refs.set(`${ref.segmentId}:${ref.revision}`, ref);
+      }
+      for (const segment of minutes?.evidenceSnapshot || []) {
+        const key = `${segment.id}:${segment.revision}`;
+        if (refs.has(key)) evidenceVersions.set(key, segment);
+      }
+    }
+    return {evidenceVersions, sourceRefs: [...refs.entries()]};
+  }, [needsSources, minutes, points]);
   const [reviewed,setReviewed]=useState<Record<string,boolean>>(readReviewed);
   const actionKey=(index:number)=>`${record?.id}:${minutes?.revision}:${index}`;
   const items=(list:MinutesItem[])=>list.length?list.map((item,index)=><article className="context-item" key={index}><p>{item.text}</p>{item.evidence.length>0&&<CitationSources evidence={item.evidence} cite={citeSelected} compact/>}</article>):<p className="context-empty">{record?.capture==='recording'?'正在记录…':'暂无内容'}</p>;

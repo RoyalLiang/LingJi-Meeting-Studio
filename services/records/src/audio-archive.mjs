@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {open,link,rm,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {flushAudioObject} from './audio-storage-sync.mjs';
-import {decodeStorage} from './storage-codec.mjs';
+import {decodeAudioStorage} from './storage-codec.mjs';
 import {DomainError,requireThat} from '../../../packages/records/src/record.mjs';
 
 export async function createAudioArchive({root,db,pool,header}) {
@@ -15,11 +15,28 @@ export async function createAudioArchive({root,db,pool,header}) {
     return db.prepare(sql).all(...bound);
   }
   const handles=new Map();
+  const offsets=new Map();
+  const versionQuery=db?.prepare('PRAGMA data_version');
+  let version;
+  async function lookup(object){
+    if(versionQuery){
+      const current=versionQuery.get().data_version;
+      if(current!==version){offsets.clear();version=current;}
+      const hit=offsets.get(object);
+      if(hit)return hit;
+    }
+    const row=(await rows('SELECT archive,byte_offset,byte_length FROM record_audio_archive_offsets WHERE object=$1',[object]))[0];
+    if(row&&versionQuery){
+      if(offsets.size>=2048)offsets.delete(offsets.keys().next().value);
+      offsets.set(object,row);
+    }
+    return row;
+  }
   async function closeFile(path){const entry=handles.get(path);handles.delete(path);if(entry){entry.retired=true;if(!entry.readers)await (await entry.file).close();}}
   async function prune(){for(const [path,entry] of handles){if(handles.size<=4)break;if(!entry.readers)await closeFile(path);}}
   return {
     async read(object) {
-      const row=(await rows('SELECT archive,byte_offset,byte_length FROM record_audio_archive_offsets WHERE object=$1',[object]))[0];
+      const row=await lookup(object);
       if(!row)return null;
    requireThat(/^[a-f0-9-]{36}\/archive-[a-f0-9-]{36}\.pcm(?:\.pack)?$/.test(row.archive),'audio_object_corrupt',500);
       requireThat(Number.isSafeInteger(Number(row.byte_offset))&&Number(row.byte_offset)>=0&&Number.isSafeInteger(Number(row.byte_length))&&Number(row.byte_length)>0&&Number(row.byte_length)<=32*1024*1024,'audio_object_corrupt',500);
@@ -32,13 +49,16 @@ export async function createAudioArchive({root,db,pool,header}) {
       try {
         const file=await entry.file,bytes=Buffer.alloc(Number(row.byte_length));let offset=0;
         while(offset<bytes.length){const read=await file.read(bytes,offset,bytes.length-offset,Number(row.byte_offset)+offset);requireThat(read.bytesRead>0,'audio_object_corrupt',500);offset+=read.bytesRead;}
-    try{return decodeStorage(bytes,object.split('/')[1]);}catch{throw new DomainError('audio_object_corrupt',500);}
+    try{return await decodeAudioStorage(bytes,object.split('/')[1]);}catch{throw new DomainError('audio_object_corrupt',500);}
       } finally {entry.readers--;if(entry.retired&&!entry.readers)await (await entry.file).close();await prune();}
     },
     async compact(record) {
       if(record.deleted || record.capture!=='completed' || !record.retainAudio || record.audioPurged || record.chunks.some(chunk=>chunk.state!=='done'))return false;
       const archived=new Set((await rows('SELECT object FROM record_audio_archive_offsets WHERE record_id=$1',[record.id])).map(row=>row.object));
-      for(const object of archived)await rm(join(root,'audio',object),{force:true});
+      for(const object of archived){
+        requireThat(/^[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(object)&&object.startsWith(record.id+'/'),'invalid_object',400);
+        await rm(join(root,'audio',object),{force:true});
+      }
    const occurrences=new Map();for(const chunk of record.chunks)if(!chunk.expired)occurrences.set(chunk.object,(occurrences.get(chunk.object)||0)+1);
    // Repeated PCM already shares one stored object; expanding it would undo deduplication.
    const chunks=record.chunks.filter(chunk=>!chunk.expired&&!archived.has(chunk.object)&&occurrences.get(chunk.object)===1).sort((a,b)=>a.sourceId.localeCompare(b.sourceId)||a.epoch.localeCompare(b.epoch)||a.sequence-b.sequence);
@@ -51,7 +71,7 @@ export async function createAudioArchive({root,db,pool,header}) {
         let installed=false;
         try{
           const file=await open(temporary,'wx',0o600),offsets=[];let offset=0;
-     try{for(const chunk of batch){requireThat(/^[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(chunk.object)&&chunk.object.startsWith(record.id+'/'),'invalid_object',400);const bytes=await readFile(join(root,'audio',chunk.object));requireThat(decodeStorage(bytes,chunk.object.split('/')[1]).length===chunk.sampleCount*2,'audio_object_corrupt',500);await file.writeFile(bytes);offsets.push({...chunk,byteOffset:offset,byteLength:bytes.length});offset+=bytes.length;}await file.sync();}finally{await file.close();}
+     try{for(const chunk of batch){requireThat(/^[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(chunk.object)&&chunk.object.startsWith(record.id+'/'),'invalid_object',400);const bytes=await readFile(join(root,'audio',chunk.object));requireThat((await decodeAudioStorage(bytes,chunk.object.split('/')[1])).length===chunk.sampleCount*2,'audio_object_corrupt',500);await file.writeFile(bytes);offsets.push({...chunk,byteOffset:offset,byteLength:bytes.length});offset+=bytes.length;}await file.sync();}finally{await file.close();}
           await link(temporary,destination);await flushAudioObject(destination,directory);
           const client=pool?await pool.connect():null;
           try{
@@ -71,8 +91,8 @@ export async function createAudioArchive({root,db,pool,header}) {
     async liveFiles(recordId,liveObjects){
       const entries=await rows('SELECT object,archive FROM record_audio_archive_offsets WHERE record_id=$1',[recordId]);
       const keep=new Set(entries.filter(row=>liveObjects.has(row.object)).map(row=>row.archive));
-      return {keep,async remove(archive){await closeFile(archive);if(pool)await pool.query('DELETE FROM record_audio_archive_offsets WHERE record_id=$1 AND archive=$2',[recordId,archive]);else db.prepare('DELETE FROM record_audio_archive_offsets WHERE record_id=? AND archive=?').run(recordId,archive);}};
+      return {keep,async remove(archive){offsets.clear();await closeFile(archive);if(pool)await pool.query('DELETE FROM record_audio_archive_offsets WHERE record_id=$1 AND archive=$2',[recordId,archive]);else db.prepare('DELETE FROM record_audio_archive_offsets WHERE record_id=? AND archive=?').run(recordId,archive);}};
     },
-    async close(){await Promise.all([...handles.keys()].map(closeFile));},
+    async close(){offsets.clear();await Promise.all([...handles.keys()].map(closeFile));},
   };
 }

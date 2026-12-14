@@ -198,6 +198,7 @@
 .ma-sources small { display: block; margin-top: 4px; font-size: .75rem; color: var(--ma-muted); }
 .ma-result h4 { margin: 24px 0 12px; font-size: 14px; font-weight: 550; }
 .ma-result article + article { margin-top: 20px; }
+.ma-citation { flex-basis: 100%; min-width: 0; padding: 10px; background: var(--ma-panel); border-radius: var(--r-micro, 8px); overflow-wrap: anywhere; }
 .ma-evidence { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .ma-evidence button > span { min-width: 0; overflow-wrap: anywhere; }
 .ma-owner { color: var(--ma-muted); }

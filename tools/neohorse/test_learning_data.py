@@ -113,6 +113,49 @@ class LearningTests(unittest.TestCase):
         review['input_hash']='stale'
         with self.assertRaisesRegex(ValueError,'stale correction'):apply_corrections([r],[row],cases,[review],budget)
 
+    def test_full_candidate_list_and_reassigned_duplicate_holdouts(self):
+        r,row,_=self.examples()
+        other=copy.deepcopy(r);other["id"]="other"
+        row["candidates"] += [{"text":"候选三","source":"machine"},{"text":"候选四","source":"machine"}]
+        cases,manifest=build_cases([r,other],POLICY,budget,[row],{"r1":"train","other":"test"})
+        self.assertEqual(set(manifest["split_map"].values()),{"test"})
+        old=next(case for case in cases if case["family"]=="asr")
+        review={**self.teacher(old,"c3"),"reviewer":"fixture","correctedText":"最终文本"}
+        rows,reviews,_=apply_corrections([r],[row],cases,[review],budget)
+        self.assertEqual(len(rows[0]["candidates"]),4)
+        self.assertEqual(rows[0]["candidates"][2]["text"],"候选四")
+        self.assertEqual(reviews[0]["target"],"c3")
+        self.assertEqual(rows[0]["candidates"][3]["text"],"最终文本")
+
+    def test_rule_migration_requires_identical_request_and_provenance(self):
+        from learning_data import migrate_rule_reviews, LEGACY_RULES
+        from intent_inputs import digest, preprocessing_contract
+        _,_,cases = self.examples()
+        case = cases[0]
+        old = {"source":case["source"],"policy":LEGACY_RULES,"preprocessing":preprocessing_contract(2,{})}
+        review = {"sample_id":digest({**old,"task":case["task"]}),"input_hash":digest({**old,"request":case["request"]}),
+                  "reviewer":"fixture","target":"present"}
+        migrated = migrate_rule_reviews(cases,[review],POLICY)[0]
+        self.assertEqual(migrated["sample_id"],case["sample_id"])
+        self.assertEqual(migrated["input_hash"],case["input_hash"])
+        cases[0]["request"]["state"] += "changed"
+        self.assertEqual(migrate_rule_reviews(cases,[review],POLICY),[review])
+
+    def test_prediction_batches_and_promotion(self):
+        from predict_learning import case_batches
+        from finalize_learning_round import promotion_allowed
+        with tempfile.TemporaryDirectory() as folder:
+            path=pathlib.Path(folder)/"cases"
+            path.write_text("{}\n"*10001)
+            self.assertEqual([len(batch) for batch in case_batches(path)],[1000]*10+[1])
+        before={"dev":{"families":{key:{"samples":1,"accuracy_against_supplied_labels":1} for key in ("intent","asr")}}}
+        self.assertFalse(promotion_allowed({},{}))
+        self.assertTrue(promotion_allowed(before,before))
+        after=copy.deepcopy(before)
+        after["dev"]["families"]["intent"]["accuracy_against_supplied_labels"]=0
+        self.assertFalse(promotion_allowed(before,after))
+        self.assertNotEqual(training_order([{}]*8,8),list(range(8)))
+
     def test_corrected_text_does_not_override_human_skip(self):
         r,row,cases=self.examples();old=cases[-1]
         review={**self.teacher(old,'skip'),'reviewer':'fixture','correctedText':'我来更新接口文档。'}

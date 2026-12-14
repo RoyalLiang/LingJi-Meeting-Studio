@@ -18,7 +18,7 @@ async function component(file,name,request=async()=>({})) {
     lazy:()=> 'Lazy',Suspense:'Suspense'
   };
   const jsx=(type,props)=>({type,props}),exports={};
-  const sandbox={exports,module:{exports},AbortController,document:{querySelector:()=>null},require:id=>id==='react'?react:id==='react/jsx-runtime'?{jsx,jsxs:jsx}:id==='../api'?{api:request,messageOf:error=>error.message}:new Proxy({},{get:(_target,key)=>String(key)})};
+  const sandbox={exports,module:{exports},AbortController,window:{addEventListener(){},removeEventListener(){},confirm(){return false;}},document:{querySelector:()=>null},require:id=>id==='react'?react:id==='react/jsx-runtime'?{jsx,jsxs:jsx}:id==='../api'?{api:request,messageOf:error=>error.message}:new Proxy({},{get:(_target,key)=>String(key)})};
   vm.runInNewContext(code,sandbox);
   return props=>{cursor=0;const tree=sandbox.module.exports[name](props);effects.splice(0).forEach(fn=>fn());return tree;};
 }
@@ -79,4 +79,49 @@ test('concurrent shared saves reuse the request and failed proxy writes retain t
   tree=h.render();assert.equal(nodes(tree).find(n=>n.type==='input'&&n.props.type==='password').props.value,'fixture-draft-secret');
   assert.match(words(nodes(tree).find(n=>n.props?.role==='alert')),/proxy_save_failed/);
   failed=false;await h.save();tree=h.render();assert.equal(writes.length,2);assert.equal(nodes(tree).find(n=>n.type==='input'&&n.props.type==='password').props.value,'');
+});
+
+test('settings keep one save action across hidden tabs and guard unsaved changes',async()=>{
+  const render=await component('SettingsPage.tsx','SettingsPage');
+  let closed=0,tab='models';
+  const props={boot:{canConfigure:true,providers:{}},updates:{},record:null,close(){closed++;},setTab(value){tab=value;}};
+  const renderTab=()=>nodes(render({...props,tab}));
+  let all=renderTab();
+  all.find(n=>n.props?.className==='settings-action-slot').props.ref('header');
+  all.find(n=>n.type==='NetworkSettings').props.onDirty('network',true);
+  tab='audio'; all=renderTab();
+  const provider=all.find(n=>n.type==='ProviderSettings');
+  assert.equal(provider.props.actionsTarget,'header');assert.equal(provider.props.otherDirty,true);
+  assert.equal(all.find(n=>n.type==='Lazy').props.actionsTarget,undefined);
+  all.find(n=>n.props?.className==='settings-back').props.onClick();
+  assert.equal(closed,0);
+  all.find(n=>n.type==='NetworkSettings').props.registerSave(async()=>{throw new Error('save failed');});
+  await assert.rejects(provider.props.beforeSave(),/save failed/);
+  assert.equal(tab,'models');
+  all.find(n=>n.type==='NetworkSettings').props.onDirty('network',false);
+  all=renderTab();
+  assert.equal(all.find(n=>n.type==='ProviderSettings').props.otherDirty,false);
+  all.find(n=>n.props?.className==='settings-back').props.onClick();
+  assert.equal(closed,1);
+});
+
+test('notes recover the unsaved draft on remount, block stale writes, and accept a newer external revision',async()=>{
+  const drafts=new Map(),saves=[];
+  const record={id:'meeting',notes:'initial',notesRevision:1};
+  const props={record,drafts,save:async (text,r)=>{saves.push([text,r]);return true;}};
+  const edit=await component('Notes.tsx','Notes');
+  const editor=tree=>nodes(tree).find(n=>n.type==='Lazy');
+  editor(edit(props)).props.onChange('my draft');
+  assert.equal(drafts.get(record.id).value,'my draft');
+  const reopen=await component('Notes.tsx','Notes');
+  let tree=reopen(props);
+  assert.equal(editor(tree).props.value,'my draft');
+  props.record={...record,notesRevision:2,notes:'other window'};tree=reopen(props);
+  const save=tree=>nodes(tree).find(n=>n.props?.className==='notes-save');
+  assert.equal(save(tree).props.disabled,true);save(tree).props.onClick();await tick();assert.deepEqual(saves,[]);
+  nodes(tree).find(n=>n.type==='Button'&&words(n).includes('保留草稿')).props.onClick();
+  tree=reopen(props);save(tree).props.onClick();await tick();tree=reopen(props);
+  assert.deepEqual(saves,[['my draft',2]]);assert.equal(drafts.size,0);assert.equal(save(tree).props.disabled,true);
+  props.record={...record,notesRevision:4,notes:'latest'};reopen(props);tree=reopen(props);
+  assert.equal(editor(tree).props.value,'latest');assert.equal(save(tree).props.disabled,true);
 });

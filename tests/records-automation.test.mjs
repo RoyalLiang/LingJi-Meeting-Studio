@@ -189,9 +189,11 @@ test('topic citations are validated and local/model jobs have separate identitie
 test('final minutes retry transient failures with a bounded delay and stop after three attempts', () => {
  const r=record();r.capture='completed';setAutomation(r,{enabled:true},1000);
  const first=queueAutomaticMinutes(r,'fixture',1000);first.status='failed';first.error='llm_timeout';
+ first.windowSplits={fixture:8192};first.synthesisInputBytes=16384;
  assert.equal(automaticMinutesAt(r,1001),16000);
  assert.equal(queueAutomaticMinutes(r,'fixture',15999),undefined);
  const second=queueAutomaticMinutes(r,'fixture',16000);assert.ok(second);second.status='failed';second.error='provider_rate_limited';
+ assert.deepEqual(second.windowSplits,{fixture:8192});assert.equal(second.synthesisInputBytes,16384);
  assert.equal(automaticMinutesAt(r,16001),46000);
  const third=queueAutomaticMinutes(r,'fixture',46000);assert.ok(third);third.status='failed';third.error='llm_timeout';
  assert.equal(automaticMinutesAt(r,999999),Infinity);

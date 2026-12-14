@@ -1,3 +1,4 @@
+import type {DirtyListener} from './SettingsPage';
 import {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, messageOf} from '../api';
 import {Button} from './ui';
@@ -5,7 +6,7 @@ import {Select} from './Select';
 import './NetworkSettings.css';
 
 type Settings = {mode:'system'|'manual'|'direct'; url:string; username:string; hasPassword:boolean};
-export function NetworkSettings({registerSave}:{registerSave:(save:(()=>Promise<void>)|null)=>void}) {
+export function NetworkSettings({onDirty,registerSave}:{onDirty?:DirtyListener;registerSave:(save:(()=>Promise<void>)|null)=>void}) {
   const [value,setValue]=useState<Settings|null>(null),[password,setPassword]=useState(''),[clearPassword,setClearPassword]=useState(false);
   const [dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const pending=useRef<Promise<void>|null>(null),passwordId=useId(),headingId=useId();
@@ -20,6 +21,7 @@ export function NetworkSettings({registerSave}:{registerSave:(save:(()=>Promise<
     }).catch(error=>{setError(messageOf(error));throw error;}).finally(()=>{pending.current=null;setBusy(false);});
     pending.current=operation;return operation;
   },[value,password,clearPassword,dirty]);
+  useEffect(()=>onDirty?.('network',dirty),[onDirty,dirty]);
   useEffect(()=>{registerSave(save);return()=>registerSave(null);},[registerSave,save]);
   return <section className="settings-section provider-settings-surface network-settings" aria-labelledby={headingId} aria-busy={busy||!value}>
     <section className="provider-module"><div className="provider-module-copy"><h3 id={headingId}>网络连接</h3></div><div className="provider-module-fields">

@@ -10,7 +10,7 @@ use pipeline::Pipeline;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc::{self, Receiver, SyncSender},
     Arc, Mutex,
 };
@@ -69,13 +69,34 @@ fn native_timeline_end(source: &serde_json::Value, samples: u64) -> u64 {
     (base + samples as f64 / 16.0).ceil() as u64
 }
 enum CaptureStream {
-    Device {stream:cpal::Stream,#[cfg(target_os="macos")] application:Option<applications::macos::Tap>},
+    Device {
+        stream: cpal::Stream,
+        #[cfg(target_os="macos")] application: Option<applications::macos::Tap>,
+        #[cfg(target_os="linux")] monitor: Option<(cpal::Host, cpal::DeviceId, std::time::Instant)>,
+    },
     #[cfg(target_os="windows")]
     Application(applications::windows::Capture),
 }
 impl CaptureStream {
     fn play(&self)->Result<(),String>{match self {Self::Device{stream,..}=>stream.play().map_err(|e|e.to_string()),#[cfg(target_os="windows")]Self::Application(_)=>Ok(())}}
-    fn check(&mut self)->Result<(),String>{match self {Self::Device{#[cfg(target_os="macos")]application,..}=>{#[cfg(target_os="macos")]if let Some(tap)=application{tap.refresh()?;}Ok(())},#[cfg(target_os="windows")]Self::Application(stream)=>stream.check()}}
+    fn check(&mut self, _rebuild: &AtomicBool) -> Result<(), String> {
+        match self {
+            #[cfg(target_os="macos")]
+            Self::Device { application: Some(tap), .. } => tap.refresh(),
+            #[cfg(target_os="linux")]
+            Self::Device { monitor: Some((host, previous, checked)), .. } => {
+                if checked.elapsed() >= Duration::from_secs(2) {
+                    *checked = std::time::Instant::now();
+                    let output = host.default_output_device().and_then(|device| device.id().ok());
+                    if output.as_ref() != Some(&*previous) { _rebuild.store(true, Ordering::Release); }
+                }
+                Ok(())
+            }
+            Self::Device { .. } => Ok(()),
+            #[cfg(target_os="windows")]
+            Self::Application(stream) => stream.check(),
+        }
+    }
 }
 
 fn audio_host(system: bool) -> Result<cpal::Host, String> {
@@ -99,20 +120,22 @@ fn system_device(host: &cpal::Host) -> Result<cpal::Device, String> {
     let output = host.default_output_device().ok_or("默认输出设备不可用")?;
     let sink = output.id().map_err(|e| e.to_string())?;
     let (sender, receiver) = mpsc::sync_channel(1);
+    let (cancel, registration) = futures::future::AbortHandle::new_pair();
     std::thread::spawn(move || {
         let result = (|| {
             let name = std::ffi::CString::new("Lingji system capture").unwrap();
             let client = pulseaudio::Client::from_env(name).map_err(|e| e.to_string())?;
             let sink = std::ffi::CString::new(sink.id()).map_err(|e| e.to_string())?;
-            let info = futures::executor::block_on(client.sink_info_by_name(sink))
-                .map_err(|e| e.to_string())?;
+            let request = futures::future::Abortable::new(client.sink_info_by_name(sink), registration);
+            let info = futures::executor::block_on(request)
+                .map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
             info.monitor_source_name.ok_or("默认输出没有监视音源".to_string())?
                 .into_string().map_err(|e| e.to_string())
         })();
         let _ = sender.send(result);
     });
     let monitor = receiver.recv_timeout(Duration::from_secs(3))
-        .map_err(|e| format!("查询系统音频超时或失败：{e}"))??;
+        .map_err(|e| { cancel.abort(); format!("查询系统音频超时或失败：{e}") })??;
     host.device_by_id(&cpal::DeviceId::new(cpal::HostId::PulseAudio, monitor))
         .ok_or("默认输出的监视音源不可用；不会自动改用麦克风".into())
 }
@@ -206,17 +229,79 @@ fn input_list(host: &cpal::Host) -> Result<Vec<Input>, String> {
 }
 
 // Keep a bounded queue while the processor catches up from a short CPU or disk stall.
-fn raw_input_channel() -> (SyncSender<Vec<f32>>, Receiver<Vec<f32>>) {
-    mpsc::sync_channel(256)
+// Bound by sample duration as well as callback count. Recycle common blocks
+// without waiting for the disk writer or taking a mutex on the success path.
+struct InputBlock {
+    samples: Vec<f32>,
+    available: Arc<AtomicUsize>,
+    recycle: SyncSender<Vec<f32>>,
+}
+impl std::ops::Deref for InputBlock {
+    type Target = [f32];
+    fn deref(&self) -> &[f32] { &self.samples }
+}
+impl Drop for InputBlock {
+    fn drop(&mut self) {
+        self.available.fetch_add(self.samples.len(), Ordering::Release);
+        if self.samples.capacity() <= 4096 {
+            self.samples.clear();
+            let _ = self.recycle.try_send(std::mem::take(&mut self.samples));
+        }
+    }
 }
 
-fn queue_input<T>(sender: &SyncSender<Vec<f32>>, data: &[T], error: &Mutex<Option<String>>, stop: &AtomicBool)
-where T: cpal::SizedSample, f32: FromSample<T> {
+struct InputSender {
+    frames: SyncSender<InputBlock>,
+    available: Arc<AtomicUsize>,
+    recycle: SyncSender<Vec<f32>>,
+    free: Receiver<Vec<f32>>,
+}
+
+fn input_queue(slots: usize, budget: usize) -> (InputSender, Receiver<InputBlock>) {
+    let (frames, receiver) = mpsc::sync_channel(slots);
+    let (recycle, free) = mpsc::sync_channel(64);
+    for _ in 0..16 { let _ = recycle.try_send(Vec::with_capacity(1024)); }
+    (InputSender { frames, available: Arc::new(AtomicUsize::new(budget)), recycle, free }, receiver)
+}
+
+fn device_input_queue(rate: u32, channels: u16) -> (InputSender, Receiver<InputBlock>) {
+    let budget = (u64::from(rate) * u64::from(channels) * 4).min(4_194_304);
+    input_queue(8192, budget as usize)
+}
+
+#[cfg(test)]
+fn raw_input_channel() -> (InputSender, Receiver<InputBlock>) { input_queue(256, 256 * 960) }
+
+impl InputSender {
+    fn enqueue(&self, data: impl ExactSizeIterator<Item=f32>) -> Result<(), ()> {
+        let count = data.len();
+        if count > 65_536 { return Err(()); }
+        // InputSender is single-producer (Receiver is !Sync). Drop can only
+        // increase the budget between the load and decrement.
+        if self.available.load(Ordering::Acquire) < count { return Err(()); }
+        self.available.fetch_sub(count, Ordering::AcqRel);
+        let mut samples = self.free.try_recv().unwrap_or_default();
+        samples.extend(data);
+        self.frames.try_send(InputBlock {
+            samples, available: self.available.clone(), recycle: self.recycle.clone(),
+        }).map_err(|_| ())
+    }
+
+    #[cfg(test)]
+    fn send(&self, data: Vec<f32>) -> Result<(), ()> { self.enqueue(data.into_iter()) }
+}
+
+fn queue_samples(sender: &InputSender, data: impl ExactSizeIterator<Item=f32>, error: &Mutex<Option<String>>, stop: &AtomicBool) {
     if stop.load(Ordering::Relaxed) { return; }
-    if data.len() > 65_536 || sender.try_send(data.iter().map(|x| f32::from_sample(*x)).collect()).is_err() {
+    if sender.enqueue(data).is_err() {
         *error.lock().unwrap() = Some("原生音频处理积压，已停止采集。请检查设备性能与本地存储，避免继续丢失音频。".into());
         stop.store(true, Ordering::Release);
     }
+}
+
+fn queue_input<T>(sender: &InputSender, data: &[T], error: &Mutex<Option<String>>, stop: &AtomicBool)
+where T: cpal::SizedSample, f32: FromSample<T> {
+    queue_samples(sender, data.iter().map(|x| f32::from_sample(*x)), error, stop);
 }
 
 fn handle_stream_error(event: cpal::Error, error: &Mutex<Option<String>>, stop: &AtomicBool, warned: &AtomicBool, rebuild: &AtomicBool) {
@@ -238,7 +323,7 @@ fn handle_stream_error(event: cpal::Error, error: &Mutex<Option<String>>, stop: 
 fn input_stream<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    sender: SyncSender<Vec<f32>>,
+    sender: InputSender,
     error: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
     rebuild: Arc<AtomicBool>,
@@ -265,7 +350,7 @@ fn send_packets(sender: &PacketQueue, packets: Vec<Vec<u8>>) -> Result<(), Strin
     Ok(())
 }
 
-fn finish_capture(packets: &PacketQueue, mut pipeline: Pipeline, frames: Receiver<Vec<f32>>, discard: bool) -> Result<(), String> {
+fn finish_capture(packets: &PacketQueue, mut pipeline: Pipeline, frames: Receiver<InputBlock>, discard: bool) -> Result<(), String> {
     if !discard {
         for data in frames.try_iter() { send_packets(packets, pipeline.push(&data)?)?; }
         send_packets(packets, pipeline.finish()?)?;
@@ -273,7 +358,7 @@ fn finish_capture(packets: &PacketQueue, mut pipeline: Pipeline, frames: Receive
     Ok(())
 }
 
-fn prepare_restart(sender: &PacketQueue, pipeline: &mut Pipeline, frames: Receiver<Vec<f32>>, attempts: usize) -> Result<(),String> {
+fn prepare_restart(sender: &PacketQueue, pipeline: &mut Pipeline, frames: Receiver<InputBlock>, attempts: usize) -> Result<(),String> {
     for data in frames.try_iter() { send_packets(sender,pipeline.push(&data)?)?; }
     send_packets(sender,pipeline.flush()?)?;
     if attempts>=3 { return Err("音频设备连续切换失败，请重新选择设备".into()); }
@@ -415,7 +500,7 @@ impl Captures {
                 let opened = (|| {
                 let application_target=if worker_kind=="display" {selected.as_deref().filter(|value|!matches!(*value,""|"default"|"system")).map(applications::Target::parse).transpose()?}else{None};
                 #[cfg(target_os="windows")]
-                if let Some(target)=application_target {return applications::windows::open(target,worker_error.clone(),worker_stop.clone(),armed.clone()).map(|(stream,frames,label)|(CaptureStream::Application(stream),frames,cpal::SupportedStreamConfig::new(2,48_000,cpal::SupportedBufferSize::Unknown,cpal::SampleFormat::F32),label));}
+                if let Some(target)=application_target {return applications::windows::open(target,worker_error.clone(),worker_stop.clone(),armed.clone(),rebuild.clone()).map(|(stream,frames,label)|(CaptureStream::Application(stream),frames,cpal::SupportedStreamConfig::new(2,48_000,cpal::SupportedBufferSize::Unknown,cpal::SampleFormat::F32),label));}
                 #[cfg(not(any(target_os="macos",target_os="windows")))]
                 if application_target.is_some(){return Err("此系统暂不支持按应用选择声音，请明确选择系统所有应用或麦克风。".into());}
                 let host = audio_host(worker_kind == "display")?;
@@ -429,6 +514,10 @@ impl Captures {
                     Vec::new()
                 };
                 let selected_input = if worker_kind=="microphone" {microphone_id(selected.as_deref(), &devices)?}else{None};
+                #[cfg(target_os="linux")]
+                let sink = if worker_kind == "display" {
+                    Some(host.default_output_device().ok_or("默认输出设备不可用")?.id().map_err(|e| e.to_string())?)
+                } else { None };
                 let device = if worker_kind == "display" {
                         #[cfg(target_os="macos")]
                         {if let Some(target)=application_target {let (device,tap,label)=applications::macos::Tap::open(&host,target)?;application=Some(tap);label_override=Some(label);Some(device)}else{Some(system_device(&host)?)}}
@@ -448,9 +537,9 @@ impl Captures {
                     device.default_input_config()
                 }
                 .map_err(|e| e.to_string())?;
-                let (raw, frames) = raw_input_channel();
                     #[cfg(target_os = "linux")]
                     let config = device.default_input_config().map_err(|e| e.to_string())?;
+                    let (raw, frames) = device_input_queue(config.sample_rate(), config.channels());
                     let stream_config = config.config();
                     // PulseAudio converts the server's native S24/S32/U8 format.
                     #[cfg(target_os = "linux")]
@@ -477,7 +566,11 @@ impl Captures {
                 if worker_stop.load(Ordering::Acquire) {
                     return Err("采集启动已取消".into());
                 }
-                let stream=CaptureStream::Device{stream,#[cfg(target_os="macos")]application};
+                let stream = CaptureStream::Device {
+                    stream,
+                    #[cfg(target_os="macos")] application,
+                    #[cfg(target_os="linux")] monitor: sink.map(|id| (host, id, std::time::Instant::now())),
+                };
                 stream.play()?;
                 let label = device
                     .description()
@@ -504,7 +597,7 @@ impl Captures {
                 };
                 if let Some(ready) = announced.take() { ready.send(Ok(label)).map_err(|_| "采集启动已取消")?; }
                 while !worker_stop.load(Ordering::Acquire) && !rebuild.load(Ordering::Acquire) {
-                    if let Err(message)=stream.check(){*worker_error.lock().unwrap()=Some(message);worker_stop.store(true,Ordering::Release);}
+                    if let Err(message)=stream.check(&rebuild){*worker_error.lock().unwrap()=Some(message);worker_stop.store(true,Ordering::Release);}
                     match frames.recv_timeout(Duration::from_millis(200)) {
                         Ok(data) => {
                                 pipeline.set_processing(processing.lock().unwrap().take());
@@ -513,7 +606,12 @@ impl Captures {
                                 send_packets(&packets,ready)?;
                             },
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(_) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            if !rebuild.load(Ordering::Acquire) && !worker_stop.swap(true, Ordering::AcqRel) {
+                                *worker_error.lock().unwrap() = Some("音频连接意外中断，请重新接入音源。".into());
+                            }
+                            break;
+                        }
                     }
                 }
                 drop(stream);
@@ -530,8 +628,8 @@ impl Captures {
                 return Ok::<(), String>(());
                 }
             })();
+            worker_stop.store(true, Ordering::Release);
             if let Err(message) = result {
-                worker_stop.store(true, Ordering::Release);
                 *worker_error.lock().unwrap() = Some(message.clone());
                 let _ = ready.send(Err(message));
             }
@@ -553,7 +651,9 @@ impl Captures {
 
     pub fn set_native_kind(&self, record_id: &str, kind: &str, enabled: bool) -> Result<(), String> {
         if !["display", "microphone"].contains(&kind) || record_id.len() != 36 { return Err("音源选择无效".into()); }
-        let mut intents = self.intents.lock().unwrap(); intents.insert((record_id.into(), kind.into()), enabled);
+        let mut intents = self.intents.lock().unwrap();
+        let key = (record_id.into(), kind.into());
+        if enabled { intents.remove(&key); } else { intents.insert(key, false); }
         if !enabled {
             let sessions: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
             for session in sessions.into_iter().filter(|session| session.kind == kind) {
@@ -572,6 +672,7 @@ impl Captures {
     pub fn refresh_native_pending(&self) {
         let sessions: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
         for session in sessions { if session.native_bound.load(Ordering::Acquire) {
+            if session.stop.load(Ordering::Acquire) && !session.native_pending.load(Ordering::Acquire) { continue; }
             match session.receiver.native_progress() {
                 Ok((_, receipt, _, _)) => {
                     session.native_purged.store(receipt.purged, Ordering::Release);
@@ -806,7 +907,7 @@ mod tests {
             queue_input(&sender, &[0.25f32, -0.25], &error, &stop);
             assert!(!stop.load(Ordering::Acquire), "recoverable {kind:?} must not disconnect system audio");
             assert!(error.lock().unwrap().is_none());
-            assert_eq!(receiver.try_recv().unwrap(), vec![0.25, -0.25]);
+            assert_eq!(receiver.try_recv().unwrap().samples, vec![0.25, -0.25]);
             assert!(warned.load(Ordering::Relaxed));
         }
     }
@@ -830,6 +931,20 @@ mod tests {
     }
 
     #[test]
+    fn device_queue_limits_duration_independently_of_callback_size() {
+        for (rate, frames) in [(48_000, 128), (96_000, 64)] {
+            let (sender, receiver) = device_input_queue(rate, 2);
+            let blocks = rate as usize * 4 / frames;
+            let values = vec![0.25; frames * 2];
+            for _ in 0..blocks { sender.enqueue(values.iter().copied()).unwrap(); }
+            assert!(sender.enqueue(values.iter().copied()).is_err());
+            drop(receiver.try_recv().unwrap());
+            sender.enqueue(values.iter().copied()).unwrap();
+            assert_eq!(receiver.try_iter().count(), blocks);
+        }
+    }
+
+    #[test]
     fn short_input_stall_retains_ordered_audio_without_stopping_capture() {
         let (sender, receiver) = raw_input_channel();
         let stop = AtomicBool::new(false);
@@ -844,7 +959,7 @@ mod tests {
         let blocks: Vec<_> = receiver.into_iter().collect();
         assert_eq!(blocks.len(), 96);
         for (index, block) in blocks.iter().enumerate() {
-            assert_eq!(block, &vec![index as f32; 256]);
+            assert_eq!(block.samples, vec![index as f32; 256]);
         }
     }
 
@@ -893,7 +1008,7 @@ mod tests {
         }
         assert!(stop.load(Ordering::Acquire));
         assert!(error.lock().unwrap().as_ref().unwrap().contains("已停止采集"));
-        assert_eq!(receiver.try_iter().collect::<Vec<_>>(), (0..256).map(|i| vec![i as f32]).collect::<Vec<_>>());
+        assert_eq!(receiver.try_iter().map(|block| block.samples.clone()).collect::<Vec<_>>(), (0..256).map(|i| vec![i as f32]).collect::<Vec<_>>());
     }
 
     #[test]

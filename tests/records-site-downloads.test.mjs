@@ -165,3 +165,18 @@ test('four-part repair versions retain download manifest and exact immutable rou
   let requested='';const response=await downloadRoute(new Request('https://rookiecode.com'+normalized.assets[0].href),env,async url=>{requested=url;return new Response('bytes');});
   assert.equal(response.status,200);assert.ok(requested.includes('/v0.3.34.1/Lingji-0.3.34.1-'));
 });
+
+test('download relay preserves multipart boundaries and never offers a range error as an installer', async () => {
+  const part = 'multipart/byteranges; boundary=lingji';
+  const multi = await downloadRoute(request({Range:'bytes=0-1,3-4'}),env,async()=>new Response('--lingji--',{status:206,headers:{'content-type':part,'content-length':''}}));
+  assert.equal(multi.headers.get('content-type'),part);
+  assert.equal(multi.headers.has('content-length'),false);
+  assert.equal(await multi.text(),'--lingji--');
+  for (const [method,status] of [['GET',416],['HEAD',200]]) {
+    let closed = false;
+    const upstream = new Response(new ReadableStream({cancel(){closed=true;}}),{status,headers:{'content-type':'application/xml','content-range':'bytes */8'}});
+    const result = await downloadRoute(request({},method),env,async()=>upstream);
+    assert.equal(result.status,status);assert.equal(result.body,null);assert.equal(closed,true);
+    if(status===416)assert.equal(result.headers.has('content-disposition'),false);
+  }
+});

@@ -11,8 +11,16 @@ const frame = value => typeof value === 'string' && value.length > 0 && value.le
 
 async function openSetup(root) {
   const path = join(root, 'opaque-account.key');
-  try { return await readFile(path, 'utf8'); }
+  const configured = process.env.RECORD_OPAQUE_SERVER_SETUP?.trim();
+  if (configured) opaque.server.getPublicKey(configured);
+  try {
+    const existing = (await readFile(path, 'utf8')).trim();
+    requireThat(!configured || existing === configured, 'account_setup_mismatch', 503);
+    return existing;
+  }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (configured) return configured;
+  requireThat(process.env.NODE_ENV !== 'production' && process.env.RECORD_REQUIRE_OPAQUE_SETUP !== 'true', 'account_setup_missing', 503);
   const temporary = path + '.' + randomUUID();
   try {
     await writeFile(temporary, opaque.server.createSetup(), { mode: 0o600, flag: 'wx' });
@@ -31,7 +39,11 @@ export async function createAccountAuth({ repo, auth, store, origin }) {
   async function remember(state) {
     const now = Date.now();
     const challenge = randomUUID();
-    await store.saveAuthChallenge(challenge, JSON.stringify(state), now, lifetime, maxChallenges);
+    // Reserve capacity for existing accounts. A synthetic login for a nonexistent
+    // user cannot authenticate and need not consume a durable challenge slot.
+    if (state.phase === 'finish' && !state.version && !state.registrationRecord) return challenge;
+    await store.saveAuthChallenge(challenge, JSON.stringify(state), now, lifetime,
+      state.version || state.upgrade ? maxChallenges : maxChallenges / 2);
     return challenge;
   }
 

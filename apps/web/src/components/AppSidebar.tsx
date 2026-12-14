@@ -10,7 +10,7 @@ import { Select } from './Select';
 import { SearchHighlights } from './SearchHighlights';
 import { Button } from './ui';
 
-export type WorkspacePage = 'overview' | 'meetings' | 'knowledge' | 'workspaces';
+export type WorkspacePage = 'overview' | 'meetings' | 'workspaces';
 type Props = {
   directories: WorkspaceDirectory[]; scope: string; records: RecordListItem[]; syncedCopies?: CopySummary[]; openSyncedCopy?: (copy: CopySummary) => void; recordId: string;
   page: WorkspacePage; extensionOpen: boolean; settingsOpen: boolean; voiceOpen?:boolean; starting?:boolean; open: boolean; disabled: boolean; canRecord: boolean;

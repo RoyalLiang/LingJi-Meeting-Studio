@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, readFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -21,6 +21,8 @@ import {
   queueHumanTraining,
   trainingStateId,
   learningWorkspace,
+  trainingWorkspace,
+  purgeLearningRecord,
   meetingFold,
 } from "../services/records/src/learning-worker.mjs";
 import {
@@ -427,7 +429,7 @@ test("approved human training publishes a new round and later feedback is inheri
             )
             .join("\n") + "\n",
         );
-        return { cases: original.cases, report: { trained: true } };
+        return { cases: original.cases, report: { trained: true, promotionAllowed:true } };
       },
     });
     assert.equal(called, 1);
@@ -548,6 +550,13 @@ test('unavailable learning service blocks preparation without changing the queue
     assert.equal(JSON.stringify((await f.repo.get(record.id)).learning),before);
     const status=await (await fetch(base+'/api/learning/status',{headers:{cookie}})).json();
     assert.equal(status.available,false);assert.equal(calls,1);
+    await processLearningRecord(f.repo,record.id,{learningPreparation:opts=>prepared(f.repo,opts)});
+    const data=await loadReviewRound(learningWorkspace(f.repo,record.id),"r001");
+    const saved=await fetch(base+"/api/records/"+record.id+"/learning/reviews",{method:"POST",
+      headers:{cookie,"X-CSRF-Token":boot.csrf,"Content-Type":"application/json"},
+      body:JSON.stringify({round:"r001",reviews:reviewed(data.cases)})});
+    assert.equal(saved.status,200);assert.equal(calls,1);
+    assert.ok((await trainingCorpus(f.repo,owner)).reviews.every(item=>Date.parse(item.reviewedAt)>0));
   } finally {if(app)await app.stop();else await f.repo.close();await rm(f.root,{recursive:true,force:true});}
 });
 
@@ -564,4 +573,129 @@ test('absent learning service defers queued work without retries or repeated wri
   assert.ok(saved.learning.retryAt>Date.now());assert.equal(saved.learning.attempts,0);
   assert.equal(saved.learning.status,'queued');assert.equal(probes,1);assert.equal(writes,1);
  }finally{await f.close();}
+});
+
+test("expired final leases fail explicitly and stale callbacks cannot take over",async()=>{
+  const f=await fixture();
+  try{
+    const record=await meeting(f.repo),id=trainingStateId(record.owner);
+    const exhausted={status:"running",attempts:3,fence:"expired",lease:Date.now()-1};
+    await f.repo.insert({kind:"learning-training",id,owner:record.owner,...exhausted});
+    await f.repo.change(record.id,r=>Object.assign(r.learning,exhausted));
+    await processLearningRecord(f.repo,record.id,{learningPreparation:()=>assert.fail("lease exhausted")});
+    await processLearningTraining(f.repo,record.owner,{learningTraining:()=>assert.fail("lease exhausted")});
+    for(const state of [(await f.repo.get(record.id)).learning,await f.repo.get(id)]){
+      assert.equal(state.status,"failed");assert.equal(state.error,"learning_lease_expired");
+      assert.equal(state.lease,undefined);assert.equal(state.fence,undefined);
+    }
+  }finally{await f.close();}
+});
+
+test("unreviewed meetings stay out of training and cleanup preserves unrelated feedback",async()=>{
+  const f=await fixture();
+  try{
+    const record=await meeting(f.repo),other=await meeting(f.repo);
+    for(const row of [record,other])await processLearningRecord(f.repo,row.id,{learningPreparation:opts=>prepared(f.repo,opts)});
+    const workspace=learningWorkspace(f.repo,record.id);
+    await saveReviews(workspace,"r001",reviewed(cases(await f.repo.get(record.id))));
+    assert.deepEqual((await trainingCorpus(f.repo,record.owner)).records.map(row=>row.id),[record.id]);
+    const shared=trainingWorkspace(f.repo,record.owner),dir=join(shared,"rounds/r001");
+    const a=await f.repo.get(record.id),b=await f.repo.get(other.id);
+    const rows=[...cases(a),...cases(b).map(row=>({...row,sample_id:"other-"+row.sample_id}))];
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,"records.json"),JSON.stringify({records:[a,b]}));
+    await writeFile(join(dir,"annotation-results.jsonl"),rows.map(JSON.stringify).join("\n"));
+    await saveReviews(shared,"r001",reviewed(rows));
+    const id=trainingStateId(a.owner);
+    await f.repo.insert({kind:"learning-training",id,owner:a.owner,status:"completed",lastTrainedRound:"r001",history:[{round:"r001",records:[{id:a.id},{id:b.id}]}]});
+    await f.repo.change(a.id,r=>{r.deleted=true;});
+    await purgeLearningRecord(f.repo,a);await purgeLearningRecord(f.repo,a);
+    await assert.rejects(readFile(join(workspace,"rounds/r001/records.json")),{code:"ENOENT"});
+    const remaining=await loadReviewRound(shared,"r001");
+    assert.equal(remaining.cases.length,2);assert.ok(remaining.cases.every(row=>row.reviewer&&row.source.recordId===b.id));
+    assert.equal((await f.repo.get(id)).lastTrainedRound,undefined);
+    assert.equal((await loadReviewRound(learningWorkspace(f.repo,b.id),"r001")).cases.length,2);
+  }finally{await f.close();}
+});
+
+test("retention fences training before cleanup and preserves other sources, symlinks and checkpoints",async()=>{
+  const f=await fixture();
+  try{
+    const first=await meeting(f.repo),other=await meeting(f.repo),owner=first.owner;
+    const workspace=trainingWorkspace(f.repo,owner),local=learningWorkspace(f.repo,first.id);
+    const input=join(workspace,"inputs","r001-"+randomUUID()),scratch=join(workspace,"intake-r001");
+    const outside=join(f.root,"other"),checkpoint=join(local,"rounds/r001/checkpoint/adapter");
+    for(const path of [input,scratch,checkpoint,outside])await mkdir(path,{recursive:true});
+    const data={records:[{id:first.id,title:"remove-me"},{id:other.id,title:"keep-me"}]};
+    const rows=[first,other].map(row=>JSON.stringify({recordId:row.id,note:row.id})).join("\n");
+    for(const dir of [input,scratch,outside])await writeFile(join(dir,"records.json"),JSON.stringify(data));
+    await writeFile(join(input,"reviews.jsonl"),rows);
+    await writeFile(join(input,"registry.json"),JSON.stringify({[first.id]:{},[other.id]:{}}));
+    await writeFile(join(local,"records.json"),"frozen");
+    await writeFile(join(local,"custom.json"),"keep");
+    await writeFile(join(checkpoint,"model.json"),"weights");
+    await symlink(outside,join(workspace,"rounds"),"dir");
+    const id=trainingStateId(owner);
+    await f.repo.insert({kind:"learning-training",id,owner,status:"running",fence:"active",records:[{id:first.id},{id:other.id}]});
+    await purgeLearningRecord(f.repo,{...first,deleted:true});
+    assert.equal(await readFile(join(local,"records.json"),"utf8"),"frozen");
+    await f.repo.change(first.id,row=>{row.deleted=true;});
+    await purgeLearningRecord(f.repo,{...first,owner:"other"});
+    assert.equal((await f.repo.get(id)).fence,"active");
+    await assert.rejects(purgeLearningRecord(f.repo,first),{code:"learning_unsafe_workspace"});
+    assert.equal((await f.repo.get(id)).status,"stale");
+    assert.equal((await f.repo.get(id)).fence,undefined);
+    await rm(join(workspace,"rounds"));
+    await purgeLearningRecord(f.repo,first);
+    await purgeLearningRecord(f.repo,first);
+    assert.equal(await readFile(join(checkpoint,"model.json"),"utf8"),"weights");
+    assert.equal(await readFile(join(local,"custom.json"),"utf8"),"keep");
+    assert.deepEqual(JSON.parse(await readFile(join(outside,"records.json"),"utf8")),data);
+    for(const dir of [input,scratch])assert.deepEqual(JSON.parse(await readFile(join(dir,"records.json"),"utf8")).records,[data.records[1]]);
+    assert.equal(JSON.parse(await readFile(join(input,"reviews.jsonl"),"utf8")).recordId,other.id);
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(join(input,"registry.json"),"utf8"))),[other.id]);
+  }finally{await f.close();}
+});
+
+for(const interrupted of [false,true])test("synthetic bridge blocks revoked upload, cleanup interruption="+interrupted,async()=>{
+  const {runLearningRound}=await import("../scripts/alpha-learning/run.mjs");
+  const f=await fixture();
+  try{
+    const record=await meeting(f.repo),workspace=trainingWorkspace(f.repo,record.owner),inputBundle=join(workspace,"inputs","r001-"+randomUUID());
+    const scratch=join(workspace,"intake-r001");
+    await mkdir(inputBundle,{recursive:true});await mkdir(scratch,{recursive:true});
+    await writeFile(join(scratch,"records.json"),"unrelated");
+    await writeFile(join(inputBundle,"records.json"),JSON.stringify({records:[record]}));
+    await writeFile(join(inputBundle,"registry.json"),JSON.stringify({[record.id]:{root:f.root}}));
+    await writeFile(join(inputBundle,"asr-candidates.jsonl"),"");
+    let revoked=false,cleanup=false;
+    const sent=[];
+    const executeCommand=async(command,args)=>{
+      assert.ok(args.includes("StrictHostKeyChecking=yes"));
+      if(command==="scp"){
+        sent.push(args.at(-2));
+        if(!revoked){revoked=true;await f.repo.change(record.id,r=>{r.deleted=true;});}
+      }
+      if(command==="ssh"&&args.at(-1).includes("rm -rf -- ")){
+        assert.match(args.at(-1),/test -f .*\.lingji-[a-f0-9-]{36}/);
+        cleanup=true;
+        if(interrupted)throw Error("simulated_disconnect");
+      }
+    };
+    await assert.rejects(runLearningRound({workspace,inputBundle,round:"r001",host:"fixture",remoteBase:"/fixture",executeCommand}),
+      interrupted?/simulated_disconnect/:/learning_approval_changed/);
+    assert.ok(revoked&&cleanup);
+    assert.equal(sent.some(path=>path.endsWith("records.json")||path.endsWith("asr-candidates.jsonl")),false);
+    assert.equal(await readFile(join(scratch,"records.json"),"utf8"),"unrelated");
+    const receipt=JSON.parse(await readFile(join(workspace,"rounds/r001/remote-cleanup.json"),"utf8"));
+    assert.equal(receipt.status,interrupted?"pending":"complete");
+  }finally{await f.close();}
+});
+
+test("bridge timeout is bounded before any transport is configured",async()=>{
+  const {learningBridge}=await import("../services/records/src/learning-worker.mjs");
+  const workspace=await mkdtemp(join(tmpdir(),"learning-timeout-"));
+  try{
+    await assert.rejects(learningBridge({workspace,round:"r001",host:"",remoteBase:"",timeoutMs:1}),{code:"learning_bridge_timeout"});
+  }finally{await rm(workspace,{recursive:true,force:true});}
 });

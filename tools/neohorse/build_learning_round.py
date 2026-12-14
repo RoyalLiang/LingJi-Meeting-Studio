@@ -6,7 +6,7 @@ import pathlib
 
 import build_dataset as ds
 from intent_inputs import NativeBudget, native_metadata
-from learning_data import build_cases, import_labels, datasets, jsonl, apply_corrections
+from learning_data import build_cases, import_labels, datasets, jsonl, apply_corrections, migrate_rule_reviews
 
 
 def main():
@@ -33,6 +33,7 @@ def main():
     teachers=jsonl(args.teachers) if args.teachers else []
     splits=ds.read_json(args.splits) if args.splits else None
     cases, manifest = build_cases(records,policy,budget,asr_rows,splits,args.per_record)
+    reviews=migrate_rule_reviews(cases,reviews,policy)
     asr_rows,reviews,superseded=apply_corrections(records,asr_rows,cases,reviews,budget)
     if superseded:
         cases,manifest=build_cases(records,policy,budget,asr_rows,splits,args.per_record)

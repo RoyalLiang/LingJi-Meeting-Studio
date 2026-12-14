@@ -208,7 +208,7 @@ test('deployment smoke verifies real snapshot reads and denies expiry/revocation
 });
 test('deployment recovers from a non-JSON 500 and confirms a committed final create before migrations',async t=>{
   const root=await mkdtemp(join(tmpdir(),'lingji-pages-deploy-'));t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(join(root,'apps/site'),{recursive:true});
-  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'test-secret',GITHUB_SHA:'b'.repeat(40),SITE_SESSION_SECRET:'local-session-secret-'.repeat(3),SHARE_TURNSTILE_SITE_KEY:'public-key',SHARE_TURNSTILE_SECRET_KEY:'check-secret',SITE_GITHUB_CLIENT_ID:'fixture-client-id',SITE_GITHUB_CLIENT_SECRET:'oauth-secret-'.repeat(4),PUBLISHER_GITHUB_ID:'123'},calls=[],commands=[];let creates=0,finalConfirmations=0;
+  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'test-secret',GITHUB_SHA:'b'.repeat(40),SITE_SESSION_SECRET:'local-session-secret-'.repeat(3),SHARE_TURNSTILE_SITE_KEY:'public-key',SHARE_TURNSTILE_SECRET_KEY:'check-secret',SITE_GITHUB_CLIENT_ID:'fixture-client-id',SITE_GITHUB_CLIENT_SECRET:'oauth-secret-'.repeat(4),PUBLISHER_GITHUB_ID:'123',PUBLISHER_GITHUB_LOGIN:'example-team'},calls=[],commands=[];let creates=0,finalConfirmations=0;
   const fetcher=async(url,options={})=>{
     const path=new URL(url).pathname;assert.doesNotMatch(path,/\/r2\//,'R2 must stay disabled');calls.push([options.method || 'GET',path]);
     if(!path.startsWith('/client/v4/')){
@@ -236,5 +236,16 @@ test('deployment recovers from a non-JSON 500 and confirms a committed final cre
   const receipt=await deployPublicSite({env,root,fetcher,run:async(...args)=>commands.push(args)});
   assert.equal(receipt.url,origin);assert.equal(receipt.sha,env.GITHUB_SHA);assert.equal(receipt.deploymentId,'deployment','verify the canonical production deployment, never the latest preview');assert.equal(commands.length,2);assert.equal(creates,3);assert.equal(finalConfirmations,1,'even the last failed create must be read back');
   assert.equal(commands[1][1].includes('--config'),false,'Pages uses the standard project config path');
-  const config=JSON.parse(await readFile(join(root,'apps/site/wrangler.jsonc'),'utf8'));assert.equal(config.d1_databases[0].database_id,'database-id');assert.equal(config.vars.LINGJI_SITE_ID,'lingji-public-site-v1');assert.equal(JSON.stringify(config).includes('test-secret'),false);assert.equal(JSON.stringify(config).includes(env.SITE_GITHUB_CLIENT_SECRET),false);assert.equal(config.vars.SHARE_TURNSTILE_SITE_KEY,'public-key');assert.equal(JSON.stringify(config).includes(env.SHARE_TURNSTILE_SECRET_KEY),false);assert.equal(JSON.stringify(config).includes(env.SITE_SESSION_SECRET),false);assert.equal(config.vars.PUBLIC_SITE_ORIGIN,'https://rookiecode.com');assert.equal('r2_buckets' in config,false);
+  const config=JSON.parse(await readFile(join(root,'apps/site/wrangler.jsonc'),'utf8'));assert.equal(config.d1_databases[0].database_id,'database-id');assert.equal(config.vars.PUBLISHER_GITHUB_LOGIN,'example-team');assert.equal(config.vars.LINGJI_SITE_ID,'lingji-public-site-v1');assert.equal(JSON.stringify(config).includes('test-secret'),false);assert.equal(JSON.stringify(config).includes(env.SITE_GITHUB_CLIENT_SECRET),false);assert.equal(config.vars.SHARE_TURNSTILE_SITE_KEY,'public-key');assert.equal(JSON.stringify(config).includes(env.SHARE_TURNSTILE_SECRET_KEY),false);assert.equal(JSON.stringify(config).includes(env.SITE_SESSION_SECRET),false);assert.equal(config.vars.PUBLIC_SITE_ORIGIN,'https://rookiecode.com');assert.equal('r2_buckets' in config,false);
+});
+
+test('publisher name may be configured but the immutable ID remains required',async()=>{
+  const env={...oauthEnv,PUBLISHER_GITHUB_LOGIN:'example-team'};
+  assert.equal(publishingConfigured({...env,PUBLISHER_GITHUB_ID:''}),false);
+  const {target,cookie}=await loginFlow(env);
+  assert.equal(target.searchParams.get('login'),'example-team');
+  const receive=id=>authentication(oauthRequest('/auth/callback?code=fixture&state='+target.searchParams.get('state'),cookie),env,async url=>
+    Response.json(url.endsWith('/access_token')?{access_token:'test',token_type:'bearer',scope:''}:{id,login:'example-team'}));
+  assert.equal((await receive(456)).status,401);
+  assert.equal((await receive(123)).status,303);
 });

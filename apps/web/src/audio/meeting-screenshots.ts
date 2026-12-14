@@ -10,13 +10,33 @@ function meaningfullyChanged(previous: Uint8ClampedArray | undefined, next: Uint
   return difference / (next.length / 4) >= 6;
 }
 
+async function encodeScreenshot(canvas:HTMLCanvasElement) {
+  const encode=(quality:number)=>new Promise<Blob>((resolve,reject)=>{
+    canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('当前画面无法编码。')),'image/jpeg',quality);
+  });
+  let blob=await encode(0.72);
+  if(blob.size>245760)blob=await encode(0.45);
+  if(blob.size>245760)throw new Error('当前画面过大，暂未保存。');
+  const reader=new FileReader();
+  return new Promise<string>((resolve,reject)=>{
+    reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+    reader.onerror=()=>reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
 export function useMeetingScreenshots(recordId: string | undefined, sessionId: string | undefined, enabled: boolean) {
   const [active, setActive] = useState(false), [picking, setPicking] = useState(false), [issue, setIssue] = useState('');
   const generation = useRef(0), stream = useRef<MediaStream | null>(null), interval = useRef<number | undefined>(undefined);
   const pending = useRef<Promise<void> | undefined>(undefined);
+  const player = useRef<HTMLVideoElement | null>(null);
+  const upload = useRef<AbortController | null>(null);
   const stopTrack = useCallback(() => {
     generation.current++;
     window.clearInterval(interval.current);
+    upload.current?.abort();
+    upload.current=null;
+    if(player.current){player.current.pause();player.current.srcObject=null;player.current=null;}
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
   }, []);
@@ -51,7 +71,7 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
       const track = chosen.getVideoTracks()[0];
       const surface = track?.getSettings().displaySurface;
       if (surface !== 'browser' && surface !== 'window') throw new Error('请选择飞书或 Chrome 会议窗口，或 Chrome 会议标签页。');
-      const video = document.createElement('video');
+      const video = player.current = document.createElement('video');
       video.muted = true;
       video.playsInline = true;
       video.srcObject = chosen;
@@ -78,18 +98,23 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
         if (generation.current !== current || video.readyState < 2 || !video.videoWidth ||
             track.readyState !== 'live' || track.muted || pending.current || performance.now() - savedAt < 15000) return;
         try {
-          const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
-          picture.width = Math.max(1, Math.round(video.videoWidth * scale));
-          picture.height = Math.max(1, Math.round(video.videoHeight * scale));
-          context.drawImage(video, 0, 0, picture.width, picture.height);
-          miniature.drawImage(picture, 0, 0, thumbnail.width, thumbnail.height);
+          miniature.drawImage(video, 0, 0, thumbnail.width, thumbnail.height);
           const next = miniature.getImageData(0, 0, thumbnail.width, thumbnail.height).data;
           if (!meaningfullyChanged(previous, next)) return;
-          let jpeg = picture.toDataURL('image/jpeg', 0.72).split(',')[1];
-          if (jpeg.length > 327680) jpeg = picture.toDataURL('image/jpeg', 0.45).split(',')[1];
-          if (jpeg.length > 327680) throw new Error('当前画面过大，暂未保存。');
-          const saved = await api<{full:boolean}>(`/records/${recordId}/screenshots`, 'POST', {sessionId, surface, jpeg, consent:true}, AbortSignal.timeout(6000));
+          const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+          const width=Math.max(1, Math.round(video.videoWidth * scale));
+          const height=Math.max(1, Math.round(video.videoHeight * scale));
+          if(picture.width!==width)picture.width=width;
+          if(picture.height!==height)picture.height=height;
+          context.drawImage(video, 0, 0, width, height);
+          const jpeg=await encodeScreenshot(picture);
+          if(generation.current!==current)return;
+          const controller=upload.current=new AbortController();
+          const timeout=window.setTimeout(()=>controller.abort(),6000);
+          const saved = await api<{full:boolean;accepted?:boolean}>(`/records/${recordId}/screenshots`, 'POST', {sessionId, surface, jpeg, consent:true}, controller.signal)
+            .finally(()=>{window.clearTimeout(timeout);if(upload.current===controller)upload.current=null;});
           if (generation.current !== current) return;
+          if(saved.accepted===false&&!saved.full)return;
           previous = next;
           savedAt = performance.now();
           setIssue(saved.full ? '已保存 24 张会议截图。' : '');

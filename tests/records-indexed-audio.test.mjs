@@ -51,3 +51,15 @@ test('lightweight summaries track public transcription across cold processing an
  await repo.change(record.id,r=>{r.transcription='processing';r.sources[0].asr={state:'failed',error:'synthetic_failure'};});chunk=audio(source,2);await repo.ingestAudio('owner',record.id,chunk.metadata,chunk.bytes);
  const complete=publicRecord(await repo.get(record.id)),list=(await repo.listSummaries('owner'))[0];assert.equal(complete.transcription,'blocked');assert.equal(list.transcription,complete.transcription);
 });
+
+test('duplicate audio preflight is read only even when another connection holds the writer lock',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {repo,root,record,source}=await fixture(t),first=audio(source,0);
+  await repo.ingestAudio('owner',record.id,first.metadata,first.bytes);
+  const writer=new DatabaseSync(join(root,'records.sqlite'));
+  writer.exec('BEGIN IMMEDIATE');
+  try {
+    const duplicate=await repo.ingestAudio('owner',record.id,first.metadata,first.bytes);
+    assert.equal(duplicate.watermark,0);
+  } finally {writer.exec('ROLLBACK');writer.close();}
+});

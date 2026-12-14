@@ -22,7 +22,8 @@ import './MobileWorkspace.css';
 
 export type MobilePage = 'record' | 'meetings' | 'account';
 type TranscriptLine = { id: string; speaker: string; startMs: number; text: string };
-type Entry = { id: string; title: string; at: number; saved?: MobileRecording; cloud?: CopySummary };
+type NoteDraft = { parent: string; notes: string };
+type Entry = { conflict?: boolean; peer?: string; id: string; title: string; at: number; saved?: MobileRecording; cloud?: CopySummary };
 const pages = [['record', '记录', Microphone], ['meetings', '会议', FileText], ['account', '我的', User]] as const;
 const playbackRates = [1, 1.25, 1.5, 2];
 const detailTabs = [['minutes', '纪要'], ['transcript', '原文'], ['notes', '手记']] as const;
@@ -37,10 +38,17 @@ const recordTitle = (entry: Entry) => (entry.saved || entry.cloud?.fromPhone)
 function combined(copies: CopySummary[], saved: MobileRecording[]): Entry[] {
   const savedById = new Map(saved.map(item => [item.id, item]));
   const matchedSaved = new Set<string>();
+  const peers = new Map<string, string[]>();
+  for (const copy of copies) {
+    const ids = peers.get(copy.sourceId) ?? [];
+    ids.push(copy.id);
+    peers.set(copy.sourceId, ids);
+  }
   const entries: Entry[] = copies.map(cloud => {
     const local = savedById.get(cloud.sourceId);
     if (local) matchedSaved.add(local.id);
-    return { ...cloud, cloud, saved: local };
+    const ids = peers.get(cloud.sourceId)!;
+    return { ...cloud, cloud, saved: local, conflict: ids.length > 1, peer: ids.length === 2 ? ids.find(id => id !== cloud.id) : undefined };
   });
   for (const item of saved) {
     if (!matchedSaved.has(item.id)) entries.push({ ...item, saved: item });
@@ -103,6 +111,7 @@ const RecordRow = memo(function RecordRow({ entry, opened, reveal, select, remov
         <span className="mobile-record-meta">
           <time dateTime={new Date(at).toISOString()}>{time.format(at)}</time>
           {entry.cloud?.workspace && <span>{entry.cloud.workspace.name}</span>}
+          {entry.conflict && <span>并行版本</span>}
           {entry.cloud?.pending && <span>待同步</span>}
         </span>
         <span className="mobile-record-duration">
@@ -118,22 +127,25 @@ const RecordCards = memo(function RecordCards({ entries, select, empty, remove }
   entries: Entry[]; select: (entry: Entry) => void; empty: string; remove?: (entry: Entry) => void;
 }) {
   const [opened, reveal] = useState<string | null>(null);
+  const [limit, setLimit] = useState(80);
   const groups = useMemo(() => {
     const days = new Map<string, Entry[]>();
-    for (const entry of [...entries].sort((a, b) => recordedAt(b) - recordedAt(a))) {
+    for (const entry of entries.slice(0, limit)) {
       const label = day.format(recordedAt(entry));
       const group = days.get(label);
       if (group) group.push(entry);
       else days.set(label, [entry]);
     }
     return [...days];
-  }, [entries]);
+  }, [entries, limit]);
   if (!entries.length) return <p className="mobile-empty">{empty}</p>;
   return <div className="mobile-record-groups">{groups.map(([label, items]) => <section key={label} aria-label={label}>
     <h2>{label}</h2>
     <ul className="mobile-record-list">{items.map(entry =>
       <RecordRow key={entry.id} entry={entry} opened={opened === entry.id} reveal={reveal} select={select} remove={remove}/>)}</ul>
-  </section>)}</div>;
+  </section>)}
+    {entries.length > limit && <Button variant="ghost" onClick={() => setLimit(n => n + 80)}>显示更多会议</Button>}
+  </div>;
 });
 
 type PlayerHandle = { playAt: (seconds: number) => void };
@@ -155,7 +167,9 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
   const speed = playbackRates[rateIndex];
   const [audioLoading, setAudioLoading] = useState(false);
   const loading = useRef<AbortController | null>(null);
-  useEffect(() => () => loading.current?.abort(), []);
+  const seekTimer = useRef(0);
+  const [seeking, setSeeking] = useState<number>();
+  useEffect(() => () => { loading.current?.abort(); clearTimeout(seekTimer.current); }, []);
   useEffect(() => {
     const element = player.current;
     if (!audio || !element) return;
@@ -172,15 +186,18 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
   }, [audio, onError]);
 
   const playLocal = useCallback(async (seconds = 0, resume = true) => {
+    clearTimeout(seekTimer.current);
+    setSeeking(undefined);
+    loading.current?.abort();
     const element = player.current, current = playbackRange.current;
     if (element && Number.isFinite(element.duration) && seconds >= current.start &&
         (seconds < current.end || (!current.more && seconds === current.end))) {
+      setAudioLoading(false);
       element.currentTime = Math.max(0, Math.min(seconds - current.start, element.duration));
       setPosition(current.start + element.currentTime);
       if (resume) void element.play().catch(() => onError('无法播放录音，请重试'));
       return;
     }
-    loading.current?.abort();
     element?.pause();
     const controller = new AbortController();
     loading.current = controller;
@@ -252,8 +269,13 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
         <div aria-hidden="true" className="mobile-player-rail">
           <span style={{ width: `${duration ? Math.min(100, position / duration * 100) : 0}%` }}/>
         </div>
-        <input type="range" aria-label="回听进度" min={0} max={duration || saved.seconds} step={0.1} value={position}
-          aria-valuetext={clock(Math.floor(position))} disabled={!audio || !duration} onChange={event => { void playLocal(Math.max(0, Math.min(event.currentTarget.valueAsNumber, duration - 1 / 16000)), playing); }}/>
+        <input type="range" aria-label="回听进度" min={0} max={duration || saved.seconds} step={0.1} value={seeking ?? position}
+          aria-valuetext={clock(Math.floor(seeking ?? position))} disabled={!audio || !duration} onChange={event => {
+            const to = Math.max(0, Math.min(event.currentTarget.valueAsNumber, duration - 1 / 16000));
+            setSeeking(to);
+            clearTimeout(seekTimer.current);
+            seekTimer.current = window.setTimeout(() => void playLocal(to, playing), 120);
+          }}/>
       </div>
       <button type="button" className="mobile-player-rate" data-adjusted={rateIndex !== 0} aria-label={`播放速度 ${speed} 倍，点按切换`} onClick={() => {
         const next = (rateIndex + 1) % playbackRates.length;
@@ -280,6 +302,7 @@ const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlig
         setMargin(previous => Math.abs(previous - next) < 1 ? previous : next);
       });
     };
+    setMargin(list.getBoundingClientRect().top + window.scrollY);
     const observer = new ResizeObserver(measure);
     for (let node: HTMLElement | null = list; node?.parentElement; node = node.parentElement) {
       for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) observer.observe(sibling);
@@ -298,7 +321,7 @@ const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlig
     if (!highlight) return;
     const index = lines.findIndex(line => line.id === highlight);
     if (index >= 0) virtualizer.scrollToIndex(index, { align: 'center' });
-  }, [highlight, lines, virtualizer]);
+  }, [highlight, lines, virtualizer, margin]);
   return <div ref={listRef} className="mobile-transcript-virtual" style={{ height: virtualizer.getTotalSize() }}>
     {virtualizer.getVirtualItems().map(item => {
       const line = lines[item.index];
@@ -315,7 +338,8 @@ const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlig
   </div>;
 });
 
-function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncStatus }: {
+function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncStatus, drafts }: {
+  drafts: Map<string, NoteDraft>;
   syncStatus?: string;
   send?: (entry: MobileRecording) => ReactNode;
   entry: Entry; back: () => void; read: (id: string) => Promise<MeetingCopy | null>; play: ReadPlayback;
@@ -326,7 +350,15 @@ function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncSta
   const [readFailed, setReadFailed] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
   const playerRef = useRef<PlayerHandle>(null);
-  const [draft, setDraft] = useState<string | null>(null);
+  const sourceId = entry.cloud?.sourceId ?? entry.id;
+  const [draft, setDraft] = useState<NoteDraft | null>(drafts?.get(sourceId) ?? null);
+  const outdated = Boolean(draft && draft.parent !== entry.cloud?.id);
+  function editDraft(value: NoteDraft | null) {
+    if (value) drafts.set(sourceId, value);
+    else drafts.delete(sourceId);
+    setDraft(value);
+    setSavedNotice('');
+  }
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [error, setError] = useState('');
@@ -340,6 +372,8 @@ function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncSta
   useEffect(() => {
     if (!entry.cloud) return;
     let active = true;
+    setCopy(undefined);
+    setReadFailed(false);
     void read(entry.cloud.id).then(value => {
       if (!active) return;
       if (value) setCopy(value);
@@ -357,8 +391,9 @@ function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncSta
     setSavedNotice('');
     try {
       await saveAnnotations(entry.cloud.id, changes);
+      if (notesChanged && drafts.get(sourceId) === draft) drafts.delete(sourceId);
       if (mounted.current) {
-        setCopy(current => current && { ...current, ...changes });
+        if (!changes.mergeParent) setCopy(current => current && { ...current, ...changes });
         if (notesChanged) setDraft(null);
         setSavedNotice('已加密保存');
       }
@@ -414,7 +449,7 @@ function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncSta
         </section>}
         {minutes.actions.length > 0 && <section className="mobile-detail-group"><h2>待跟进</h2>
           {minutes.actions.map((item, i) => <label className="mobile-card mobile-action" key={i}>
-          <input type="checkbox" checked={copy?.completed?.includes(i) ?? false} disabled={saving} onChange={event => {
+          <input type="checkbox" checked={copy?.completed?.includes(i) ?? false} disabled={saving || Boolean(draft)} onChange={event => {
             if (!copy) return;
             const completed = (copy.completed || []).filter(index => index !== i);
             if (event.target.checked) completed.push(i);
@@ -441,12 +476,22 @@ function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncSta
     {tab === 'notes' && <>
       {copy && <form className="mobile-card mobile-notes-editor" onSubmit={event => {
         event.preventDefault();
-        if (draft !== null) void save({ notes: draft, completed: copy.completed }, true);
+        if (draft && !outdated) void save({ notes: draft.notes, completed: copy.completed }, true);
       }}>
+        {entry.peer && !draft && <Button type="button" variant="secondary" disabled={saving}
+          onClick={() => void save({notes: copy.notes, mergeParent: entry.peer})}>合并两份手记，保留当前标题</Button>}
         <label htmlFor="mobile-meeting-notes">会议手记</label>
-        <textarea id="mobile-meeting-notes" placeholder="记下你的想法" maxLength={100_000} value={draft ?? copy.notes}
-          disabled={saving} onChange={event => setDraft(event.target.value)}/>
-        <Button type="submit" variant="primary" disabled={saving || draft === null || draft === copy.notes}>保存手记</Button>
+        {outdated && <div role="alert">
+          <p>其他设备已更新这份手记。请核对最新内容。</p>
+          <blockquote style={{ whiteSpace: 'pre-wrap' }}>{copy.notes || '空白手记'}</blockquote>
+          <Button type="button" variant="ghost" onClick={() => editDraft(null)}>使用最新版本</Button>
+          <Button type="button" variant="secondary" onClick={() => {
+            if (draft && entry.cloud) editDraft({ ...draft, parent: entry.cloud.id });
+          }}>以当前草稿继续编辑</Button>
+        </div>}
+        <textarea id="mobile-meeting-notes" placeholder="记下你的想法" maxLength={100_000} value={draft?.notes ?? copy.notes}
+          disabled={saving} onChange={event => editDraft(event.target.value === copy.notes ? null : { parent: draft?.parent ?? entry.cloud!.id, notes: event.target.value })}/>
+        <Button type="submit" variant="primary" disabled={saving || outdated || !draft || draft.notes === copy.notes}>保存手记</Button>
       </form>}
       {entry.saved?.marks.length ? <section className="mobile-detail-group"><h2>录音重点</h2>
         <ul className="mobile-record-list">{entry.saved.marks.map(mark => <li className="mobile-card" key={mark}><button className="mobile-time-link" type="button"
@@ -480,12 +525,13 @@ export function MobileWorkspace({
   copies: CopySummary[]; saved: MobileRecording[]; hidden: ReadonlySet<string>; recorder: ReactNode; account: (logout: ReactNode, storage: ReactNode) => ReactNode;
   read: (id: string) => Promise<MeetingCopy | null>;
   play: ReadPlayback;
-  search: (query: string) => Promise<CopySummary[]>;
+  search: (query: string, signal?: AbortSignal) => Promise<CopySummary[]>;
   saveAnnotations: (parent: string, changes: MeetingAnnotations) => Promise<string>;
   deleteLocal?: (id: string, keepCloudVisible?: boolean) => Promise<void>;
   syncProgress?: { id: string; status: string };
   direct?: { enabled: boolean; change: (enabled: boolean) => void; send: (entry: MobileRecording) => ReactNode };
 }) {
+  const drafts = useMemo(() => new Map<string, NoteDraft>(), [email, unlocked]);
   const [detail, setDetail] = useState<Entry | null>(null);
   const [query, setQuery] = useState('');
   const [space, setSpace] = useState('');
@@ -529,10 +575,11 @@ export function MobileWorkspace({
     setMatches(null);
     if (!searchTerm || page !== 'meetings' || !unlocked) return;
     let active = true;
-    const timer = window.setTimeout(() => void search(searchTerm).then(items => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void search(searchTerm, controller.signal).then(items => {
       if (active) setMatches(items);
     }).catch(() => { if (active) setMatches(copies.filter(item => item.title.toLowerCase().includes(searchTerm))); }), 170);
-    return () => { active = false; clearTimeout(timer); };
+    return () => { active = false; controller.abort(); clearTimeout(timer); };
   }, [searchTerm, copies, page, unlocked, search]);
   const entries = useMemo(() => combined(copies, saved), [copies, saved]);
   const opened = detail && (entries.find(item => detail.cloud ? item.id === detail.id : item.saved?.id === detail.saved?.id)
@@ -563,11 +610,11 @@ export function MobileWorkspace({
         <h1>{page === 'record' ? '记录' : page === 'meetings' ? '会议记录' : '个人中心'}</h1></div>
       <span className="mobile-sync-pill" data-offline={!online}>
         {!online ? <WifiSlash size={14} aria-hidden="true"/> : <i aria-hidden="true"/>}
-        {!online ? '离线' : unlocked ? automatic ? '自动同步' : '手动同步' : '连接中'}
+        {!online ? '离线' : unlocked ? automatic ? '会议自动同步' : '会议手动同步' : '连接中'}
       </span>
     </header>
     {recorder}
-    {page === 'meetings' && (opened ? <MobileMeeting key={opened.saved?.id || opened.cloud?.sourceId || opened.id} entry={opened}
+    {page === 'meetings' && (opened ? <MobileMeeting drafts={drafts} key={opened.saved?.id || opened.cloud?.sourceId || opened.id} entry={opened}
           syncStatus={syncProgress?.id === opened.saved?.id ? syncProgress?.status : undefined}
           back={() => setDetail(null)} read={read} play={play} send={direct?.send} saveAnnotations={async (parent, changes) => {
             const id = await saveAnnotations(parent, changes);
@@ -583,7 +630,7 @@ export function MobileWorkspace({
           {[{ id: '', name: '全部' }, { id: 'personal', name: '个人空间' }, ...workspaces].map(item =>
             <button type="button" key={item.id} aria-pressed={space === item.id} onClick={() => setSpace(item.id)}>{item.name}</button>)}
         </div>}
-        <RecordCards entries={visibleEntries} select={select} empty={searchTerm || space ? '没有匹配的会议' : '暂无已同步会议'}
+        <RecordCards key={JSON.stringify([space, searchTerm])} entries={visibleEntries} select={select} empty={searchTerm || space ? '没有匹配的会议' : '暂无已同步会议'}
           remove={deleteLocal && chooseRemoval}/>
     </section>)}
     {page === 'account' && <>
@@ -613,19 +660,19 @@ export function MobileWorkspace({
       <section className="mobile-account-section" aria-labelledby="mobile-preferences">
         <h2 id="mobile-preferences">偏好</h2>
         <div className="mobile-account-group">
-        <div><ArrowClockwise size={17} aria-hidden="true"/><span id="mobile-sync-preference">自动同步会议与纪要</span>
+        <div><ArrowClockwise size={17} aria-hidden="true"/><label id="mobile-sync-preference" htmlFor="mobile-sync-preference-switch">自动同步会议与纪要</label>
           <MobileSwitch labelId="mobile-sync-preference" disabled={!unlocked} checked={automatic} change={setAutomatic}/></div>
 
         {direct && <div><Link size={17} aria-hidden="true"/><label id="mobile-direct-preference" htmlFor="mobile-direct-preference-switch">录完后手动配对直传</label>
           <MobileSwitch labelId="mobile-direct-preference" disabled={recording} checked={direct.enabled} change={direct.change}/></div>}
-        <div><Moon size={17} aria-hidden="true"/><span id="mobile-theme-preference">深色外观</span>
+        <div><Moon size={17} aria-hidden="true"/><label id="mobile-theme-preference" htmlFor="mobile-theme-preference-switch">深色外观</label>
           <MobileSwitch labelId="mobile-theme-preference" checked={dark} change={checked => {
           const value = checked ? 'dark' : 'light';
           document.documentElement.dataset.theme = value;
           try { localStorage.setItem('meeting-theme', value); } catch {}
           document.dispatchEvent(new Event('meeting:theme'));
         }}/></div>
-        <div><SquaresFour size={17} aria-hidden="true"/><span id="mobile-transparency-preference">降低透明度</span>
+        <div><SquaresFour size={17} aria-hidden="true"/><label id="mobile-transparency-preference" htmlFor="mobile-transparency-preference-switch">降低透明度</label>
           <MobileSwitch labelId="mobile-transparency-preference" checked={opaque} change={checked=>{setOpaque(checked);setReducedTransparency(checked);}}/>
         </div>
         </div>
@@ -673,7 +720,7 @@ export function MobileWorkspace({
     </>}
     {removing && <MobileSheet title={sheet === 'local-storage' ? '移除本机回听副本？' : '移除本机记录？'} showClose={false} closeDisabled={removeBusy} close={() => setRemoving(undefined)}>
       <p className="mobile-remove-title">{removing.title}</p>
-      <p className="mobile-sheet-note">此设备上的回听副本将被移除。云端及待同步副本会保留。</p>
+      <p className="mobile-sheet-note">仅移除此设备的副本。未发送的直传录音需先发送到电脑。</p>
       {removeError && <p role="alert">{removeError}</p>}
       <div className="mobile-sheet-actions mobile-sheet-paired">
         <Button data-autofocus disabled={removeBusy} onClick={() => setRemoving(undefined)}>取消</Button>

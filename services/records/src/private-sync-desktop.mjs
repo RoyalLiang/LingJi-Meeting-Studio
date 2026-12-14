@@ -1,5 +1,5 @@
 import { DomainError, requireThat } from '../../../packages/records/src/record.mjs';
-import { SYNC_PAGE_BYTES } from './private-sync-store.mjs';
+import { SYNC_PAGE_BYTES, LARGE_SYNC_BYTES } from './private-sync-store.mjs';
 import { randomUUID } from 'node:crypto';
 import { link, readFile, rm, writeFile } from 'node:fs/promises';
 import { hostname, release } from 'node:os';
@@ -21,18 +21,20 @@ const routes = new Map([
   ['live-receipts', new Set(['GET', 'POST'])],
   ['vault', new Set(['GET', 'PUT'])],
   ['delta', new Set(['GET', 'POST'])],
+  ['import-claim', new Set(['POST'])],
+  ['delta-large', new Set(['GET', 'POST'])],
   ['pair/close', new Set(['POST'])],
   ['pair/start', new Set(['POST'])],
   ['pair/exchange', new Set(['POST'])],
   ['direct/ice', new Set(['POST'])],
 ]);
 
-async function jsonResponse(response) {
+async function jsonResponse(response, limit = SYNC_PAGE_BYTES) {
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body ?? []) {
     size += chunk.byteLength;
-    requireThat(size <= SYNC_PAGE_BYTES + 4096, 'sync_response_too_large', 502);
+    requireThat(size <= limit + 4096, 'sync_response_too_large', 502);
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
@@ -70,7 +72,7 @@ export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetc
     const cookie = upstream.headers.getSetCookie().map(value => value.split(';')[0]).find(value => value.startsWith('record_session='));
     requireThat(cookie && typeof data.csrf === 'string' && typeof data.email === 'string', 'sync_sign_in_failed', 502);
     requireThat(generation === current, 'sync_account_changed', 409);
-    session = { cookie, csrf: data.csrf, email: data.email };
+    session = { cookie, csrf: data.csrf, email: data.email, renewAt: Date.now() + 86400000 };
     return { email: data.email, companion: origin };
   }
   async function remote(path, method, body, auth, traceId) {
@@ -129,13 +131,28 @@ export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetc
       requireThat(upgrade || routes.get(route)?.has(req.method), 'not_found', 404);
       const auth = session;
       requireThat(auth, 'sync_sign_in_required', 401);
+      if (Date.now() >= auth.renewAt && !upgrade) {
+        auth.refresh ??= (async () => {
+          const response = await remote('/api/private-sync/mobile-session', 'POST', {}, auth);
+          if (session !== auth) throw new DomainError('sync_account_changed', 409);
+          if (response.status === 401) session = undefined;
+          const fresh = await jsonResponse(response);
+          const cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).find(value => value.startsWith('record_session='));
+          requireThat(response.ok && cookie && fresh.email === auth.email && typeof fresh.csrf === 'string',
+            'sync_sign_in_required', response.status === 401 ? 401 : 502);
+          if (session !== auth) throw new DomainError('sync_account_changed', 409);
+          Object.assign(auth, {cookie, csrf:fresh.csrf, renewAt:Date.now()+86400000});
+        })().finally(() => { auth.refresh = null; });
+        await auth.refresh;
+      }
+      const pageLimit = route === 'delta-large' ? LARGE_SYNC_BYTES : SYNC_PAGE_BYTES;
       const body = req.method === 'GET' || (req.method === 'DELETE' && (route === 'audio' || route.startsWith('live-audio')))
-        ? null : await readBody(req, upgrade ? 8192 : SYNC_PAGE_BYTES);
+        ? null : await readBody(req, upgrade ? 8192 : pageLimit);
       const current = generation;
       const upstream = await remote(path + url.search, req.method, body, auth, res?.getHeader?.('X-Record-Trace'));
       if (session !== auth) throw new DomainError('sync_account_changed', 409);
       if (upstream.status === 401 && !upgrade) session = undefined;
-      const data = await jsonResponse(upstream);
+      const data = await jsonResponse(upstream, pageLimit);
       if (upstream.ok && upgrade && body.step === 'finish') {
         send(res, 200, startSession(upstream, data, current));
         return;

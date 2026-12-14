@@ -177,10 +177,21 @@
   }
 }
 
+/* Keep the element above the modal surface from compositing a second backdrop. */
+.modal.liquid-material > header, .app-shell .liquid-rail {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.webview2 .liquid-material, .webview2 .modal > header {
+  background: var(--liquid-solid, var(--bg)) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* 5-Level Accessibility Gates (Always win over desktop glass overrides) */
 @media (prefers-reduced-transparency: reduce) {
-  :root .liquid-material:not(.studio-page-tools),
-  .app-shell .liquid-material:not(.studio-page-tools) {
+  :root .liquid-material,
+  .app-shell .liquid-material {
     background: var(--liquid-solid) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
@@ -189,8 +200,8 @@
   }
 }
 
-:root[data-studio-opaque] .liquid-material:not(.studio-page-tools),
-:root[data-studio-opaque] .app-shell .liquid-material:not(.studio-page-tools) {
+:root[data-studio-opaque] .liquid-material,
+:root[data-studio-opaque] .app-shell .liquid-material {
   background: var(--liquid-solid) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -214,8 +225,8 @@
     --lg-rim-outer: rgba(255, 255, 255, 0.46);
     --lg-menu-edge: inset 0 1px 0 var(--lg-rim-top), 0 0 0 1px var(--lg-rim-outer);
   }
-  :root .liquid-material:not(.studio-page-tools),
-  :root:has(.app-shell) .liquid-material:not(.studio-page-tools) {
+  :root .liquid-material,
+  :root:has(.app-shell) .liquid-material {
     background: var(--liquid-solid) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
@@ -225,8 +236,8 @@
 }
 
 @media (forced-colors: active) {
-  :root .liquid-material:not(.studio-page-tools),
-  :root:has(.app-shell) .liquid-material:not(.studio-page-tools) {
+  :root .liquid-material,
+  :root:has(.app-shell) .liquid-material {
     background: Canvas !important;
     color: CanvasText !important;
     border: 1px solid CanvasText !important;

@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createProxyDispatcher, createProxyResolver, installNetworkProxy, networkAgent, parseMacProxy, parseWindowsProxy, parseLinuxProxy, proxySettings, saveProxySettings } from '../services/records/src/network-proxy.mjs';
+import { bypassProxy, createProxyDispatcher, createProxyResolver, installNetworkProxy, networkAgent, parseMacProxy, parseWindowsProxy, parseLinuxProxy, proxySettings, saveProxySettings } from '../services/records/src/network-proxy.mjs';
 
 async function root(t) { const value = await mkdtemp(join(tmpdir(), 'lingji-proxy-')); t.after(() => rm(value, {recursive:true,force:true})); return value; }
 async function listen(t, server) { server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => { server.closeAllConnections?.(); server.close(); }); return server.address().port; }
@@ -22,7 +22,10 @@ test('proxy settings default to system, mask secrets and preserve passwords only
   assert.equal(saved.password, undefined); assert.equal(saved.hasPassword, true);
   if(process.platform!=='win32') assert.equal((await stat(join(directory,'network-proxy.json'))).mode & 0o777, 0o600);
   await saveProxySettings(directory, {...saved,password:''});
-  assert.equal(JSON.parse(await readFile(join(directory,'network-proxy.json'))).password,'secret');
+  const stored=await readFile(join(directory,'network-proxy.json'),'utf8');
+  assert.equal(stored.includes('secret'),false);
+  assert.equal(typeof JSON.parse(stored).password.sealed,'string');
+  assert.equal(new URL(await createProxyResolver(directory)('https://provider.example')).password,'secret');
   await saveProxySettings(directory, {...saved,password:'new-draft',clearPassword:true});
   assert.equal((await proxySettings(directory)).hasPassword,false);
   await saveProxySettings(directory, {...saved,password:'',url:'socks5://127.0.0.1:1081'});
@@ -109,6 +112,39 @@ test('PAC uses the complete request path and tries its configured fallback proxi
   assert.equal(connected,1);
 });
 
+test('a PAC session reuses connections across paths, reloads after invalidation and closes twice',async t=>{
+  let opened=0,loads=0;
+  const destination=http.createServer((req,res)=>res.end(req.url));
+  destination.on('connection',()=>opened++);
+  const port=await listen(t,destination);
+  const config=http.createServer((_,res)=>{loads++; res.end('function FindProxyForURL(url){return "DIRECT";}');});
+  const pacPort=await listen(t,config);
+  const dispatcher=createProxyDispatcher(async()=>'pac+http://127.0.0.1:'+pacPort+'/proxy.pac');
+  t.after(()=>dispatcher.destroy());
+  const request=async i=>{const path='/audio/'+i+'?revision='+i;assert.equal(await(await fetch('http://127.0.0.1:'+port+path,{dispatcher})).text(),path);};
+  for(let i=0;i<36;i++)await request(i);
+  assert.equal(loads,1);
+  assert.ok(opened<8,'paths sharing one route should reuse a connection pool');
+  dispatcher.invalidate();
+  await request(36);
+  assert.equal(loads,2);
+  await Promise.all([dispatcher.close(),dispatcher.close()]);
+});
+
+test('a dispatcher can abort an unfinished request during graceful shutdown',async t=>{
+  const destination=http.createServer((_,res)=>res.write('pending'));
+  const port=await listen(t,destination);
+  const dispatcher=createProxyDispatcher(async()=>'');
+  const response=await fetch('http://127.0.0.1:'+port+'/',{dispatcher});
+  const body=assert.rejects(response.text());
+  let timedOut=false;
+  const safety=setTimeout(()=>{timedOut=true;destination.closeAllConnections();},2000);
+  try{
+    await Promise.all([dispatcher.close(),dispatcher.destroy(),body]);
+    assert.equal(timedOut,false);
+  }finally{clearTimeout(safety);}
+});
+
 test('native update tunnel follows proxy settings and keeps its credential away from the upstream', async t => {
   const directory=await root(t),destination=net.createServer(socket=>socket.pipe(socket)),port=await listen(t,destination);
   const proxy=http.createServer();let target,credential;
@@ -140,4 +176,31 @@ test('proxy resolution reports a safe DNS category without leaking addresses',as
   t.after(()=>dispatcher.destroy());
   await assert.rejects(fetch('https://provider.invalid/',{dispatcher}),error=>
     error.cause?.code==='proxy_dns_failed' && !String(error.cause).includes('sensitive'));
+});
+
+test('NO_PROXY handles exact domains and IPv4/IPv6 subnets, with bounded system retries', async t => {
+  const settings={bypass:['intranet.example','10.8.0.0/16','2001:db8::/32']};
+  assert.equal(bypassProxy(new URL('https://doc.intranet.example/'),settings),true);
+  assert.equal(bypassProxy(new URL('https://unrelatedintranet.example/'),settings),false);
+  assert.equal(bypassProxy(new URL('http://10.8.0.10/'),settings),true);
+  assert.equal(bypassProxy(new URL('http://10.9.0.10/'),settings),false);
+  assert.equal(bypassProxy(new URL('http://[2001:db8::10]/'),settings),true);
+  const directory=await root(t);
+  let attempts=0;
+  const resolve=createProxyResolver(directory,{env:{},readSystem:async()=>{ attempts++; throw Error('offline'); }});
+  for(let i=0;i<3;i++) await assert.rejects(resolve('https://app.example/'), /offline/);
+  assert.equal(attempts,1);
+});
+
+test('a legacy plaintext proxy is sealed on save and bound to its destination', async t => {
+  const directory=await root(t), path=join(directory,'network-proxy.json');
+  const config=manual('https://proxy.example:443',{username:'alice',password:'mock-pass'});
+  await writeFile(path,JSON.stringify(config));
+  assert.equal((await proxySettings(directory)).hasPassword,true);
+  await saveProxySettings(directory,{...config,password:''});
+  const text=await readFile(path,'utf8');
+  assert.ok(!text.includes('mock-pass'));
+  assert.equal((await proxySettings(directory)).hasPassword,true);
+  await writeFile(path,JSON.stringify({...JSON.parse(text),url:'https://other.example'}));
+  await assert.rejects(proxySettings(directory));
 });

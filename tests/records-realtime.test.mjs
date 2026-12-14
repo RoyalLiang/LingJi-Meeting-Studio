@@ -86,6 +86,17 @@ test('an SSE connection that never opens retries from a newly loaded cursor', as
   assert.equal(await h.tick(),1000);assert.match(h.streams[1].url,/after=2$/);h.stop();
 });
 
+test('a local stream silent since open reconnects even before its first heartbeat', async () => {
+  const h = harness(undefined, undefined, true);
+  await settle();
+  h.streams[0].onopen();
+  assert.equal(await h.tick(), 35000);
+  assert.equal(h.streams[0].closed, true);
+  await h.tick();
+  assert.equal(h.streams.length, 2);
+  h.stop();
+});
+
 test('heartbeat-enabled SSE recovers from a silent stream without probing a comment-only server', async () => {
   let reads = 0;
   const h = harness(async () => ({cursor: String(++reads)}));

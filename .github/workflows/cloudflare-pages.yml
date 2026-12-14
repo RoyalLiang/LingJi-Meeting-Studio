@@ -45,6 +45,7 @@ jobs:
           SITE_GITHUB_CLIENT_ID: ${{ secrets.SITE_GITHUB_CLIENT_ID }}
           SITE_GITHUB_CLIENT_SECRET: ${{ secrets.SITE_GITHUB_CLIENT_SECRET }}
           PUBLISHER_GITHUB_ID: ${{ vars.PUBLISHER_GITHUB_ID }}
+          PUBLISHER_GITHUB_LOGIN: ${{ vars.PUBLISHER_GITHUB_LOGIN }}
           DOWNLOADS_BASE_URL: ${{ vars.DOWNLOADS_BASE_URL }}
           MICROSOFT_STORE_PUBLISHED_VERSION: ${{ vars.MICROSOFT_STORE_PUBLISHED_VERSION }}
         run: node scripts/deploy-public-site.mjs ${{ github.event_name == 'schedule' && '--cleanup' || '' }}

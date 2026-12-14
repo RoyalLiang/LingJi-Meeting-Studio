@@ -21,7 +21,7 @@ function Point({ item, speakers, citations, row }: { item: MinutesItem; speakers
   const label=[...new Set(labels)].join(' · ');
   return <div className="branch-point" data-kind={item.kind || 'fact'}><MinuteSpeakers evidence={item.evidence} speakers={speakers}/><p>{label && <strong className="point-label">{label}<span aria-hidden="true"> · </span></strong>}{item.text}</p>{citations(item.evidence,row)}</div>;
 }
-function Branch({ branch, index, minutes, citations, speakers, frames }: { frames:readonly MeetingScreenshot[]; branch: ReturnType<typeof topicTableLayout>['branches'][number]; index: number; minutes: Minutes; citations:TreeCitationRenderer; speakers: Map<string,string> }) {
+function Branch({ branch, index, minutes, citations, speakers, frames,cite }: { cite?:Props['cite']; frames:readonly MeetingScreenshot[]; branch: ReturnType<typeof topicTableLayout>['branches'][number]; index: number; minutes: Minutes; citations:TreeCitationRenderer; speakers: Map<string,string> }) {
   const groups = new Map<string, MinutesItem[]>();
   for (const item of branch.items) {
     const key = item.kind || 'fact';
@@ -33,7 +33,7 @@ function Branch({ branch, index, minutes, citations, speakers, frames }: { frame
     <div className="branch-children">{branch.summary && <div className="branch-node branch-summary"><MinuteSpeakers evidence={branch.evidence} speakers={speakers}/><p>{branch.summary}</p>{citations(branch.evidence,`${index}:summary`)}</div>}
       {[...groups].map(([kind,items]) => <div className="branch-node branch-points" key={kind} data-kind={kind}>{items.map((item,point)=><Point key={point} item={item} speakers={speakers} citations={citations} row={`${index}:${kind}:${point}`}/>)}</div>)}
     </div>
-    {(frames.length > 0 || visuals.length > 0 || branch.tables.length > 0) && <div className="branch-content"><MinutesScreenshots frames={frames}/><MinutesVisuals visuals={visuals}/>{branch.tables.length > 0 && <SummaryTables minutes={minutes} tables={branch.tables} speakerMap={speakers}/>}</div>}
+    {(frames.length > 0 || visuals.length > 0 || branch.tables.length > 0) && <div className="branch-content"><MinutesScreenshots frames={frames}/><MinutesVisuals cite={cite} visuals={visuals}/>{branch.tables.length > 0 && <SummaryTables cite={cite} minutes={minutes} tables={branch.tables} speakerMap={speakers}/>}</div>}
   </section>;
 }
 export const MinutesTree=memo(function MinutesTree({ minutes, cite, openTranscript, seekSource, speakerMap, frames, showHighlights = true }: Props) {
@@ -71,9 +71,9 @@ export const MinutesTree=memo(function MinutesTree({ minutes, cite, openTranscri
   const unassignedVisuals = useMemo(() => (minutes.visuals || []).filter(visual => !visual.topicId || !branches.some(branch => branch.id === visual.topicId)), [minutes.visuals, branches]);
   return branches.length || minutes.highlights?.length || unassignedVisuals.length || other.length ? <div className="minutes-reading">
     {Boolean(showHighlights && minutes.highlights?.length) && <section className="minutes-highlights" aria-label="重点速览"><h4>重点速览</h4><ul>{minutes.highlights!.map((item, index) => <li key={index}><MinuteSpeakers evidence={item.evidence} speakers={speakers}/><p>{item.text}</p></li>)}</ul></section>}
-    <div className="minutes-tree is-compact" aria-label="按主题整理的纪要">{branches.map((branch, index) => <Branch key={branch.id || `${index}:${branch.title}`} branch={branch} index={index} minutes={minutes} citations={citations} speakers={speakers} frames={placed[index]}/>)}</div>
+    <div className="minutes-tree is-compact" aria-label="按主题整理的纪要">{branches.map((branch, index) => <Branch key={branch.id || `${index}:${branch.title}`} branch={branch} index={index} minutes={minutes} cite={cite} citations={citations} speakers={speakers} frames={placed[index]}/>)}</div>
     {other.length>0&&<section className="minutes-section"><h4>{otherMeetingImages}</h4><MinutesScreenshots frames={other}/></section>}
-    <MinutesVisuals visuals={unassignedVisuals}/>
+    <MinutesVisuals cite={cite} visuals={unassignedVisuals}/>
   </div> : <Empty icon={<TreeStructure size={28}/>} title="尚无可展示的主题">整理完成后将在这里显示。</Empty>;
 });
 

@@ -4,6 +4,7 @@ import { LOCAL_SPEAKER_MODEL, verifyLocalAsrAssets } from './local-asr.mjs';
 // Speaker vectors stay in the private inference process unless an explicit caller requests them.
 export async function createLocalSpeakerInference(directory, sherpa) {
   await verifyLocalAsrAssets(directory, { model: LOCAL_SPEAKER_MODEL });
+  if(typeof sherpa==='function')sherpa=sherpa();
   const embedding = { model: join(directory, 'speakers/embedding.onnx'), numThreads: 2, provider: 'cpu', debug: 0 };
   const extractor = new sherpa.SpeakerEmbeddingExtractor(embedding);
   let diarizer;
@@ -38,7 +39,8 @@ export async function createLocalSpeakerInference(directory, sherpa) {
       for (const [cluster, group] of clusters) {
         const speech = new Float32Array(group.reduce((size, slice) => size + slice.end - slice.start, 0)); let offset = 0;
         for (const slice of group) { speech.set(samples.subarray(slice.start, slice.end), offset); offset += slice.end - slice.start; }
-        embeddings.set(cluster, extract(speech));
+        try{embeddings.set(cluster, extract(speech));}
+        catch(error){if(error.message!=='speaker_audio_too_short')throw error;}
       }
       const turns=[];
    for(const slice of bounded){

@@ -25,7 +25,7 @@ const segmentKeys = [
   "edited",
 ];
 
-export function readSnapshot(root, now = Date.now()) {
+export function readSnapshot(root, now = Date.now(), recordIds) {
   const db = new DatabaseSync(join(resolve(root), "records.sqlite"), {
     readOnly: true,
   });
@@ -38,6 +38,7 @@ export function readSnapshot(root, now = Date.now()) {
       )
       .all();
     for (const row of rows) {
+      if(recordIds&&!recordIds.has(row.id))continue;
       const meta = JSON.parse(row.data);
       if (meta.deleted || !(Date.parse(meta.deleteAt) > now)) continue;
       const storedRecord =
@@ -114,7 +115,7 @@ export async function exportSnapshots(roots, output, { recordIds } = {}) {
     conflicts = [];
   for (const root of roots.map((value) => resolve(value))) {
     const sourceId = sha(root).slice(0, 16);
-    for (const record of readSnapshot(root)) {
+    for (const record of readSnapshot(root,Date.now(),recordIds&&new Set(recordIds))) {
       if (recordIds && !recordIds.includes(record.id)) continue;
       if (registry[record.id]) {
         conflicts.push({ recordId: record.id, reason: "duplicate_record_id" });

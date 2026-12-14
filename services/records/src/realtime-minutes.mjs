@@ -16,6 +16,7 @@ const sourceTime = (record, chunk) => (record.sources.find(source => source.id =
 export const realtimeEnabled = config => config.MINUTES_MODE === 'openai-realtime';
 export const realtimeConfigured = config => Boolean(config.OPENAI_REALTIME_URL && config.OPENAI_REALTIME_MODEL && configured(config.OPENAI_REALTIME_API_KEY));
 
+export const hasRealtimeSessions = repo => Boolean(owners.get(repo)?.size);
 export function closeRealtime(repo, recordId) {
   for (const [key, entry] of entries(repo)) if (!recordId || key === recordId) { entry.closed = true; entry.client.close(); entries(repo).delete(key); }
 }
@@ -33,7 +34,7 @@ export async function reconcileRealtime(repo, config) {
   for (const [recordId, entry] of entries(repo)) {
     const record = await repo.get(recordId);
     const invalid = !realtimeEnabled(config) || !realtimeConfigured(config) || !record || record.deleted || Date.parse(record.deleteAt) <= Date.now() || record.generation !== entry.generation || !record.autoMinutes?.enabled || !record.realtimeAudioConsent || record.minutes?.edited || entry.fingerprint !== fingerprint(config);
-    const idle = !entry.pending && (record?.capture === 'completed' || Date.now() - entry.createdAt >= MAX_AGE_MS || entry.samples >= MAX_AUDIO_SAMPLES);
+    const idle = !entry.pending && (record?.capture !== 'recording' || Date.now() - entry.createdAt >= MAX_AGE_MS || entry.samples >= MAX_AUDIO_SAMPLES);
     if (invalid || idle) closeRealtime(repo, recordId);
   }
 }
@@ -51,7 +52,7 @@ async function feed(repo, record, entry, chunks, signal) {
     requireThat(!chunk.expired && chunk.object, 'realtime_audio_unavailable', 409);
     const bytes = await repo.readAudio(chunk.object);
     requireThat(bytes.length === chunk.sampleCount * 2, 'invalid_realtime_audio', 422);
-    const itemId = await entry.client.audio(bytes);
+    const itemId = await entry.client.audio(bytes, { signal });
     entry.audio.set(chunk.key, { itemId, sourceId: chunk.sourceId, epoch: chunk.epoch, sequence: chunk.sequence, startMs: sourceTime(record, chunk), endMs: sourceTime(record, chunk) + chunk.sampleCount / 16 });
     entry.samples += chunk.sampleCount;
   }
@@ -60,7 +61,7 @@ async function feed(repo, record, entry, chunks, signal) {
 // This lane never waits for ASR, and never changes ASR chunk states or its ACK.
 export async function processRealtimeAudio(repo, record, config, factory = openRealtime) {
   if (!realtimeEnabled(config) || !record.autoMinutes?.enabled || !record.realtimeAudioConsent || record.deleted || record.audioPurged || record.minutes?.edited) { closeRealtime(repo, record.id); return; }
-  if (record.capture === 'completed') { if (!entries(repo).get(record.id)?.pending) closeRealtime(repo, record.id); return; }
+  if (record.capture !== 'recording') { if (!entries(repo).get(record.id)?.pending) closeRealtime(repo, record.id); return; }
   if (!realtimeConfigured(config) || !record.chunks.length) return;
   if ((record.realtime?.retryAt || 0) > Date.now()) return;
   const limit = Math.max(1, Math.min(16, Number(config.RECORD_REALTIME_MAX_STREAMS) || 4));
@@ -70,15 +71,26 @@ export async function processRealtimeAudio(repo, record, config, factory = openR
     await serial(entry, async () => {
       const active = await repo.get(record.id);
       requireThat(active && !active.deleted && active.generation === entry.generation && active.autoMinutes?.enabled && active.realtimeAudioConsent, 'stale_job', 410);
+      if (active.capture !== 'recording' || active.minutes?.edited || active.audioPurged) return;
       // A fresh connection needs a bounded recent context, not the entire meeting.
       const durable = active.chunks.filter(chunk => !chunk.expired && chunk.sequence <= (active.sources.find(source => source.id === chunk.sourceId)?.watermark ?? -1));
       const end = durable.reduce((latest, chunk) => Math.max(latest, sourceTime(active, chunk) + chunk.sampleCount / 16), 0);
       const selected = durable.filter(chunk => sourceTime(active, chunk) + chunk.sampleCount / 16 > end - 120000 && !entry.audio.has(chunk.key)).sort((a,b) => sourceTime(active,a) - sourceTime(active,b) || a.sequence - b.sequence).slice(0,8);
       await feed(repo, active, entry, selected);
-      if (!selected.length) return;
+      // "through" is delivered audio. "observed" also accounts for expired or
+      // deliberately skipped history, but cannot jump over an unsent packet.
+      const observed = Object.fromEntries(active.sources.map(s => [s.id, s.watermark]));
+      for (const chunk of durable) {
+        if (!entry.audio.has(chunk.key) && sourceTime(active, chunk) + chunk.sampleCount / 16 > end - 120000) {
+          observed[chunk.sourceId] = Math.min(observed[chunk.sourceId], chunk.sequence - 1);
+        }
+      }
+      if (!selected.length && !active.sources.some(s => (observed[s.id] ?? -1) > (active.realtime?.observed?.[s.id] ?? -1))) return;
       await repo.change(record.id, current => {
-        if (current.deleted || current.generation !== entry.generation || entry.closed || !current.autoMinutes?.enabled) return;
-        current.realtime = { state: 'listening', model: config.OPENAI_REALTIME_MODEL, audioThroughMs: [...entry.audio.values()].reduce((latest, item) => Math.max(latest, item.endMs), 0), sessionStartedAt: new Date(entry.createdAt).toISOString() };
+        if (current.deleted || current.generation !== entry.generation || entry.closed || !current.autoMinutes?.enabled || !current.realtimeAudioConsent || current.capture !== 'recording' || current.audioPurged) return;
+        const through = {};
+        for (const item of entry.audio.values()) through[item.sourceId] = Math.max(through[item.sourceId] ?? -1, item.sequence);
+        current.realtime = { state: 'listening', through, observed, model: config.OPENAI_REALTIME_MODEL, audioThroughMs: [...entry.audio.values()].reduce((latest, item) => Math.max(latest, item.endMs), 0), sessionStartedAt: new Date(entry.createdAt).toISOString() };
         emit(current, 'realtime.audio');
       });
     });
@@ -87,7 +99,8 @@ export async function processRealtimeAudio(repo, record, config, factory = openR
     if (entries(repo).get(record.id) === entry) closeRealtime(repo, record.id);
     await repo.change(record.id, current => {
       if (current.deleted || current.generation !== record.generation || !current.autoMinutes?.enabled) return;
-      current.realtime = { state: 'blocked', error: error.code || 'realtime_connection_failed', retryAt: Date.now() + 5000 };
+      const attempts = Math.min((current.realtime?.attempts || 0) + 1, 7);
+      current.realtime = { state: 'blocked', attempts, error: error.code || 'realtime_connection_failed', retryAt: Date.now() + Math.min(300000, 5000 * 2 ** (attempts - 1)) };
       emit(current, 'realtime.blocked');
     });
   }
@@ -106,7 +119,7 @@ export async function generateRealtimeMinutes(repo, recordId, job, input, option
   requireThat(job.stage === 'synthesis' || chunks.length > 0, 'realtime_audio_unavailable', 409);
   requireThat(chunks.reduce((sum, chunk) => sum + chunk.sampleCount, 0) <= MAX_AUDIO_SAMPLES, 'realtime_audio_window_limit', 422);
   let entry = entries(repo).get(recordId);
-  const shared = entry && !entry.closed && entry.generation === record.generation && entry.fingerprint === fingerprint(config) && Date.now() - entry.createdAt < MAX_AGE_MS && chunks.length && chunks.every(chunk => entry.audio.has(chunk.key));
+  const shared = entry && !entry.closed && entry.generation === record.generation && entry.fingerprint === fingerprint(config) && Date.now() - entry.createdAt < MAX_AGE_MS && chunks.every(chunk => entry.audio.has(chunk.key));
   if (!shared) entry = newEntry(record, config, factory);
   try {
     return await serial(entry, async () => {

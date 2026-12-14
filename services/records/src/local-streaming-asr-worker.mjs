@@ -20,14 +20,20 @@ for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity}
     request=JSON.parse(line);const context=request.context;
     if(!Number.isSafeInteger(request.id)||typeof request.pcm!=='string'||!/^[A-Za-z0-9+/]*={0,2}$/.test(request.pcm)||!context||typeof context.key!=='string'||!context.key.length||context.key.length>200||!Number.isSafeInteger(context.sampleOffset)||context.sampleOffset<0||!Number.isSafeInteger(context.sampleOffset+Buffer.byteLength(request.pcm,'base64')/2)||typeof context.final!=='boolean')process.exit(1);
     const bytes=Buffer.from(request.pcm,'base64');if(!bytes.length||bytes.length>960000||bytes.length%2)process.exit(1);
-    const end=context.sampleOffset+bytes.length/2;let state=streams.get(context.key);
+    const offset=context.appendOffset??context.sampleOffset;
+    if(!Number.isSafeInteger(offset)||offset<context.sampleOffset||!Number.isSafeInteger(offset+bytes.length/2))process.exit(1);
+    const end=offset+bytes.length/2;let state=streams.get(context.key);
+    // A delta only has meaning against the acknowledged state of this child.
+    if(context.appendOffset!==undefined&&(!state||state.closed||state.start!==context.sampleOffset||state.end!==offset)){
+      reply({id:request.id,error:'local_asr_stream_reset'});continue;
+    }
     if(!state){
       let stream;
       if(streams.size>=limit){const key=streams.keys().next().value;stream=streams.get(key).stream;streams.delete(key);recognizer.reset(stream);}else stream=recognizer.createStream();
       state={stream,start:context.sampleOffset,end:context.sampleOffset,closed:false};
     }
     if(state.start!==context.sampleOffset||end<state.end||state.closed&&end>state.end){recognizer.reset(state.stream);state.start=context.sampleOffset;state.end=context.sampleOffset;state.closed=false;}
-    const skip=Math.max(0,state.end-context.sampleOffset),samples=new Float32Array(bytes.length/2-skip);
+    const skip=Math.max(0,state.end-offset),samples=new Float32Array(bytes.length/2-skip);
     for(let i=0;i<samples.length;i++)samples[i]=bytes.readInt16LE((skip+i)*2)/32768;
     if(samples.length){state.stream.acceptWaveform({samples,sampleRate:16000});state.end=end;}
     if(context.final&&!state.closed){state.stream.inputFinished();state.closed=true;}

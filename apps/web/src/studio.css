@@ -873,7 +873,7 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   min-height: 32px;
 }
 .app-shell .workspace > .studio-page-topbar .workspace-automation-actions:empty,
-.app-shell .workspace > .studio-page-topbar > .topbar-end > .sync-state:not(:has(.connection-pill, .scroll-top.is-visible)) {
+.app-shell .workspace > .studio-page-topbar > .topbar-end > .sync-state:not(:has(.connection-pill, .scroll-top)) {
   display: none;
 }
 .app-shell .workspace:is(.showing-record,.showing-settings) > .studio-page-topbar { display: none; }
@@ -927,9 +927,7 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
     align-items: center;
     box-sizing: border-box;
     border-radius: var(--r-pill);
-    background: var(--lg-pill-bg);
-    -webkit-backdrop-filter: blur(24px) saturate(var(--lg-sat, 195%));
-    backdrop-filter: blur(24px) saturate(var(--lg-sat, 195%));
+    background: var(--bg-surface-1, var(--panel));
     box-shadow: var(--lg-pill-shadow);
   }
   .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace > .studio-page-topbar > .topbar-start {
@@ -1336,7 +1334,7 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace:has(> .studio-page-topbar .context-toggle) .workspace-home[data-view] > .studio-page-heading {
     padding-right: 122px;
   }
-  html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace:has(> .studio-page-topbar .context-toggle):has(> .studio-page-topbar :is(.connection-pill, .scroll-top.is-visible)) .workspace-home[data-view] > .studio-page-heading {
+  html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace:has(> .studio-page-topbar .context-toggle):has(> .studio-page-topbar :is(.connection-pill, .scroll-top)) .workspace-home[data-view] > .studio-page-heading {
     padding-right: 164px;
   }
   html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace:has(> .studio-page-topbar .studio-topbar-search):not(:has(> .studio-page-topbar .context-toggle)) :is(.workspace-home[data-view] > .studio-page-heading, .directory-gallery > .surface-heading) {
@@ -1377,7 +1375,7 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   .app-shell:not(.is-sidebar-collapsed):not(.sidebar-collapsed) .workspace:has(> .studio-page-topbar .context-toggle) .workspace-home[data-view] > .studio-page-heading {
     padding-right: 92px;
   }
-  .app-shell:not(.is-sidebar-collapsed):not(.sidebar-collapsed) .workspace:has(> .studio-page-topbar .context-toggle):has(> .studio-page-topbar :is(.connection-pill, .scroll-top.is-visible)) .workspace-home[data-view] > .studio-page-heading {
+  .app-shell:not(.is-sidebar-collapsed):not(.sidebar-collapsed) .workspace:has(> .studio-page-topbar .context-toggle):has(> .studio-page-topbar :is(.connection-pill, .scroll-top)) .workspace-home[data-view] > .studio-page-heading {
     padding-right: 134px;
   }
   .app-shell:not(.is-sidebar-collapsed):not(.sidebar-collapsed) .workspace-home[data-view] > .studio-page-heading h1,

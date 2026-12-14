@@ -115,7 +115,10 @@ test('period statistics use Beijing creation dates, Monday weeks and only report
     return r;
   };
   const records = [make('2026-11-09T16:00:00Z',1200),make('2026-11-09T15:59:59Z',2300),make('2026-11-08T15:59:59Z',4000),make('2026-10-31T15:59:59Z',8000),make('2025-12-31T15:59:59Z',16000),make('2026-11-09T16:31:00Z',32000)];
-  const {periods} = workspaceOverview(records,now);
+  const {periods,rolling} = workspaceOverview([...records,make('2020-01-01T00:00:00Z',1)],now);
+  assert.deepEqual(Object.values(rolling).map(p=>p.meetings), [1,3,4,5]);
+  assert.equal(rolling.week.withMinutes,3);
+  assert.equal(rolling.month.completed,4);
   assert.deepEqual(periods.map(p=>[p.id,p.meetings,p.minutesTokens,p.usageIncomplete]),[['day',1,1200,false],['week',2,3500,false],['month',3,7500,false],['year',4,15500,false]]);
   const partial=make('2026-11-09T16:01:00Z',600); partial.usage.minutesMeter.requests=2;
   const unknown=make('2026-11-09T16:02:00Z',0);delete unknown.usage.minutesMeter;

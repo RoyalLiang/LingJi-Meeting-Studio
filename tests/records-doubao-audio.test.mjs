@@ -269,3 +269,16 @@ test('Doubao minutes carry matched spelling references alongside the frozen audi
   assert.deepEqual(data.vocabulary.aliases,[{from:'星河调渡',to:'星河调度'}]);
   assert.equal(data.notes,job.notes);assert.equal(data.transcript[0].text,job.snapshot[0].text);
 }));
+
+test('unselected long gaps become separate time-mapped clips without silent padding', async () => fixture(async (repo,config,requests)=>{
+  const {record,source,bytes}=await recorded(repo,config), object=await repo.putAudio(record.id,bytes);
+  await repo.change(record.id,current=>acknowledge(current,{...object,sessionId:source.sessionId,sourceId:source.id,epoch:source.epoch,sequence:1,sampleOffset:16000,sampleCount:16000,sampleRate:16000,digest:digest(bytes)}));
+  await repo.change(record.id,current=>{current.chunks[1].sampleOffset=16000*600;});
+  const job=jobFor(record,source);
+  job.snapshot.push({...job.snapshot[0],id:'s2',startMs:600000,endMs:601000});
+  await generateDoubaoAudioMinutes(repo,record.id,job,config);
+  const content=requests[0].input.at(-1).content;
+  const wavs=content.filter(item=>item.type==='input_audio').map(item=>Buffer.from(item.audio_url.split(',')[1],'base64'));
+  assert.deepEqual(wavs.map(wav=>wav.length),[32044,32044]);
+  assert.deepEqual(JSON.parse(content.at(-1).text).audio.map(row=>row.startMs),[0,600000]);
+}));

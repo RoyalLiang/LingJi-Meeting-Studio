@@ -75,3 +75,7 @@
     border-radius: var(--r-item, 13px);
   }
 }
+
+.app-shell .notes-conflict { margin-block: 12px; padding: 12px; border: 1px solid var(--warn); border-radius: 10px; }
+.app-shell .notes-conflict pre { max-height: 30dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-shell .notes-conflict .button { margin-top: 8px; margin-inline-end: 8px; }

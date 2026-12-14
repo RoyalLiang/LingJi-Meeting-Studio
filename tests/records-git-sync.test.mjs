@@ -296,10 +296,10 @@ test('agent-led sync survives a legacy expired deadline',async t=>{
   assert.equal((await settled(h.sync,job.id)).status,'succeeded');
 });
 
-test('Skill controls archive mode and directory, waits for reply across restart, and writes once',async t=>{
+test('Skill with explicitly authorized direct mode waits for reply across restart and writes once',async t=>{
   const h=await fixture(t,{timeoutMs:20}),version='d'.repeat(40),id='extension:interactive-sync';
   await h.repo.insert({id,kind:'extension',owner:'owner',type:'skill',source:'https://git.example.test/root/skills',path:'skills/archive',name:'归档工作流',version,enabled:true,content:'询问归档方式，收到答复后直接提交到 docs/skill-notes，保留来源。'});
-  const policy={...h.policy,skillIds:[id],skillVersions:{[id]:version},mode:'',directory:''};await h.sync.save('owner',policy);
+  const policy={...h.policy,skillIds:[id],skillVersions:{[id]:version},mode:'direct',directConfirmed:true,directory:''};await h.sync.save('owner',policy);
   const r=await h.record(),scope=await h.extensions.snapshot('owner',policy),guide=scope.guides[0];
   h.fake.setResponses([
     message(call('read_selected_skill',{key:guide.key}),{stopReason:'toolUse'}),
@@ -696,4 +696,19 @@ test('GitLab catalog finishes exactly 1000 results without paging headers and fi
   const {projects:listed}=await git.catalog({root:source});
   assert.deepEqual(listed.map(item=>item.id),items.slice(2).map(item=>item.id));
   assert.equal(reads,11);
+});
+
+test('a managed archive with no write-mode consent cannot send direct or non-document writes',async t=>{
+ const h=await fixture(t),version='c'.repeat(40),id='extension:archive-boundary';
+ await h.repo.insert({id,kind:'extension',owner:'owner',type:'skill',source:'https://git.example.test/root/skills',path:'skills/test',name:'Archive',version,enabled:true,content:'Archive within the chosen scope.'});
+ await h.sync.save('owner',{...h.policy,skillIds:[id],skillVersions:{[id]:version},mode:'',directory:''});
+ const r=await h.record();
+ h.fake.setResponses([
+  message(call('read_selected_meeting',{recordId:r.id}),{stopReason:'toolUse'}),
+  ...[{mode:'direct',directory:'notes',content:'note'},{mode:'mr',directory:'notes',files:[{path:'script.sh',content:'test'}]},{mode:'mr',directory:'notes',files:[{path:'.hidden/test.md',content:'ignored'}]}].map(input=>message(call('manage_git_sync',{action:'archive',...input}),{stopReason:'toolUse'})),
+  context=>{assert.equal(context.messages.filter(m=>m.role==='toolResult'&&m.isError).length,3);return message(call('manage_git_sync',{action:'archive',mode:'mr',directory:'docs/meetings',content:'# Safe'}),{stopReason:'toolUse'});},
+  message(JSON.stringify({summary:'已归档',decisions:[{text:'保留来源',evidence:[{recordId:r.id,segmentId:'cited',revision:1}]}],actions:[]}))
+ ]);
+ const job=await h.sync.start('owner',r.id),done=await settled(h.sync,job.id);
+ assert.equal(done.status,'succeeded',JSON.stringify(done));assert.equal(done.mode,'mr');assert.equal(h.network.mrs.length,1);
 });

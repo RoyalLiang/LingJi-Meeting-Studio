@@ -5,6 +5,7 @@ const HEARTBEAT_TIMEOUT_MS = 35000;
 interface SubscriptionOptions<T extends { cursor: string }> {
   recordId: string;
   localBackend?: boolean;
+  heartbeatExpected?: boolean;
   loadRecord: (signal: AbortSignal) => Promise<T>;
   onRecord: (record: T) => void;
   onState: (state: ConnectionState) => void;
@@ -63,8 +64,8 @@ export function subscribeToRecord<T extends { cursor: string }>(options: Subscri
       heartbeatTimer = setTimeout(() => { if (current(version)) retry(); }, HEARTBEAT_TIMEOUT_MS);
       stream.onopen = () => {
         if (!current(version)) return;
-        clearTimeout(heartbeatTimer);
-        heartbeatTimer = undefined;
+        if (options.heartbeatExpected || options.localBackend) bumpHeartbeat();
+        else { clearTimeout(heartbeatTimer); heartbeatTimer = undefined; }
         retries = 0;
         options.onState('connected');
       };

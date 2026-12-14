@@ -8,8 +8,13 @@ pub fn native_heartbeat(app: &AppHandle) {
     let client = app.state::<Client>();
     let Some(status) = client.captures.native_status() else { return; };
     let report = Report { recording:status.recording,microphone_on:status.microphone_on,paused:status.paused,can_resume:status.can_resume,busy:false,suppress_auto_minimize:false,duration_ms:status.duration_ms,rms:status.rms };
-    { let widget = app.state::<RecordingWidget>(); if let Ok(mut widget) = widget.0.lock() { widget.update(report.clone()); }; }
-    if !report.recording && !report.paused { if let Some(floating)=app.get_webview_window("recording-widget") { let _=floating.hide(); } }
+    let widget = app.state::<RecordingWidget>();
+    let hide = widget.0.lock().is_ok_and(|mut widget| {
+        let hide = widget.active() && !report.recording && !report.paused;
+        widget.update(report.clone());
+        hide
+    });
+    if hide { hide_floating(app); }
     let _ = app.emit_to("recording-widget", "recording-widget-state", report);
     client.menu_bar.report(crate::menu_status::Report { authenticated:true,record_title:"当前会议".into(),capture:if status.recording {"recording"} else if status.paused {"paused"} else {"sealed"}.into(),recording:status.recording,busy:false,pending_count:status.pending_count,connection:"local".into() });
 }
@@ -63,6 +68,7 @@ struct Widget {
     hold_ready: bool,
 }
 impl Widget {
+    fn active(&self) -> bool { self.report.recording || self.report.paused || self.report.busy }
     fn update(&mut self, report: Report) -> bool {
         if report.recording && !self.report.recording && !report.suppress_auto_minimize {
             self.pending_start = true;
@@ -136,11 +142,11 @@ pub async fn recording_widget_update(
     {
         return Err("invalid recording status".into());
     }
-    let open = widget
-        .0
-        .lock()
-        .map_err(|_| "recording status unavailable")?
-        .update(report.clone());
+    let (open, was_active) = {
+        let mut current = widget.0.lock().map_err(|_| "recording status unavailable")?;
+        let active = current.active();
+        (current.update(report.clone()), active)
+    };
     if report.recording || report.paused || report.busy {
         prepare(&app, &client)?;
     }
@@ -149,7 +155,7 @@ pub async fn recording_widget_update(
     if open {
         show_when_ready(&app).await?;
     }
-    if !report.recording && !report.paused && !report.busy {
+    if was_active && !report.recording && !report.paused && !report.busy {
         hide_floating(&app);
     }
     Ok(())
@@ -278,6 +284,7 @@ pub fn main_shown(app: &AppHandle) {
 
 // Some window managers omit focus/resize events when a hidden window is restored.
 pub fn sync_visibility(app: &AppHandle) {
+    if !app.state::<RecordingWidget>().0.lock().is_ok_and(|widget| widget.active()) { return; }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(main) = handle.get_webview_window("main") else { return; };

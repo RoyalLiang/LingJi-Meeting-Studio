@@ -83,13 +83,17 @@ test('source revisions remain frozen and manual edits produce a stale independen
   const f=await fixture(t),entered=Promise.withResolvers(),release=Promise.withResolvers(),p=provider([reads(f.records.slice(0,1)),async()=>{entered.resolve();await release.promise;return message(JSON.stringify(result(f.records.slice(0,1))));}]);
   const runtime=await f.open(p),task=await runtime.request('owner',request(f.records.slice(0,1)));await entered.promise;
   await f.repo.change(f.records[0].id,record=>{record.minutesRevision++;record.minutes={summary:'人工新编辑'};record.transcriptRevision++;record.segments[0].revision++;});release.resolve();
-  const done=await settled(runtime,task.id);assert.equal(done.status,'completed',JSON.stringify(done));assert.equal(done.stale,true);assert.equal(done.sources[0].transcriptRevision,7);assert.equal(done.result.decisions[0].evidence[0].revision,1);assert.equal((await f.repo.get(f.records[0].id)).minutes.summary,'人工新编辑');
+  const done=await settled(runtime,task.id);assert.equal(done.status,'completed',JSON.stringify(done));assert.equal(done.stale,true);assert.equal(done.sources[0].transcriptRevision,7);
+  assert.equal(done.citationExcerpts[0].text,f.records[0].segments[0].text);
+  assert.equal(done.citationExcerpts[0].revision,1);
+  assert.equal((await runtime.list('owner',{view:'summary'}))[0].citationExcerpts,undefined);
+  assert.equal(done.result.decisions[0].evidence[0].revision,1);assert.equal((await f.repo.get(f.records[0].id)).minutes.summary,'人工新编辑');
 });
 
 test('deleted and expired sources suppress saved results and cannot start new tasks',async t=>{
   const f=await fixture(t),p=provider([reads(f.records.slice(0,1)),message(JSON.stringify(result(f.records.slice(0,1))))]),runtime=await f.open(p);
   const task=await runtime.request('owner',request(f.records.slice(0,1)));assert.equal((await settled(runtime,task.id)).status,'completed');
-  await f.repo.change(f.records[0].id,record=>{record.deleted=true;});const hidden=await runtime.get('owner',task.id);assert.equal(hidden.status,'blocked');assert.equal(hidden.result,undefined);assert.equal(hidden.preview,'');
+  await f.repo.change(f.records[0].id,record=>{record.deleted=true;});const hidden=await runtime.get('owner',task.id);assert.equal(hidden.status,'blocked');assert.equal(hidden.result,undefined);assert.equal(hidden.preview,'');assert.equal(hidden.citationExcerpts,undefined);
   await assert.rejects(runtime.request('owner',request(f.records.slice(0,1),'deleted')),{code:'agent_source_unavailable'});
   await f.repo.change(f.records[1].id,record=>{record.deleteAt='2000-01-01T00:00:00.000Z';});await assert.rejects(runtime.request('owner',request(f.records.slice(1),'expired')),{code:'agent_source_unavailable'});
 });
@@ -329,6 +333,12 @@ test('summary list reads the root index once and transfers details only for the 
  assert.ok(snapshots<=ids.length+3,`list repeated root snapshots ${snapshots} times`);
  assert.ok(after<before*.25,'list summary should reduce transferred bytes by at least 75%');
  assert.deepEqual(await runtime.list('other',{view:'summary',detailId:ids[0]}),[]);
+ const pages=await Promise.all([0,1,2].map(page=>runtime.history('owner',{page,size:5,filter:'completed'})));
+ assert.deepEqual(pages.map(p=>p.tasks.length),[5,5,2]);
+ assert.equal(new Set(pages.flatMap(p=>p.history.ids)).size,12);
+ assert.equal(pages[0].history.counts.completed,12);
+ assert.deepEqual((await runtime.history('other',{page:0,detailId:ids[0]})).tasks,[]);
+ await assert.rejects(runtime.history('owner',{page:-1}),{code:'invalid_agent_request'});
  await f.repo.change(f.records[0].id,record=>{record.segments[0].text='另一修订';record.segments[0].revision++;record.transcriptRevision++;});
  assert.ok((await runtime.list('owner',{view:'summary'})).every(task=>task.stale));
 });
@@ -395,4 +405,51 @@ test('terminal task databases close under history pressure and reopen with their
   for(const id of [ids[0],ids.at(-1)])assert.deepEqual((await runtime.get('owner',id)).result,answer);
   assert.ok(open<=16);
   assert.ok(peak<=24);
+});
+
+test('transient retention errors fail the current operation only and filtered polling remains owner scoped',async t=>{
+ const f=await fixture(t),runtime=await f.open(provider([reads(f.records),message(JSON.stringify(result(f.records)))]));
+ const task=await runtime.request('owner',request(f.records));await settled(runtime,task.id);
+ const current=f.repo.accessRevision;f.repo.accessRevision=async()=>{throw Object.assign(Error(),{code:'EBUSY'});};
+ await assert.rejects(runtime.get('owner',task.id),{code:'agent_failed'});
+ f.repo.accessRevision=current;
+ assert.equal((await runtime.list('owner',{view:'summary',ids:[task.id]})).length,1);
+ assert.deepEqual(await runtime.list('other',{view:'summary',ids:[task.id]}),[]);
+ await assert.rejects(runtime.list('owner',{view:'summary',ids:['malformed']}),{code:'invalid_agent_request'});
+});
+
+test('an unrelated citation cannot hide a direct denial and a correction must retain that denial',async t=>{
+  const f=await fixture(t),records=f.records;
+  await f.repo.change(records[0].id,r=>{r.segments[0].text='还没有批准 上线。';});
+  const answer=result(records);
+  answer.decisions=[{text:'已经批准上线。',evidence:answer.decisions.flatMap(item=>item.evidence)}];
+  const rejected=message(JSON.stringify(answer));
+  answer.decisions[0].text='尚未批准上线';
+  const p=provider([reads(records),rejected,message(JSON.stringify(answer))]);
+  const runtime=await f.open(p),task=await runtime.request('owner',request(records));
+  const done=await settled(runtime,task.id);
+  assert.equal(done.status,'completed');
+  assert.deepEqual(done.result,answer);
+  assert.equal(p.fake.state.callCount,3);
+});
+
+test('the same approval explicitly confirmed by another source survives a historical denial',async t=>{
+  const f=await fixture(t),records=f.records;
+  await f.repo.change(records[0].id,r=>{r.segments[0].text='未确认方案';});
+  await f.repo.change(records[1].id,r=>{r.segments[0].text='已经确认方案！';});
+  const answer=result(records);
+  answer.decisions=[{text:'已确认方案',evidence:answer.decisions.flatMap(item=>item.evidence)}];
+  const p=provider([reads(records),message(JSON.stringify(answer))]);
+  const runtime=await f.open(p),task=await runtime.request('owner',request(records));
+  assert.deepEqual((await settled(runtime,task.id)).result,answer);
+  assert.equal(p.fake.state.callCount,2);
+});
+
+test('a direct reversal of a negative decision cannot pass with a valid citation id',async t=>{
+ const f=await fixture(t),records=f.records.slice(0,1);
+ await f.repo.change(records[0].id,r=>{r.segments[0].text='尚未批准上线';});
+ const wrong=result(records);wrong.decisions[0].text='已批准上线';
+ const runtime=await f.open(provider([reads(records),message(JSON.stringify(wrong)),message(JSON.stringify(wrong))]));
+ const task=await runtime.request('owner',request(records));
+ assert.equal((await settled(runtime,task.id)).error,'invalid_agent_output');
 });

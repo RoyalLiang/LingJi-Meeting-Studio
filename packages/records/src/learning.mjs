@@ -68,7 +68,7 @@ export function learningWorkAt(record, now = Date.now()) {
   if (
     !value ||
     !["queued", "running", "failed"].includes(value.status) ||
-    (value.attempts || 0) >= 3
+    (value.status !== "running" && (value.attempts || 0) >= 3)
   )
     return Infinity;
   return Math.max(

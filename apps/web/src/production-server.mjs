@@ -78,7 +78,7 @@ const server = http.createServer({ keepAliveTimeout: 65_000 }, async (req, res) 
         if (readOnly) request.end();
         else req.pipe(request);
       }
-      res.on('close', () => upstream?.destroy());
+      res.on('close', () => { if (!res.writableFinished) upstream?.destroy(); });
       forward();
       return;
   }

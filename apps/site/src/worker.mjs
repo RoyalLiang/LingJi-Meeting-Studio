@@ -1,3 +1,4 @@
+import { requestBudget } from './request-limit.mjs';
 import { normalizePublishedContent, ShareContentError, MAX_PUBLISHED_BYTES } from '../../../packages/records/src/published-content.mjs';
 import { createShareDocument } from '../../web/src/share-content.ts';
 import { publisher, authentication, publishingConfigured } from './identity.mjs';
@@ -5,7 +6,7 @@ import { exampleContent } from './example.mjs';
 import { encryptedShareRoute } from './encrypted-shares.mjs';
 import { downloadRoute } from './downloads.mjs';
 
-const encoder=new TextEncoder(), invalidReads=new Map();
+const encoder=new TextEncoder(), invalidReads=requestBudget(10000,60);
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const uuidPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const privacy={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow','X-Content-Type-Options':'nosniff'};
@@ -23,13 +24,10 @@ async function body(request){
 }
 function sameOrigin(request){if(request.headers.get('origin')!==new URL(request.url).origin)throw new ShareContentError('origin_rejected',403);}
 function ready(env){if(!env.DB)throw new ShareContentError('sharing_not_configured',503);}
-function reserveRead(request){
-  const key=request.headers.get('cf-connecting-ip') || 'unknown',now=Date.now();
-  let value=invalidReads.get(key);
-  if(value?.reset<=now){invalidReads.delete(key);value=undefined;}
-  if(value?.count>=60)throw new ShareContentError('share_rate_limited',429);
-  if(invalidReads.size>=10000){for(const [id,entry] of invalidReads)if(entry.reset<=now)invalidReads.delete(id);if(!value && invalidReads.size>=10000)throw new ShareContentError('share_rate_limited',429);}
-  value ||= {count:0,reset:now+60000};value.count++;invalidReads.set(key,value);return value;
+function reserveRead(request) {
+  const permit = invalidReads(request);
+  if (!permit) throw new ShareContentError('share_rate_limited',429);
+  return permit;
 }
 function document(content,expires,reference=''){
   let html=createShareDocument({id:content.sourceRecordId,title:content.title,capture:content.draft?'recording':'completed',minutes:content.minutes,segments:content.segments || []},content.scope,true);

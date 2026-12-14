@@ -40,10 +40,14 @@ async function completeModelJsonRaw(messages, input = process.env, { onDelta, on
     if(changed && onUsage)await onUsage({...usage});
   };
   let response;
-  signal?.throwIfAborted();
+  const checkAbort=()=>{
+    if(requestSignal.reason?.name==='TimeoutError')throw new DomainError('llm_timeout',502);
+    requestSignal.throwIfAborted();
+  };
+  checkAbort();
   if(onRequest)await onRequest();
   try { response = await fetch(modelEndpoint(env.LLM_API_URL,env.LLM_PROTOCOL), { method: 'POST', signal: requestSignal, headers: { Authorization: `Bearer ${env.LLM_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
-  catch { throw new DomainError(requestSignal.reason?.name === 'TimeoutError' ? 'llm_timeout' : 'llm_connection_failed', 502); }
+  catch { checkAbort(); throw new DomainError('llm_connection_failed', 502); }
   if (!response.ok) {
     let result; try { result=await response.json(); } catch { /* Upstream bodies may contain sensitive details. */ }
     await reportUsage(result?.usage);
@@ -100,12 +104,12 @@ async function completeModelJsonRaw(messages, input = process.env, { onDelta, on
         }
         if(!completed){buffer += decoder.decode(); if (buffer.trim()) await frame(buffer);}
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-      requireThat(completed && finishReason !== 'length' && finishReason !== 'content_filter', 'llm_stream_incomplete', 502);
+      requireThat((completed || (!responses && finishReason==='stop')) && finishReason !== 'length' && finishReason !== 'content_filter', 'llm_stream_incomplete', 502);
     }
     const result = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
     requireThat(result && typeof result === 'object' && !Array.isArray(result), 'invalid_llm_response', 502);
     return { ...result, usageTokens: usage.totalTokens ?? 0, tokenUsage:usage, usageReported:Object.keys(usage).length>0, runtime: { protocol: env.LLM_PROTOCOL, streamed, firstTokenMs, durationMs: Date.now() - started } };
-  } catch (error) { if (error instanceof DomainError) throw error; throw new DomainError(requestSignal.reason?.name === 'TimeoutError' ? 'llm_timeout' : 'invalid_llm_response', 502); }
+  } catch (error) { checkAbort(); if (error instanceof DomainError) throw error; throw new DomainError('invalid_llm_response', 502); }
 }
 
 export function completeModelJson(messages, input = process.env, options = {}){return meterModelCall(input,options,callbacks=>completeModelJsonRaw(messages,input,callbacks));}

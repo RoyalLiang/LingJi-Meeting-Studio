@@ -35,7 +35,7 @@ test('virtual transcript range stays bounded and retains an offscreen editing ro
   const {segmentRange}=await import('../apps/web/src/virtual-segments.ts');
   const visible=segmentRange(500,510,10000,10);assert.ok(visible.length<=50);assert.ok(visible.includes(500)&&visible.includes(510)&&visible.includes(10));
   assert.ok(segmentRange(100,180,10000).includes(180));
-  assert.equal(segmentRange(0,5,10000).length,30);assert.deepEqual(segmentRange(0,0,0),[]);
+  assert.deepEqual(segmentRange(0,5,10000),Array.from({length:12},(_,i)=>i));assert.deepEqual(segmentRange(0,0,0),[]);
 });
 
 test('retained partial minutes stay read-only and are fenced by notes, template and generation',async()=>{

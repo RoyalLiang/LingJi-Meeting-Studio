@@ -22,7 +22,7 @@ test('native recording reports stay independent from the visible clock and retur
 });
 
 test('virtual segments track preceding layout while visible and disconnect when hidden', async () => {
-  const effects = [], effectDeps = [], values = [], observers = [], options = [];
+  const effects = [], effectDeps = [], values = [], observers = [], options = [], jumps = [];
   let refs = 0, top = 100;
   const previous = {};
   const container = { scrollTop: 0, clientTop: 0, getBoundingClientRect: () => ({ top: 0 }), parentElement: null };
@@ -37,7 +37,7 @@ test('virtual segments track preceding layout while visible and disconnect when 
     'react/jsx-runtime': jsx,
     '@tanstack/react-virtual': { useVirtualizer: settings => {
       options.push(settings);
-      return { getTotalSize: () => 160, getVirtualItems: () => [] };
+      return { scrollToIndex: index => jumps.push(index), getTotalSize: () => 160, getVirtualItems: () => [] };
     } },
     '../virtual-segments': { segmentRange: () => [] }
   }, {
@@ -64,9 +64,172 @@ test('virtual segments track preceding layout while visible and disconnect when 
   refs = 0;
   effects.length = 0;
   effectDeps.length = 0;
-  module.VirtualSegments({ ...props, active: false });
+  module.VirtualSegments({ ...props, active: false, highlighted: 'segment' });
   assert.equal(effectDeps[0][0], false, 'margin ResizeObserver effect must re-run when active toggles');
   effects[0]();
   assert.equal(options.at(-1).enabled, false);
   assert.equal(observers.length, 1);
+  effects[1]();
+  assert.deepEqual(jumps, []);
+  assert.ok(effectDeps[1].includes(false));
+  refs = 0;
+  effects.length = 0;
+  module.VirtualSegments({ ...props, active: true, highlighted: 'segment' });
+  effects[1]();
+  assert.deepEqual(jumps, [0]);
+});
+
+test('finish requires an explicit choice and Enter in the title never seals the meeting',async()=>{
+  let sealed=0;
+  const {MeetingFinish}=await component('components/MeetingFinish.tsx',{
+    react:{useState:initial=>[initial,()=>{}]},'react/jsx-runtime':jsx,'./ui':{Button:'button',Modal:'modal'}
+  });
+  const form=MeetingFinish({title:'title',busy:false,finish(){sealed++;}}).props.children;
+  form.props.onSubmit({preventDefault(){}});
+  assert.equal(sealed,0);
+  const end=form.props.children.at(-1).props.children.at(-1);
+  assert.equal(end.props.type,'button');end.props.onClick();assert.equal(sealed,1);
+});
+
+test('widget publishes idle state once without retaining a periodic timer',async()=>{
+  const reports=[],timers=[];
+  const {useRecordingWidget}=await component('useRecordingWidget.ts',{
+    react:{useRef:current=>({current}),useEffect:effect=>effect()},
+    '@tauri-apps/api/core':{isTauri:()=>true,invoke:async(_,args)=>reports.push(args.report)}
+  },{setInterval:(f,delay)=>timers.push(delay)});
+  const report={recording:false,paused:false,durationMs:0};
+  useRecordingWidget(report,assert.fail,'idle');
+  useRecordingWidget({...report,paused:true},assert.fail,'paused');
+  assert.equal(reports.length,2);assert.deepEqual(timers,[]);
+  useRecordingWidget({...report,recording:true},assert.fail,'live');
+  assert.equal(reports.length,3);assert.deepEqual(timers,[1000]);
+});
+
+test('incremental screenshot loads support new and legacy servers without replaying the prefix',async()=>{
+  const source=await readFile(new URL('../apps/web/src/meeting-screenshot-client.ts',import.meta.url),'utf8');
+  const compiled=transformSync(source.replace("await import('./api')","{api:fetchFrames}"),{loader:'ts',format:'cjs'}).code;
+  const module={exports:{}},requests=[];let frames=[{revision:2}];
+  vm.runInNewContext(compiled,{module,exports:module.exports,fetchFrames:async path=>{requests.push(path);return {frames};}});
+  const previous=[{revision:1}];
+  const load=()=>module.exports.loadMinutesScreenshots('a',2,undefined,previous);
+  assert.deepEqual(Array.from(await load(),row=>row.revision),[1,2]);
+  assert.match(requests[0],/through=2&after=1/);
+  frames=[{revision:1},{revision:2}];
+  assert.deepEqual(Array.from(await load(),row=>row.revision),[1,2]);
+});
+
+test('browser screenshots compare only thumbnails, retry throttled frames and release the player on stop',async()=>{
+  let capture,now=0,issue='',drawCount=0,uploads=0,signal,stopped=false;
+  const track={readyState:'live',muted:false,getSettings:()=>({displaySurface:'window'}),addEventListener(){},stop(){stopped=true;}};
+  const stream={getVideoTracks:()=>[track],getTracks:()=>[track]};
+  const video={videoWidth:1920,videoHeight:1080,readyState:4,play:async()=>{},pause(){this.paused=true;}};
+  let pixels=3;
+  const document={createElement:name=>name==='video'?video:{
+    getContext:(_kind,opts)=>({getImageData:()=>({data:Uint8ClampedArray.of(pixels,pixels,pixels,255)}),drawImage(){if(!opts)drawCount++;}}),
+    toBlob:done=>done({size:10})
+  }};
+  const {useMeetingScreenshots}=await component('audio/meeting-screenshots.ts',{
+    react:{useEffect:f=>f(),useState:value=>[value,next=>{if(typeof next==='string')issue=next;}],useCallback:f=>f,useRef:current=>({current})},
+    '../api':{messageOf:String,api:async(_path,_method,_body,next)=>{
+      uploads++;signal=next;
+      if(uploads<3)return {accepted:uploads===2,full:false};
+      return new Promise((resolve,reject)=>next.addEventListener('abort',()=>reject(new Error('aborted'))));
+    }}
+  },{navigator:{mediaDevices:{getDisplayMedia:async()=>stream}},document,performance:{now:()=>now},FileReader:class{readAsDataURL(){this.result='data:image/jpeg;base64,Zm9v';this.onload();}},
+    AbortController,DOMException,window:{setTimeout,clearTimeout,setInterval:f=>{capture=f;},clearInterval(){}}});
+  const screen=useMeetingScreenshots('m','s',true);
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  await screen.start();await tick();assert.equal(uploads,1);
+  now=4500;capture();await tick();assert.equal(uploads,2,'throttled frame must retry');
+  now=21000;capture();await tick();assert.equal(drawCount,2,'unchanged thumbnail skips the full-resolution canvas');
+  pixels=90;capture();await tick();assert.equal(uploads,3);
+  await screen.stop();assert.ok(signal.aborted);assert.ok(video.paused);assert.equal(video.srcObject,null);assert.ok(stopped);assert.equal(issue,'');
+});
+
+test('screenshot hook retries a broken prefix once and never reuses another meeting or an aborted result', async () => {
+  const last = {current:null}, calls = [], pending = [], results = [];
+  let cleanup;
+  const {useMinutesScreenshots} = await component('components/MinutesScreenshots.tsx', {
+    react:{useRef:()=>last, useEffect:run=>{cleanup=run();}, useState:()=>[undefined, value=>results.push(value)]},
+    '../meeting-screenshot-client':{loadMinutesScreenshots:(id, through, signal, previous=[])=>{
+      calls.push([id,through,previous.length]);
+      return new Promise(resolve=>pending.push(revisions=>resolve(revisions.map(revision=>({revision})))));
+    }}
+  }, {AbortController});
+  const respond = async revisions => {pending.shift()(revisions);await new Promise(resolve=>setImmediate(resolve));};
+  useMinutesScreenshots('one',1);
+  await respond([1]);
+  cleanup();
+  useMinutesScreenshots('one',3);
+  await respond([1,3,3]);
+  await respond([1,2,3]);
+  assert.deepEqual(calls,[['one',1,0],['one',3,1],['one',3,0]]);
+  assert.equal(results.at(-1).unavailable,false);
+  cleanup();
+  useMinutesScreenshots('one',4);
+  cleanup();
+  useMinutesScreenshots('two',2);
+  await respond([1,2,3,4]);
+  assert.equal(results.length,2);
+  await respond([1,1]);
+  assert.deepEqual(calls.slice(-2),[['one',4,3],['two',2,0]]);
+  assert.equal(results.at(-1).unavailable,true);
+  assert.equal(results.at(-1).frames.length,0);
+  assert.equal(last.current,null);
+  cleanup();
+});
+
+test('meeting context reuses source indexes during unrelated record updates and stops at three preview items', async () => {
+  const slots = [];
+  let slot = 0, scans = 0;
+  const react = {
+    useState:value=>[value==='重点'?'来源':value,()=>{}],useEffect(){},useRef:current=>({current}),
+    useMemo:(build,deps)=>{
+      const i=slot++, prior=slots[i];
+      if (!prior || deps.some((d,j)=>d!==prior.deps[j])) slots[i]={value:build(),deps};
+      return slots[i].value;
+    }
+  };
+  const {WorkbenchContext} = await component('components/WorkbenchContext.tsx',{
+    react,'react/jsx-runtime':jsx,'../model':{timecode:()=>''}
+  });
+  const item={text:'示例',evidence:[{segmentId:'a',revision:1}]};
+  const minutes={actions:[],sections:[{items:[item,item,item]},{get items(){throw Error('preview scanned extra sections');}}],
+    evidenceSnapshot:[{get id(){scans++;return 'a';},revision:1,text:'原文'}]};
+  function render(minutes, open=true) {
+    slot=0;
+    WorkbenchContext({record:{id:'one',minutes,capture:'completed'},mode:'meeting',open,records:[]});
+  }
+  render(minutes,false);
+  assert.equal(scans,0);
+  for (let i=0;i<100;i++) render(minutes);
+  assert.equal(scans,1);
+  render({...minutes});
+  assert.equal(scans,2);
+});
+
+test('correction candidates skip repeated transcript scans and discard outdated revisions', async () => {
+  const slots = [];
+  let slot = 0, scanned = 0;
+  const review = {candidates:[{segmentId:'0',revision:1,start:0,original:'词',replacement:'字'}],totalSegments:1,reviewedSegments:1};
+  const react = {
+    useState:value=>[value===null ? review : value,()=>{}],useEffect(){},useRef:current=>({current}),
+    useMemo:(build,deps)=>{
+      const i=slot++, prior=slots[i];
+      if (!prior || deps.some((d,j)=>d!==prior.deps[j])) slots[i]={value:build(),deps};
+      return slots[i].value;
+    }
+  };
+  const {CorrectionSuggestions} = await component('components/CorrectionSuggestions.tsx',{
+    react,'react/jsx-runtime':jsx,'../model':{timecode:()=>''}
+  });
+  const segments=Array.from({length:10000},(_,i)=>({get id(){scanned++;return String(i);},text:'词',revision:1}));
+  function render(segments) {
+    slot=0;
+    const tree=CorrectionSuggestions({record:{id:'meeting',segments}});
+    return tree.props.children.flat().filter(item=>item?.type==='article').length;
+  }
+  for (let i=0;i<50;i++) assert.equal(render(segments),1);
+  assert.equal(scanned,10000);
+  assert.equal(render([{id:'0',text:'字',revision:2}]),0);
 });

@@ -4,7 +4,7 @@ import { BookmarkSimple, Microphone, Pause, Play, Stop } from '@phosphor-icons/r
 import { MOBILE_PCM_BYTES, WAV_PCM_LIMIT } from '../sync/mobile-pcm';
 import type { MobileRecording } from '../sync/mobile-library';
 import { pcmBytes } from '../audio/pcm';
-import { readNativeCheckpoint, type NativeCheckpoint } from '../sync/native-recording-checkpoint';
+import { meetingRecoveryIssue, readNativeCheckpoint, type NativeCheckpoint } from '../sync/native-recording-checkpoint';
 import { Button } from './ui';
 
 const waveSize = 28;
@@ -12,7 +12,7 @@ const meterInterval = 80;
 
 export function QuickMobileRecording({ vaultId, append, commit, status, visible, showRecorder, onActive, onLiveRecording, lockedSave }: {
   vaultId: string;
-  append: (entry: MobileRecording, sequence: number, offset: number, bytes: Uint8Array<ArrayBuffer>) => Promise<void>;
+  append: (entry: MobileRecording, sequence: number, offset: number, frames: Uint8Array<ArrayBuffer>[]) => Promise<void>;
   commit: (entry: MobileRecording, sequence: number) => Promise<void>;
   visible: boolean;
   showRecorder: () => void;
@@ -25,6 +25,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   const wave = useRef<HTMLDivElement>(null);
   const currentMarks = useRef<number[]>([]);
   const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'paused' | 'saving'>('idle');
+  const [progress, setProgress] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState('');
   const mainControl = useRef<HTMLButtonElement>(null);
@@ -37,6 +38,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   const mounted = useRef(false);
   const checkpointKey = 'lingji:native-recording:' + vaultId;
   const [recovery, setRecovery] = useState(() => readNativeCheckpoint(checkpointKey));
+  const [meetingFile, setMeetingFile] = useState<{ id: string; bytes: number; lowSpace: boolean } | null>(null);
 
   useLayoutEffect(() => {
     if (!moveControlFocus.current) return;
@@ -81,19 +83,110 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
     }
   }, [phase, lockedSave]);
 
-  const detectSystemAudio = useRef<() => void>(() => {});
+  const [canDetect, setCanDetect] = useState(() => typeof document !== 'undefined' && Boolean(document.documentElement?.hasAttribute?.('data-meeting-detection')));
+  const [watching, setWatching] = useState(false);
+  const retryMeetingWrites = useRef<(() => void) | null>(null);
+  const meetingRequested = useRef(false);
+  const armedId = useRef('');
+  const meetingOwner = useRef('');
+  function watchMeeting(enabled: boolean) {
+    if (enabled && document.documentElement.hasAttribute('data-meeting-recovery')) {
+      const id = crypto.randomUUID();
+      // Register the recovery handle in the current vault before asking
+      // Android to capture, including when the WebView goes to sleep.
+      try {
+        if (!meetingOwner.current || localStorage.getItem(checkpointKey)) throw new Error();
+        localStorage.setItem(checkpointKey, JSON.stringify({ id, at: Date.now(), offset: 0, sequence: 0, marks: [], meeting: true }));
+      } catch { setError('无法登记恢复信息，请检查本机存储并先恢复上次录音'); return; }
+      armedId.current = id;
+    }
+    if (!enabled && armedId.current) setRecovery(readNativeCheckpoint(checkpointKey));
+    meetingRequested.current = enabled;
+    setWatching(enabled);
+    setError('');
+    if (enabled && armedId.current) {
+      dispatchEvent(new CustomEvent('lingji:native-microphone', { detail: 'system-audio-arm:' + meetingOwner.current + ':' + armedId.current }));
+      return;
+    }
+    dispatchEvent(new Event(enabled ? 'lingji:system-audio-arm' : 'lingji:system-audio-disarm'));
+  }
   useEffect(() => {
+    if (lockedSave !== undefined && meetingRequested.current) watchMeeting(false);
+  }, [lockedSave]);
+  const detectSystemAudio = useRef<(saved: NativeCheckpoint | null) => void>(() => {});
+  useEffect(() => {
+    let cancelled = false;
+    const findMeeting = async () => {
+      if (!document.documentElement?.hasAttribute?.('data-meeting-recovery')) return;
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('lingji:meeting:' + vaultId));
+      if (cancelled) return;
+      const owner = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      meetingOwner.current = owner;
+      const existing = readNativeCheckpoint(checkpointKey);
+      if (!existing || existing.meeting) {
+        dispatchEvent(new CustomEvent('lingji:native-microphone', { detail: 'system-audio-find:' + owner }));
+      }
+    };
     const detect = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== 'system-audio-detected') return;
-      detectSystemAudio.current();
+      const message = (event as CustomEvent<string>).detail;
+      if (message === 'system-audio-supported') setCanDetect(true);
+      if (message === 'system-audio-recovery-supported') void findMeeting();
+      if (meetingOwner.current && message.startsWith('system-audio-found:' + meetingOwner.current + ':')
+          && !closeCapture.current && !armedId.current) {
+        const [, , id, at, length, free] = message.split(':');
+        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || !/^\d{1,13}$/.test(at)) return;
+        const existing = readNativeCheckpoint(checkpointKey);
+        if (existing && (!existing.meeting || existing.id !== id)) return;
+        if (/^\d{1,10}$/.test(length)) {
+          const bytes = Number(length);
+          setMeetingFile({ id, bytes, lowSpace: Number(free) < 120_000_000 });
+          if (existing) {
+            const issue = meetingRecoveryIssue(existing, bytes);
+            if (issue) setError(issue);
+          }
+        }
+        if (existing) return;
+        const saved: NativeCheckpoint = { id, at: Number(at), offset: 0, sequence: 0, marks: [], meeting: true };
+        setRecovery(saved);
+        try { localStorage.setItem(checkpointKey, JSON.stringify(saved)); }
+        catch { setError('请腾出存储空间后恢复会议录音'); }
+      }
+      if (message.startsWith('system-audio-error:') || message.startsWith('system-audio-warning:')) {
+        setError(message.slice(message.indexOf(':') + 1));
+      }
+      if (armedId.current && message === 'system-audio-empty:' + armedId.current) {
+        if (readNativeCheckpoint(checkpointKey)?.id === armedId.current) localStorage.removeItem(checkpointKey);
+        armedId.current = '';
+        setRecovery(null);
+      }
+      const detected = message === (armedId.current ? 'system-audio-detected:' + armedId.current : 'system-audio-detected');
+      if (detected && meetingRequested.current) {
+        const saved = armedId.current ? readNativeCheckpoint(checkpointKey) : null;
+        if (!armedId.current || saved?.id === armedId.current && saved.meeting) detectSystemAudio.current(saved);
+        else dispatchEvent(new Event('lingji:system-audio-disarm'));
+        armedId.current = '';
+      }
+      if (detected || message === 'system-audio-ended' || message.startsWith('system-audio-error:')) {
+        if (armedId.current) setRecovery(readNativeCheckpoint(checkpointKey));
+        meetingRequested.current = false;
+        setWatching(false);
+      }
     };
     addEventListener('lingji:system-audio', detect);
-    return () => removeEventListener('lingji:system-audio', detect);
+    void findMeeting();
+    return () => {
+      cancelled = true;
+      removeEventListener('lingji:system-audio', detect);
+      if (meetingRequested.current) dispatchEvent(new Event('lingji:system-audio-disarm'));
+    };
   }, []);
   useLayoutEffect(() => {
-    detectSystemAudio.current = () => {
-      if (lockedSave === undefined && !recovery && phase === 'idle' && !draft.current && !closeCapture.current) void start(true);
-      else dispatchEvent(new Event('lingji:system-audio-disarm'));
+    detectSystemAudio.current = saved => {
+      if (lockedSave === undefined && !recovery && phase === 'idle' && !draft.current && !closeCapture.current) void start(true, saved);
+      else {
+        if (saved) setRecovery(saved);
+        dispatchEvent(new Event('lingji:system-audio-disarm'));
+      }
     };
   });
 
@@ -101,6 +194,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
     setPhase('starting');
     onActive?.(true);
     setElapsed(0);
+    setProgress(0);
     setLastMark(saved?.marks.at(-1) ?? -1);
     currentMarks.current = saved?.marks.slice() ?? [];
     setError('');
@@ -108,11 +202,15 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       ? (window as Window & { webkit?: { messageHandlers?: { lingjiMicrophone?: { postMessage: (value: string) => void } } } })
         .webkit?.messageHandlers?.lingjiMicrophone
       : undefined;
-    const native = Boolean(iosMicrophone) || !system && /\bLingJi-Android\/(?:0\.4-preview\.(?:2[7-9]|[3-9]\d|\d{3,}))\b/.test(navigator.userAgent);
+    const meeting = saved?.meeting === true;
+    const owner = meetingOwner.current;
+    const restoringMeeting = meeting && !system;
+    const native = meeting ? Boolean(owner) : Boolean(iosMicrophone) || !system && /\bLingJi-Android\/(?:0\.4-preview\.(?:2[7-9]|[3-9]\d|\d{3,}))\b/.test(navigator.userAgent);
     if (saved && !native) { setPhase('idle'); setError('请在录制这段音频的客户端恢复'); onActive?.(false); return; }
     const nativeMeter = native && !/\bLingJi-Android\/0\.4-preview\.27\b/.test(navigator.userAgent);
     let context: AudioContext | undefined, stream: MediaStream | undefined;
     let systemListener: ((event: Event) => void) | undefined;
+    let systemEnded = false;
     let nativeListener: ((event: Event) => void) | undefined;
     let pollMeter: (() => void) | undefined;
     let readNative: (() => void) | undefined;
@@ -132,7 +230,10 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       clearTimeout(nativeDeadline);
       clearTimeout(meterTimer);
       cancelAnimationFrame(meterFrame);
-      dispatchEvent(new Event(system ? 'lingji:system-audio-disarm' : 'lingji:recording-closed'));
+      if (meeting) sendNative('system-audio-finish:' + owner + ':' + saved.id);
+      else if (!system) dispatchEvent(new Event('lingji:recording-closed'));
+      else if (systemEnded) dispatchEvent(new Event('lingji:system-audio-disarm'));
+      else dispatchEvent(new Event('lingji:system-audio-finish'));
       if (context && context.state !== 'closed') void context.close().catch(() => {});
     };
     closeCapture.current = close;
@@ -168,38 +269,62 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
         context.createMediaStreamSource(stream).connect(rumble).connect(hiss).connect(node).connect(mute).connect(context.destination);
       }
       const pending: Uint8Array<ArrayBuffer>[] = [];
-      const id = saved?.id ?? crypto.randomUUID(), at = saved?.at ?? Date.now();
-      const name = (system ? '会议录音' : '手机录音') + ' · ' + new Date().toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const id = saved?.id ?? crypto.randomUUID(), at = system ? Date.now() : saved?.at ?? Date.now();
+      const name = (system || meeting ? '会议录音' : '手机录音') + ' · ' + new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
       let queued = saved?.sequence ?? 0, offset = saved?.offset ?? 0;
       const checkpoint = () => {
-        if (native) localStorage.setItem(checkpointKey, JSON.stringify({ id, at, sequence: queued, offset, marks: currentMarks.current }));
+        if (native) localStorage.setItem(checkpointKey, JSON.stringify({ id, at, sequence: queued, offset, marks: currentMarks.current, meeting: meeting || undefined }));
       };
-      const release = () => {
+      let missing = false;
+      const release = async () => {
         if (!native) return;
-        sendNative('native-release:' + id);
-        localStorage.removeItem(checkpointKey);
+        if (meeting && !missing) await new Promise<void>((resolve, reject) => {
+          const finishRelease = (success: boolean) => {
+            clearTimeout(timer);
+            removeEventListener('lingji:native-microphone-result', result);
+            if (success) resolve();
+            else reject(new Error('尚未确认原生录音已清理，请重试'));
+          };
+          const result = (event: Event) => {
+            const data = (event as CustomEvent<string>).detail;
+            if (data === id + ':released' || data === id + ':retained') finishRelease(data.endsWith(':released'));
+          };
+          const timer = window.setTimeout(() => finishRelease(false), 5000);
+          addEventListener('lingji:native-microphone-result', result);
+          sendNative('system-audio-release:' + owner + ':' + id + ':' + offset * 2);
+        });
+        else if (!meeting) sendNative('native-release:' + id);
+        if (readNativeCheckpoint(checkpointKey)?.id === id) localStorage.removeItem(checkpointKey);
         setRecovery(null);
       };
       let writing: Promise<void> | null = null;
+      let stoppedReason = '';
+      let progressAt = 0;
       function drain() {
         return writing ??= (async () => {
           while (pending.length) {
-            const pcm = pending[0];
-            await append({ id, title: name, at, seconds: Math.floor((offset * 2 + pcm.length) / MOBILE_PCM_BYTES),
-              marks: currentMarks.current.slice() }, queued, offset, pcm);
-            queued++;
-            offset += pcm.byteLength / 2;
-            pending.shift();
-            pcm.fill(0);
+            // Acknowledge an entire bounded batch only after both durable stores commit.
+            const frames = pending.slice(0, 8);
+            const samples = frames.reduce((sum, frame) => sum + frame.byteLength / 2, 0);
+            await append({ id, title: name, at, seconds: Math.floor((offset + samples) * 2 / MOBILE_PCM_BYTES),
+              marks: currentMarks.current.slice() }, queued, offset, frames);
+            queued += frames.length;
+            offset += samples;
+            pending.splice(0, frames.length);
+            for (const frame of frames) frame.fill(0);
+            if (ending && performance.now() - progressAt > 150) {
+              setProgress(Math.floor(offset * 2 / MOBILE_PCM_BYTES));
+              progressAt = performance.now();
+            }
             checkpoint();
           }
         })().finally(() => { writing = null; });
       }
       onLiveRecording?.(id);
       const levels = Array.from({ length: waveSize }, () => .15);
-      const systemPacket = system ? new Uint8Array(MOBILE_PCM_BYTES) : null;
-      let systemBuffered = 0;
-      let size = offset * 2, ending = false, finished = false, deadline = 0, capturePaused = false, systemSilenced = false;
+      const systemPacket = system && !native ? new Uint8Array(MOBILE_PCM_BYTES) : null;
+      let systemBuffered = 0, systemFrames = 0, unconfirmedFrames = 0;
+      let size = offset * 2, ending = restoringMeeting, finished = false, deadline = 0, capturePaused = false, systemSilenced = false;
       let displayedSeconds = Math.floor(size / MOBILE_PCM_BYTES), latestLevel = 0;
       setElapsed(displayedSeconds);
       const updateElapsed = (bytes: number) => {
@@ -223,7 +348,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       const parkNative = (message: string) => {
         if (finished) return;
         finished = true;
-        sendNative('native-finish:' + id);
+        if (!meeting) sendNative('native-finish:' + id);
         clearTimeout(deadline);
         close();
         finishCapture.current = null;
@@ -249,28 +374,42 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
         close();
         if (!mounted.current) return;
         if (!size) {
-          release();
+          void release().catch(() => setRecovery(readNativeCheckpoint(checkpointKey)));
           onLiveRecording?.('');
           setError('没有录到音频');
           setPhase('idle');
           onActive?.(false);
           return;
         }
+        let committed = false;
         void persist(async () => {
-          await drain().catch(() => drain());
-          await commit({ id, title: name, at, seconds: Math.floor(size / MOBILE_PCM_BYTES), marks: currentMarks.current.slice() }, queued);
-          release();
-          if (interrupted && mounted.current) setError('麦克风录音已中断，可用片段已保存');
+          if (meeting) await drain();
+          else await drain().catch(() => drain());
+          if (!committed) {
+            await commit({ id, title: name, at, seconds: Math.floor(size / MOBILE_PCM_BYTES), marks: currentMarks.current.slice() }, queued);
+            committed = true;
+          }
+          await release();
+          if (mounted.current) {
+            if (stoppedReason || interrupted) setError(stoppedReason || '麦克风录音已中断，可用片段已保存');
+          }
         });
       };
       finishCapture.current = () => {
         if (ending) return;
         ending = true;
+        setProgress(Math.floor(offset * 2 / MOBILE_PCM_BYTES));
         setPhase('saving');
         if (native) {
-          sendNative('native-finish:' + id);
+          sendNative((meeting ? 'system-audio-finish:' + owner + ':' : 'native-finish:') + id);
           deadline = window.setTimeout(() => parkNative('录音尚未排空，可恢复后继续保存'), 15_000);
           readNative?.();
+          return;
+        }
+        if (system) {
+          // Native owns the queued tail. Never time out into disarm while
+          // local writes are blocked or waiting for explicit user retry.
+          dispatchEvent(new Event('lingji:system-audio-finish'));
           return;
         }
         if (!node) { finish(); return; }
@@ -300,38 +439,65 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
         if (available > 0) {
           pending.push(new Uint8Array(available === pcm.byteLength ? pcm : pcm.slice(0, available)));
           size += available;
-          if (!writing) void drain().catch(() => {
+          if (systemPacket) {
+            if (!finished && !writing && !retryMeetingWrites.current) saveMeetingFrames();
+          } else if (!writing) void drain().catch(() => {
+            if (meeting) { parkNative('本机暂时无法写入，请腾出存储空间后恢复会议录音'); return; }
             if (mounted.current) setError('本机录音暂时无法写入，请检查可用空间');
               if (!ending) finishCapture.current?.();
           });
           if (!nativeMeter) updateElapsed(size);
         }
-        if (size >= WAV_PCM_LIMIT || pending.length >= 48) finishCapture.current?.();
+        if (size >= WAV_PCM_LIMIT || (!native && pending.length >= 48)) {
+          stoppedReason = size >= WAV_PCM_LIMIT ? '已达到录音容量上限，现有片段已保存' : '本机写入过慢，录音已停止，现有片段已保存';
+          if (!ending) finishCapture.current?.();
+        }
       };
 
+      function saveMeetingFrames() {
+        if (finished || writing) return;
+        retryMeetingWrites.current = null;
+        setError('');
+        void drain().then(() => {
+          if (finished || writing || !mounted.current) return;
+          if (pending.length) { saveMeetingFrames(); return; }
+          const count = unconfirmedFrames;
+          unconfirmedFrames = 0;
+          for (let index = 0; index < count; index++) dispatchEvent(new Event('lingji:system-audio-ack'));
+        }, () => {
+          if (finished || !mounted.current) return;
+          retryMeetingWrites.current = saveMeetingFrames;
+          setError('本机暂时无法写入。请腾出存储空间后重试，保存前请勿关闭聆记。');
+          if (!ending) finishCapture.current?.();
+        });
+      }
       function flushSystemPacket() {
         if (!systemPacket || !systemBuffered) return;
         const buffer = systemPacket.slice(0, systemBuffered).buffer;
         systemBuffered = 0;
+        unconfirmedFrames += systemFrames;
+        systemFrames = 0;
         onAudio({ type: 'pcm', buffer });
       }
       if (node) node.port.onmessage = ({ data }) => onAudio(data);
       else if (native) {
-        let captured = size, ready = false, reading = false;
+        let captured = size, ready = false, reading = false, waitingForWrite = false;
+        let checkingRecovery = restoringMeeting;
         const read = () => {
-          if (finished || reading || (nativeMeter && document.hidden && !ending)) return;
+          if (!mounted.current || finished || checkingRecovery || reading || waitingForWrite || (nativeMeter && document.hidden && !ending)) return;
           clearTimeout(nativePoll);
           if (pending.length > 8) {
-            if (!writing) void drain().catch(() => {
-                parkNative('本机存储暂不可用，恢复后可继续保存录音');
-              });
-            nativePoll = window.setTimeout(read, iosMicrophone && capturePaused ? 750 : 250);
+            waitingForWrite = true;
+            void drain().then(() => {
+              waitingForWrite = false;
+              read();
+            }, () => parkNative('本机存储暂不可用，恢复后可继续保存录音'));
             return;
           }
           reading = true;
 
           nativePoll = window.setTimeout(() => { reading = false; read(); }, 2500);
-          sendNative('native-read:' + id + ':' + captured);
+          sendNative((meeting ? 'system-audio-read:' + owner + ':' : 'native-read:') + id + ':' + captured);
         };
         const nativeError = (message: string) => {
           if (size) { finish(true); return; }
@@ -342,13 +508,22 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           const result = (event as CustomEvent<string>).detail;
           if (!result.startsWith(id + ':') || finished) return;
           let data = result.slice(id.length + 1);
+          if (meeting && (data === 'released' || data === 'retained')) return;
           if (data.startsWith('read:')) {
+            if (checkingRecovery) return;
             const end = data.indexOf(':', 5);
             if (end < 0 || Number(data.slice(5, end)) !== captured) return;
             data = data.slice(end + 1);
           }
           if (data === 'error') { if (ready || saved) parkNative('麦克风读取中断，可恢复后继续保存'); else nativeError('麦克风录音中断，请重试'); return; }
-          if (data === 'missing') { nativeError('原生录音文件已不可用'); return; }
+          if (data === 'missing') {
+            if (meeting) {
+              missing = true;
+              size = 0;
+            }
+            nativeError(meeting ? '未找到会议临时文件。已有回听和待发副本不受影响' : '原生录音文件已不可用');
+            return;
+          }
           if (data === 'permission') { nativeError('请允许麦克风权限后重试'); return; }
           if (data === 'interrupted') { nativeError('麦克风录音已中断'); return; }
           if (data === 'end') { finish(); return; }
@@ -359,7 +534,26 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
             }
             return;
           }
-          if (data === 'status:starting') return;
+          if (checkingRecovery && saved && data.startsWith('status:') && data !== 'status:starting') {
+            const bytes = Number(data.split(':')[1]);
+            const issue = meetingRecoveryIssue(saved, bytes);
+            if (issue) { parkNative(issue); return; }
+            clearTimeout(nativePoll);
+            checkingRecovery = false;
+            ready = true;
+            clearTimeout(nativeDeadline);
+            sendNative('system-audio-finish:' + owner + ':' + id);
+            deadline = window.setTimeout(() => parkNative('恢复尚未完成，请稍后继续保存'), 15_000);
+            read();
+            return;
+          }
+          if (data === 'status:starting') {
+            if (checkingRecovery) {
+              clearTimeout(nativePoll);
+              nativePoll = window.setTimeout(() => sendNative('system-audio-status:' + owner + ':' + id), 250);
+            }
+            return;
+          }
           if (data !== 'starting' && !ready) {
             ready = true;
             clearTimeout(nativeDeadline);
@@ -381,7 +575,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           clearTimeout(nativePoll);
           reading = false;
           if (data === 'wait' || data === 'starting') {
-            nativePoll = window.setTimeout(read, iosMicrophone && capturePaused ? 750 : 250);
+            nativePoll = window.setTimeout(read, ending ? 50 : iosMicrophone && capturePaused ? 750 : 250);
           } else {
             if (ending) {
               clearTimeout(deadline);
@@ -395,22 +589,27 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
               onAudio({ type: 'meter', value: Math.sqrt(meanSquare) });
             }
             onAudio({ type: 'pcm', buffer: bytes.buffer });
-            nativePoll = window.setTimeout(read, 0);
+            if (ending) read();
+            else nativePoll = window.setTimeout(read, 0);
           }
         };
         closeCapture.current = () => {
-          sendNative('native-finish:' + id);
+          if (!meeting) sendNative('native-finish:' + id);
           close();
         };
         addEventListener('lingji:native-microphone-result', nativeListener);
         checkpoint();
-        sendNative((saved ? 'native-attach:' : 'native-start:') + id);
+        if (restoringMeeting) {
+          setPhase('saving');
+          setProgress(Math.floor(offset * 2 / MOBILE_PCM_BYTES));
+        }
         nativeDeadline = window.setTimeout(() => parkNative('原生录音未响应，可恢复后重试'), 15_000);
+        sendNative((meeting ? 'system-audio-attach:' + owner + ':' : saved ? 'native-attach:' : 'native-start:') + id);
         if (nativeMeter) {
           pollMeter = function refreshMeter() {
             clearTimeout(meterTimer);
             if (document.hidden || finished || ending) return;
-            sendNative('native-status:' + id);
+            sendNative((meeting ? 'system-audio-status:' + owner + ':' : 'native-status:') + id);
             meterTimer = window.setTimeout(refreshMeter, iosMicrophone ? 160 : meterInterval);
           };
           document.addEventListener('visibilitychange', pollMeter);
@@ -426,14 +625,27 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       else if (systemPacket) {
         systemListener = event => {
           const data = (event as CustomEvent<string>).detail;
-          if (data === 'system-audio-ended') finish();
-          if (!data.startsWith('system-audio-frame:') || ending || capturePaused) return;
+          if (finished) return;
+          if (data === 'system-audio-ended') {
+            systemEnded = true;
+            retryMeetingWrites.current = null;
+            finish();
+            return;
+          }
+          if (data === 'system-audio-tail') {
+            flushSystemPacket();
+            return;
+          }
+          if (data.startsWith('system-audio-error:')) stoppedReason = data.slice(data.indexOf(':') + 1);
+          if (!data.startsWith('system-audio-frame:')) return;
+          // Pausing stops new input. Already captured backlog is still owed.
           const bytes = pcmBytes(data.slice('system-audio-frame:'.length));
           const pcm = new Int16Array(bytes.buffer);
           const meanSquare = pcm.reduce((sum, sample) => sum + sample * sample, 0) / pcm.length / 32768 ** 2;
           onAudio({ type: 'meter', value: Math.sqrt(meanSquare) });
           systemPacket.set(bytes, systemBuffered);
           systemBuffered += bytes.byteLength;
+          systemFrames++;
           if (systemBuffered === systemPacket.length) flushSystemPacket();
         };
         addEventListener('lingji:system-audio', systemListener);
@@ -443,8 +655,9 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
     } catch (failure) {
       close();
       if (!mounted.current) return;
-      setRecovery(readNativeCheckpoint(checkpointKey));
-      if (failure instanceof DOMException && failure.name === 'NotAllowedError') setError('请允许麦克风权限后重试');
+      setRecovery(readNativeCheckpoint(checkpointKey) ?? (meeting ? saved : null));
+      if (meeting) setError('无法登记保存进度，请检查手机存储空间后再恢复会议录音');
+      else if (failure instanceof DOMException && failure.name === 'NotAllowedError') setError('请允许麦克风权限后重试');
       else if (failure instanceof DOMException && failure.name === 'NotReadableError') setError('麦克风暂时无法使用，请重试');
       else setError(failure instanceof Error ? failure.message : '无法启动录音');
       setPhase('idle');
@@ -456,7 +669,11 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   const label = phase === 'recording' ? '暂停录音' : phase === 'paused' ? '继续录音' : phase === 'saving' ? '正在保存' : phase === 'starting' ? '正在启动' : draft.current ? '重试保存' : recovery ? '恢复上次录音' : '开始录音';
   const paused = phase === 'paused';
   const capturing = phase === 'recording' || paused;
-  const feedback = paused ? '已暂停' : phase === 'idle' && recovery ? '点按恢复上次录音' : status;
+  const file = recovery?.meeting && meetingFile?.id === recovery.id ? meetingFile : null;
+  const recoveryHint = file
+    ? `会议临时文件约 ${(file.bytes / 1_000_000).toFixed(2)} MB，${file.lowSpace ? '剩余空间不足 120 MB，请腾出空间后恢复' : '保存后删除临时文件'}`
+    : recovery?.meeting ? '点按恢复会议录音，保存后清理临时文件' : '点按恢复上次录音';
+  const feedback = phase === 'saving' ? (progress ? '正在保存到本机 · 已保存 ' + progress + ' 秒' : '正在保存到本机') : paused ? '已暂停' : phase === 'idle' && recovery ? recoveryHint : status;
   if (!visible) return (capturing || phase === 'saving' || draft.current) && <aside className="quick-mobile-mini liquid-material liquid-dock" aria-label="录音状态">
     <span><i aria-hidden="true"/>{capturing ? time : label}</span>
     <Button variant="ghost" onClick={showRecorder}>返回记录</Button>
@@ -468,7 +685,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           {Array.from({ length: waveSize }, (_, index) => <i key={index} style={{ transform: `rotate(${index * 360 / waveSize}deg)` }}/>)}
         </div>}
         <button ref={mainControl} type="button" className="button quick-mobile-control" aria-label={paused ? '暂停录音' : label}
-          disabled={paused || phase === 'starting' || phase === 'saving'} onClick={event => {
+          disabled={watching || paused || phase === 'starting' || phase === 'saving'} onClick={event => {
             if (phase === 'recording') {
               moveControlFocus.current = event.detail === 0;
               setCapturePaused.current?.(true);
@@ -508,8 +725,14 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
             setLastMark(elapsed);
           }}><BookmarkSimple size={17} weight={lastMark === elapsed ? 'fill' : 'regular'}/></button>}
       </div>}
+      {phase === 'saving' && retryMeetingWrites.current &&
+        <Button type="button" onClick={() => retryMeetingWrites.current?.()}>重试保存会议录音</Button>}
+      {canDetect && phase === 'idle' && !draft.current && !recovery && lockedSave === undefined &&
+        <Button variant="ghost" aria-pressed={watching} onClick={() => watchMeeting(!watching)}>
+          {watching ? '取消会议检测' : '自动记录下一场会议'}
+        </Button>}
       <div className="quick-mobile-feedback">
-        {error ? <p className="quick-mobile-issue" role="alert">{error}</p> : (capturing || (phase === 'idle' && Boolean(recovery))) && feedback && <p role="status">{feedback}</p>}
+        {error ? <p className="quick-mobile-issue" role="alert">{error}</p> : (capturing || phase === 'saving' || (phase === 'idle' && (Boolean(recovery) || elapsed > 0))) && feedback && <p role="status" aria-live={phase === 'saving' && progress ? 'off' : 'polite'}>{feedback}</p>}
       </div>
     </div>
   </section>;

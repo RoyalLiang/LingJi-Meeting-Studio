@@ -15,16 +15,16 @@ async function quickRecordHarness({ active, issues, minutesMode = 'asr-llm', min
   const compiled = (await transform(app.slice(start, end) + '\nexports.quickRecord = quickRecord;', { loader: 'ts' })).code;
   const state = { modal: undefined, error: '', recording: false, issues: [], created: null, starts: 0 };
   const controller = { active, startMeeting: async () => { state.starts++; return issues; }, stop: async () => { controller.active = false; } };
-  const sandbox = { minutesAvailable, exports: {}, recording: false, busy: false, scope: 'all', boot: { audioMinutesDefault, providers: { minutes, textMinutes, minutesMode } }, captureAllowed: () => true,
+  const sandbox = { pendingQuickCleanup:{current:null},minutesAvailable, exports: {}, recording: false, busy: false, scope: 'all', boot: { audioMinutesDefault, providers: { minutes, textMinutes, minutesMode } }, captureAllowed: () => true,
     capture: { current: null }, activeId: { current: '' }, controllerFor: () => controller,
-    api: async (_path, method, body) => method === 'POST' ? (state.created = body, { id: 'quick-fixture' }) : { records: [{ id: 'quick-fixture' }] },
+    api: async (_path, method, body) => method === 'POST' ? (state.created = body, { id: 'quick-fixture',cursor:'1' }) : { records: [{ id: 'quick-fixture' }] },
     setError: value => { state.error = value; }, setCaptureIssues: value => { state.issues = value; }, setBusy() {}, setCapturePhase() {},
     selectRecord() {}, rememberRecord() {}, setQueueRecords() {}, loadList: async () => {}, refresh: async () => {},
     setModal: value => { state.modal = value; }, setRecording: value => { state.recording = value; }, messageOf: error => error.message,
   };
   vm.runInNewContext(compiled, sandbox);
   await sandbox.exports.quickRecord();
-  return { state, capture: sandbox.capture };
+  return { state, capture: sandbox.capture, pending:sandbox.pendingQuickCleanup.current };
 }
 
 test('quick recording keeps a working microphone active without opening source selection after another lane fails', async () => {
@@ -42,6 +42,8 @@ test('quick recording opens explicit recovery only when no requested audio sourc
   const h = await quickRecordHarness({ active: false, issues: [{ kind: 'microphone', message: '麦克风权限被拒绝' }, { kind: 'display', message: '系统音频权限被拒绝' }] });
   assert.equal(h.state.recording, false);
   assert.equal(h.state.modal, 'capture');
+  assert.equal(h.pending.id,'quick-fixture');
+  assert.equal(h.pending.cursor,'1');
   assert.equal(h.state.issues.length, 2);
   assert.equal(h.capture.current, null);
 });
@@ -119,10 +121,10 @@ async function captureHarness({ noDisplayAudio = false, micFailure = false, disp
     async suspend() { this.state = 'suspended'; }
     async close() { this.state = 'closed'; }
     addEventListener(name, fn) { this.handlers[name] = fn; }
-    createMediaStreamSource() { return { connect: () => ({ connect: () => ({ connect() {} }) }) }; }
+    createMediaStreamSource() { return { disconnect() {}, connect: () => ({ connect: () => ({ connect() {} }) }) }; }
     createGain() { return { gain: { value: 1 } }; }
   }
-  class AudioWorkletNode { constructor() { this.port = { postMessage: message => { if (message.type === 'flush' || message.type === 'pause') queueMicrotask(() => this.port.onmessage?.({ data: { type: 'flushed' } })); } }; nodes.push(this); } }
+  class AudioWorkletNode { disconnect(){this.detached=true;} constructor() { this.port = { postMessage: message => { if (message.type === 'flush' || message.type === 'pause') queueMicrotask(() => this.port.onmessage?.({ data: { type: 'flushed' } })); } }; nodes.push(this); } }
   const sandbox = { exports: {}, AudioContext, AudioWorkletNode, AbortController, DOMException, Error, window: { setTimeout, clearTimeout, isSecureContext: true }, setTimeout, clearTimeout,
     navigator: { mediaDevices: {
       getUserMedia: async () => { calls.push('microphone'); if (micFailure) throw new Error('麦克风权限被拒绝'); return calls.filter(call => call === 'microphone').length === 1 ? mic : stream('测试麦克风'); },
@@ -263,7 +265,9 @@ test('meeting retries do not reopen an explicitly closed microphone', async () =
   const oldNode = h.nodes[1], oldHandler = oldNode.port.onmessage;
   await h.controller.disconnect('microphone');
   assert.equal(h.mic.audioTrack.readyState, 'ended');
-  assert.equal(h.contexts[1].state, 'closed');
+  assert.equal(h.contexts.length,1);
+  assert.equal(h.contexts[0].state, 'running');
+  assert.equal(oldNode.detached,true);
   assert.equal(oldNode.port.onmessage, null);
   assert.equal(h.display.audioTrack.readyState, 'live');
   assert.equal(h.controller.active, true);

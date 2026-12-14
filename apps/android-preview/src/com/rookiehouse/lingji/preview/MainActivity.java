@@ -487,6 +487,27 @@ public final class MainActivity extends Activity {
                 if (port != recordingPort) return;
                 String data = message.getData();
                 if (data == null) return;
+                if (data.matches("system-audio-find:[0-9a-f]{64}")) {
+                    String owner = data.substring(data.indexOf(':') + 1);
+                    recordingReads.execute(() -> {
+                        String found = NativeMicrophone.findMeeting(MainActivity.this, owner);
+                        runOnUiThread(() -> {
+                            if (found != null && port == recordingPort) postToRecorder("system-audio-found:" + owner + ":" + found);
+                        });
+                    });
+                    return;
+                }
+                if (data.matches("system-audio-attach:[0-9a-f]{64}:[a-f0-9-]{36}")) {
+                    String[] fields = data.split(":");
+                    postToRecorder("native:" + fields[2] + ":" + RecordingService.attach(MainActivity.this, fields[2], fields[1]));
+                    return;
+                }
+                if (data.matches("system-audio-release:[0-9a-f]{64}:[a-f0-9-]{36}:[0-9]{1,10}")) {
+                    String[] fields = data.split(":");
+                    boolean released = RecordingService.releaseMeeting(MainActivity.this, fields[1], fields[2], Long.parseLong(fields[3]));
+                    postToRecorder("native:" + fields[2] + (released ? ":released" : ":retained"));
+                    return;
+                }
                 if (data.matches("native-(?:attach|release):[a-f0-9-]{36}")) {
                     String id = data.substring(data.indexOf(':') + 1);
                     if (data.startsWith("native-release:")) {
@@ -495,18 +516,26 @@ public final class MainActivity extends Activity {
                     else postToRecorder("native:" + id + ":" + RecordingService.attach(MainActivity.this, id));
                     return;
                 }
+                if (data.matches("system-audio-(?:status|finish):[a-f0-9]{64}:[a-f0-9-]{36}")) {
+                    String[] fields = data.split(":");
+                    if (data.startsWith("system-audio-finish:")) RecordingService.finish(fields[2], fields[1]);
+                    else postToRecorder("native:" + fields[2] + ":" + RecordingService.status(fields[2], fields[1]));
+                    return;
+                }
                 if (data.matches("native-(?:start|finish):[a-f0-9-]{36}")) {
                     String id = data.substring(data.indexOf(':') + 1);
                     if (data.startsWith("native-finish:")) RecordingService.finish(id);
                     else requestNativeCapture(id);
                     return;
                 }
-                if (data.matches("native-read:[a-f0-9-]{36}:[0-9]{1,10}")) {
+                if (data.matches("(?:native-read|system-audio-read:[a-f0-9]{64}):[a-f0-9-]{36}:[0-9]{1,10}")) {
                     String[] fields = data.split(":");
+                    String owner = fields.length == 4 ? fields[1] : null;
+                    String id = fields[fields.length - 2], offset = fields[fields.length - 1];
                     recordingReads.execute(() -> {
-                        String result = RecordingService.read(fields[1], Long.parseLong(fields[2]));
+                        String result = RecordingService.read(id, Long.parseLong(offset), owner);
                         runOnUiThread(() -> {
-                            if (port == recordingPort) postToRecorder("native:" + fields[1] + ":read:" + fields[2] + ":" + result);
+                            if (port == recordingPort) postToRecorder("native:" + id + ":read:" + offset + ":" + result);
                         });
                     });
                     return;
@@ -540,20 +569,45 @@ public final class MainActivity extends Activity {
                     }, "lingji-update-check").start();
                     return;
                 }
-                switch (data) {
+                final String armId = data.matches("system-audio-arm:[0-9a-f]{64}:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+                    ? data.substring(data.lastIndexOf(':') + 1) : null;
+                switch (armId == null ? data : "system-audio-arm") {
                     case "direct-addresses":
                         postToRecorder("direct-addresses:" + directAddresses());
                         break;
                     case "ready":
                         recordingBridgeReady = true;
                         MeetingCaptureService.messages = MainActivity.this::postToRecorder;
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            postToRecorder("system-audio-recovery-supported");
+                            postToRecorder("system-audio-supported");
+                        }
                         flushPendingRecordingStart();
                         break;
                     case "system-audio-arm":
-                        requestSystemAudio();
+                        if (meetingRequested) break;
+                        meetingId = armId;
+                        meetingOwner = armId == null ? null : data.split(":")[1];
+                        if (resumed && Build.VERSION.SDK_INT >= 29) {
+                            meetingRequested = true;
+                            new android.app.AlertDialog.Builder(MainActivity.this)
+                                .setTitle("检测下一场会议并录音？")
+                                .setMessage("通知使用权可让聆记读取通知。检测期间仅在本机核对支持的会议应用和通话状态。会议开始后会用麦克风录音，结束后停止检测。请先征得参会者同意。"
+                                    + (armId == null ? "" : "\n\n为防止中断丢失录音，应用会在私有目录临时保存未加密音频，每小时约 115 MB，回听和待发副本另占空间。确认保存后删除临时文件，中断后请尽快恢复。"))
+                                .setPositiveButton("继续", (dialog, which) -> {
+                                    if (port != recordingPort || !meetingRequested || !java.util.Objects.equals(armId, meetingId)) return;
+                                    requestSystemAudio();
+                                })
+                                .setNegativeButton("取消", (dialog, which) -> postToRecorder("system-audio-ended"))
+                                .setOnCancelListener(dialog -> postToRecorder("system-audio-ended"))
+                                .show();
+                        } else postToRecorder("system-audio-error:请回到聆记后重新开始检测");
+                        break;
+                    case "system-audio-finish":
+                        MeetingCaptureService.finish();
                         break;
                     case "system-audio-disarm":
-                        pendingMeetingStart = false;
+                        cancelMeeting();
                         stopService(new Intent(MainActivity.this, MeetingCaptureService.class));
                         break;
                     case "system-audio-ack":
@@ -592,12 +646,29 @@ public final class MainActivity extends Activity {
             recordingPort = null;
         }
         // The foreground recorder owns its file across activity recreation.
-        pendingMeetingStart = false;
+        cancelMeeting();
         MeetingCaptureService.messages = null;
         stopService(new Intent(this, MeetingCaptureService.class));
     }
 
+    private boolean meetingRequested;
+    private String meetingId, meetingOwner;
+
+    private void cancelMeeting() {
+        meetingRequested = pendingMeetingStart = false;
+        String id = meetingId;
+        meetingId = null;
+        if (id == null) return;
+        MeetingCaptureService.revoke(id);
+        if (!NativeMicrophone.meetingFile(this, meetingOwner, id).exists()) {
+            postToRecorder("system-audio-empty:" + id);
+        }
+    }
+
     private void postToRecorder(String data) {
+        if (data.startsWith("system-audio-error:") || data.equals("system-audio-ended")) {
+            cancelMeeting();
+        }
         if (recordingBridgeReady && recordingPort != null) recordingPort.postMessage(new WebMessage(data));
     }
 
@@ -631,6 +702,14 @@ public final class MainActivity extends Activity {
     }
 
     private void requestSystemAudio() {
+        if (!meetingRequested) return;
+        try {
+            getPackageManager().setComponentEnabledSetting(callListener(),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
+        } catch (RuntimeException denied) {
+            postToRecorder("system-audio-error:无法启用会议通知检测");
+            return;
+        }
         if (Build.VERSION.SDK_INT < 29 || !(resumed || hasWindowFocus())) {
             postToRecorder("system-audio-error:自动记录需要 Android 10 或更新版本，请在聆记内授权");
             return;
@@ -657,7 +736,8 @@ public final class MainActivity extends Activity {
             return;
         }
         try {
-            startForegroundService(new Intent(this, MeetingCaptureService.class));
+            MeetingCaptureService.authorize(meetingId);
+            startForegroundService(new Intent(this, MeetingCaptureService.class).putExtra("capture", meetingId).putExtra("owner", meetingOwner));
         } catch (IllegalStateException | SecurityException failure) {
             postToRecorder("system-audio-error:请回到聆记后重新开始检测");
         }
@@ -712,6 +792,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (code == SYSTEM_AUDIO_PERMISSION) {
+            if (!meetingRequested) return;
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 pendingMeetingStart = true;
                 flushPendingMeetingStart();
@@ -730,6 +811,7 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
         if (code == MEETING_NOTIFICATION_SETTINGS) {
+            if (!meetingRequested) return;
             if (hasCallAccess()) {
                 pendingMeetingStart = true;
                 flushPendingMeetingStart();
@@ -756,10 +838,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        closeRecordingPort();
         recordingReads.shutdownNow();
         dismissStartupSplash();
-        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);
-        closeRecordingPort();
+        try { getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback); }
+        catch (IllegalArgumentException ignored) {}
         if (microphone != null) microphone.deny();
         if (files != null) files.onReceiveValue(null);
         if (frame != null) frame.removeCallbacks(timeout);

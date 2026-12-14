@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {compile} from '@earendil-works/pi-schema';
 import {requireThat} from '../../../packages/records/src/record.mjs';
@@ -49,21 +49,27 @@ export function verifyBuiltinEvaluation(id,evaluation){
 }
 export function builtinSkill(id){
   try{
-  const previous=cache.get(id),now=performance.now();
+    requireThat(ids.includes(id),'builtin_skill_validation_failed',503);
+    const previous=cache.get(id),now=performance.now();
     if(previous && now-previous.checkedAt<1000)return structuredClone(previous.skill);
+    const version=['SKILL.md','output-schema.json','examples-input.json','examples-expect.json','evaluation.json'].map(name=>{
+      const {ino,ctimeNs,size}=statSync(new URL('./data/skills/'+id+'/'+name,import.meta.url),{bigint:true});
+      return [ino,ctimeNs,size].join(':');
+    }).join('/');
+    if(previous?.version===version){previous.checkedAt=now;return structuredClone(previous.skill);}
     const pack=load(id),receipt=read(id,'evaluation.json'),contractDigest=hash(digestNames.map(name=>pack[name]).join('')),key=contractDigest+hash(receipt);
-    if(previous?.key===key){previous.checkedAt=now;return structuredClone(previous.skill);}
+    if(previous?.key===key){previous.version=version;previous.checkedAt=now;return structuredClone(previous.skill);}
     requireThat(verifyBuiltinEvaluation(id,JSON.parse(receipt)),'builtin_skill_validation_failed',503);
     const skill={id,name:id==='meeting-review'?'会议复盘':'会中纪要',version:'1.0.0',contractVersion:1,contractDigest,content:pack.instructionsText+'\n输出契约：'+json(pack.outputSchema),instructions:pack.instructionsText,outputSchema:pack.outputSchema};
-    cache.set(id,{checkedAt:now,key,skill});return structuredClone(skill);
+    cache.set(id,{checkedAt:now,key,skill,version,validator:compile(pack.outputSchema)});return structuredClone(skill);
   }catch{requireThat(false,'builtin_skill_validation_failed',503);}
 }
 export function builtinSkillStatuses(){return ids.map(id=>{try{const skill=builtinSkill(id);return {id,name:skill.name,version:skill.version,contractVersion:skill.contractVersion,ready:true,instructions:skill.instructions.replace(/^---[\s\S]*?---\s*/,'')};}catch{return {id,name:id==='meeting-review'?'会议复盘':'会中纪要',version:'1.0.0',contractVersion:1,ready:false};}});}
-export function builtinOutputSchema(id){try{return load(id).outputSchema;}catch{return null;}}
+export function builtinOutputSchema(id){try{return builtinSkill(id).outputSchema;}catch{return null;}}
 
 export function validateReviewArtifacts(value,{snapshots,prompt='',requireFormat=false}){
   const normalized=reviewValue(value),schema=builtinOutputSchema('meeting-review');
-  requireThat(schema&&compile(schema).check(normalized),'invalid_agent_output',502);citations(normalized,snapshots);
+  requireThat(schema&&cache.get('meeting-review').validator.check(normalized),'invalid_agent_output',502);citations(normalized,snapshots);
   const artifacts=normalized.artifacts;
   if(requireFormat){
     const kind=/\bADR\b|架构决策.*草稿/i.test(prompt)?'adr-draft':/风险登记表/.test(prompt)?'risk-register':null;

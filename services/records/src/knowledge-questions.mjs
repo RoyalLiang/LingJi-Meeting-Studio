@@ -13,7 +13,8 @@ export function questionKeywords(question) {
   if(/\p{Script=Han}/u.test(word)) {const chars=Array.from(word);if(chars.length<=3)words.push(word);else for(let i=0;i<chars.length-1;i++)words.push(chars.slice(i,i+2).join(''));}
   else if(word.length>=2) words.push(word);
  }
- return [...new Set(words)].filter(word=>Array.from(word).length>=2).slice(0,16);
+ const unique=[...new Set(words)].filter(word=>Array.from(word).length>=2);
+ return unique.length<=32?unique:Array.from({length:32},(_,i)=>unique[Math.round(i*(unique.length-1)/31)]);
 }
 export function createKnowledgeQuestions({db,pool}) {
  const value=key=>pool?`data->>'${key}'`:`json_extract(data,'$.${key}')`;
@@ -37,7 +38,10 @@ export function createKnowledgeQuestions({db,pool}) {
     terms.push(`(${term})`);
    }
    const rows=await query(`SELECT data FROM record_knowledge WHERE ${visible(scope)} AND (${terms.join(' OR ')}) ORDER BY (${scores.join('+')}) DESC,${value('createdAt')} DESC,id LIMIT 512`,params);
-   const ranked=rows.map(decode).map(entry=>({entry,score:words.reduce((score,word)=>score+(entry.text.toLowerCase().includes(word)?word.length:0),0)})).sort((a,b)=>b.score-a.score||b.entry.createdAt.localeCompare(a.entry.createdAt)||a.entry.id.localeCompare(b.entry.id));
+   const ranked=rows.map(decode).map(entry=>({entry,score:words.reduce((score,word)=>{
+    const matches=/^[a-z0-9]{2}$/.test(word)?new RegExp('(?:^|[^a-z0-9])'+word+'(?:$|[^a-z0-9])','i').test(entry.text):entry.text.toLowerCase().includes(word);
+    return score+(matches?word.length:0);
+   },0)})).filter(item=>item.score>0).sort((a,b)=>b.score-a.score||b.entry.createdAt.localeCompare(a.entry.createdAt)||a.entry.id.localeCompare(b.entry.id));
    const records=new Set(),selected=[];
    for(const {entry} of ranked){if(selected.length>=64)break;if(!records.has(entry.recordId)&&records.size>=32)continue;records.add(entry.recordId);selected.push(entry);}
    // Include competing decisions for a matched topic so the model cannot silently pick one version.

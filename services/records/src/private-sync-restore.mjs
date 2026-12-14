@@ -22,7 +22,7 @@ export async function restorePrivateMeeting(repo, owner, input) {
   requireThat(typeof input?.id === 'string' && /^[a-f0-9-]{36}$/.test(input.id), 'sync_invalid_operation', 400);
   requireThat(typeof input.notes === 'string' && input.notes.length <= 100_000, 'sync_invalid_notes', 400);
   let content;
-  try { content = normalizePublishedContent(input.content); }
+  try { content = normalizePublishedContent(input.content, true); }
   catch (error) {
     if (error instanceof ShareContentError) throw new DomainError('sync_invalid_record', 400);
     throw error;

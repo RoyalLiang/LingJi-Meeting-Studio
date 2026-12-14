@@ -6,6 +6,21 @@ import pathlib
 from learning_data import jsonl
 
 
+def promotion_allowed(baseline, candidate):
+    if not candidate:
+        return False
+    for family in ('asr','intent'):
+        before=baseline.get('dev',{}).get('families',{}).get(family,{})
+        after=candidate.get('dev',{}).get('families',{}).get(family,{})
+        if not before.get('samples') or before['samples'] != after.get('samples'):
+            return False
+        if after.get('accuracy_against_supplied_labels',-1) < before.get('accuracy_against_supplied_labels',1):
+            return False
+        if family=='asr' and before.get('cer') is not None and (after.get('cer') is None or after['cer']>before['cer']):
+            return False
+    return True
+
+
 def main():
     parser=argparse.ArgumentParser(description='Publish a round report and annotatable results, never business data')
     parser.add_argument('--root',type=pathlib.Path,required=True)
@@ -37,6 +52,7 @@ def main():
             'adapterScores':json.loads((root/'adapter-scores.json').read_text()) if (root/'adapter-scores.json').exists() else None,
             'goldTestReady':False,'annotationResultsSha256':hashlib.sha256(path.read_bytes()).hexdigest(),
             'qualityStatement':'Teacher labels are weak supervision. No quality improvement established without held-out human/audio-verified labels.'}
+    report['promotionAllowed']=bool(training) and promotion_allowed(report['baseScores'],report['adapterScores'])
     report['runtimeManifest']=json.loads((root/'runtime-manifest.json').read_text()) if (root/'runtime-manifest.json').exists() else None
     report['goldTestReady']=report['baseScores']['gold_test_ready']
     (root/'round-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')

@@ -120,3 +120,37 @@ test('streaming IPC rejects mismatched sample intervals and malformed request co
     await assert.rejects(client.transcribe(Buffer.alloc(4), { context: { key: 'source', sampleOffset: 0, final: false } }), { code: 'local_asr_invalid_response' });
   } finally { await client.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('streaming IPC transmits new samples only and resends the full window on eviction', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lingji-stream-delta-')), worker = join(root, 'worker.mjs');
+  await writeFile(worker, `import {createInterface} from 'node:readline';
+  console.log(JSON.stringify({protocol:1,ready:true,model:${JSON.stringify(LOCAL_STREAMING_ASR_MODEL)}}));
+  for await(const line of createInterface({input:process.stdin})){
+    const r=JSON.parse(line), n=Buffer.from(r.pcm,'base64').length/2;
+    if(r.context.appendOffset===104) { console.log(JSON.stringify({id:r.id,error:'local_asr_stream_reset'}));continue; }
+    console.log(JSON.stringify({id:r.id,text:String(n),startSample:r.context.sampleOffset,endSample:(r.context.appendOffset??r.context.sampleOffset)+n}));
+  }`);
+  const client = new LocalAsrClient(root, {workerPath:worker,verify:async()=>{},model:LOCAL_STREAMING_ASR_MODEL,timeoutMs:2000});
+  try {
+    const context={key:'source',sampleOffset:100,final:false};
+    assert.equal(await client.transcribe(Buffer.alloc(4),{context}),'2');
+    assert.equal(await client.transcribe(Buffer.alloc(8),{context}),'2');
+    assert.equal(await client.transcribe(Buffer.alloc(12),{context}),'6');
+    assert.equal(await client.transcribe(Buffer.alloc(14),{context:{...context,key:'other'}}),'7');
+  } finally { await client.close(); await rm(root,{recursive:true,force:true}); }
+});
+
+test('live preview reuses current packets but stop still reads authoritative samples', async () => fixture(async ({ repo,config,record,source,append }) => {
+  let reads=0;
+  const read=repo.readAudio.bind(repo);
+  repo.readAudio=async object=>{reads++;return read(object);};
+  for(let i=0;i<3;i++){
+    await append(i);
+    await processFunasrAudio(repo,await repo.get(record.id),config,async()=>assert.fail('short live batch'),preview);
+  }
+  assert.ok(reads<=3,'preview must not reread the whole window');
+  await repo.change(record.id,r=>pause(r,[{sessionId:source.sessionId,sourceId:source.id,epoch:source.epoch,lastSequence:2}]));
+  const prior=reads;
+  await processFunasrAudio(repo,await repo.get(record.id),config,async()=>({text:'完成',language:'zh'}),preview);
+  assert.equal(reads-prior,3);
+}));

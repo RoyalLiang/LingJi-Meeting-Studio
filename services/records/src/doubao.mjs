@@ -16,6 +16,7 @@ export function decodeAsrFrame(frame) {
   requireThat(frame.length >= 8 && frame[0] >> 4 === 1, 'doubao_invalid_frame', 502);
   const type = frame[1] >> 4, flags = frame[1] & 15;
   let offset = (frame[0] & 15) * 4, sequence;
+  requireThat(offset >= 4 && offset + (flags & 1 ? 8 : 4) <= frame.length, 'doubao_invalid_frame', 502);
   if (flags & 1) { sequence = frame.readInt32BE(offset); offset += 4; }
   if (type === 15) throw new DomainError(`doubao_asr_${frame.readUInt32BE(offset)}`, 502);
   requireThat(type === 9 && offset + 4 <= frame.length, 'doubao_invalid_frame', 502);
@@ -82,9 +83,10 @@ export function createDoubaoSpeakerStream(language, config, options={}) {
       state.runtime.connectionMs=Date.now()-createdAt;
       socket.send(encodeAsrFrame(1,0,{user:{uid:'meeting-studio'},audio:doubaoAudioConfig(config,language),request:{...recognition,enable_speaker_info:true,ssd_version:'200'}},true)); resolve();
     });
-    socket.once('error',error=>{fail(error);reject(state.error);});
+    socket.on('error',error=>{fail(error);reject(state.error || error);});
     socket.once('unexpected-response',(_request,response)=>{response.resume();fail(new DomainError(`doubao_http_${response.statusCode}`,502));reject(state.error);socket.terminate();});
   });
+  ready.catch(()=>{});
   // A close before 'open' must settle ready, too.
   socket.on('close',()=>{clearTimeout(drainTimer);fail(new DomainError('doubao_incomplete_session',502));if(state.error)rejectReady(state.error);});
   socket.on('message',frame=>{
@@ -99,7 +101,7 @@ export function createDoubaoSpeakerStream(language, config, options={}) {
       receivedTurns ||= turns.some(t=>t.text?.trim());
       if(turns.some(t=>t.text?.trim()) && state.runtime.firstConfirmedMs==null)state.runtime.firstConfirmedMs=elapsed();
       // Responses are cumulative; keep the newest snapshot until the worker persists it.
-      if(turns.length){const pending=new Map([...(state.latest||[]),...turns].map(t=>[`${t.startMs}:${t.endMs}`,t]));requireThat(pending.size<=10000,'doubao_pending_turn_limit',502);state.latest=[...pending.values()];}
+      if(turns.length){const pending=new Map([...(state.latest||[]),...turns].map(t=>[`${t.startMs}:${t.endMs}:${t.speakerId??''}`,t]));requireThat(pending.size<=10000,'doubao_pending_turn_limit',502);state.latest=[...pending.values()];}
       if(final){if(receivedText && !receivedTurns)throw new DomainError('doubao_utterances_missing',502);state.complete=true;state.runtime.totalMs=elapsed();clearTimeout(drainTimer);socket.close();}
       options.onUpdate?.(state);
     }catch(error){fail(error);socket.close();}
@@ -133,7 +135,12 @@ export function createDoubaoSpeakerStream(language, config, options={}) {
         fail(reason);socket.terminate();throw state.error||reason;
       }finally{clearTimeout(timer);}
     },
-    end(){if(state.error || state.complete)return;socket.send(encodeAsrFrame(2,2,Buffer.alloc(0)));drainTimer=setTimeout(()=>{fail(new DomainError('doubao_completion_timeout',502));socket.terminate();},options.timeout??45000);drainTimer.unref?.();},
+    end(){
+      if(closed || drainTimer || state.error || state.complete)return;
+      if(socket.readyState!==WebSocket.OPEN){fail(new DomainError('doubao_incomplete_session',502));return;}
+      try {socket.send(encodeAsrFrame(2,2,Buffer.alloc(0)),error=>{if(error)fail(error);});}
+      catch(error){fail(error);return;}
+      drainTimer=setTimeout(()=>{fail(new DomainError('doubao_completion_timeout',502));socket.terminate();},options.timeout??45000);drainTimer.unref?.();},
     close(){closed=true;clearTimeout(drainTimer);const error=new DomainError('doubao_stream_cancelled',502);lifetime.abort(error);rejectReady(error);socket.on('error',()=>{});socket.terminate();},
   };
 }

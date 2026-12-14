@@ -57,6 +57,28 @@ async function cloud(t, databaseUrl = '', options = {}) {
   return { request, account, restart };
 }
 
+test('shared OPAQUE setup survives a second instance and rejects conflicts with an existing file', async t => {
+  const {createAccountAuth} = await import('../services/records/src/account-auth.mjs');
+  const {writeFile} = await import('node:fs/promises');
+  const root=await mkdtemp(join(tmpdir(),'lingji-account-key-'));
+  const before=process.env.RECORD_OPAQUE_SERVER_SETUP, required=process.env.RECORD_REQUIRE_OPAQUE_SETUP;
+  t.after(async()=>{
+    if(before===undefined) delete process.env.RECORD_OPAQUE_SERVER_SETUP; else process.env.RECORD_OPAQUE_SERVER_SETUP=before;
+    if(required===undefined) delete process.env.RECORD_REQUIRE_OPAQUE_SETUP; else process.env.RECORD_REQUIRE_OPAQUE_SETUP=required;
+    await rm(root,{recursive:true,force:true});
+  });
+  process.env.RECORD_REQUIRE_OPAQUE_SETUP='true';
+  delete process.env.RECORD_OPAQUE_SERVER_SETUP;
+  await assert.rejects(createAccountAuth({repo:{root}}),{code:'account_setup_missing'});
+  const setup=opaque.server.createSetup();
+  process.env.RECORD_OPAQUE_SERVER_SETUP=setup;
+  await createAccountAuth({repo:{root}});
+  await writeFile(join(root,'opaque-account.key'),setup,{mode:0o600,flag:'wx'});
+  await createAccountAuth({repo:{root}});
+  process.env.RECORD_OPAQUE_SERVER_SETUP=opaque.server.createSetup();
+  await assert.rejects(createAccountAuth({repo:{root}}),{code:'account_setup_mismatch'});
+});
+
 test('desktop account reuses its named device after logout and restart', async t => {
   const { request } = await cloud(t);
   const root = await mkdtemp(join(tmpdir(), 'lingji-desktop-device-'));
@@ -238,6 +260,15 @@ test('encrypted delta across authenticated accounts preserves ordering and idemp
   assert.equal((await first('/private-sync/vault', 'PUT', vault)).status, 409);
   assert.deepEqual((await second('/private-sync/vault')).data, { vault: null, legacy: true, liveAudio: true, liveAudioV2: true });
   const id = randomUUID();
+  const devices = [randomUUID(), randomUUID()];
+  const item = randomBytes(32).toString('base64url');
+  const claim = (device, finish=false) => first('/private-sync/import-claim', 'POST', {vault:vault.id,item,finish}, {'X-LingJi-Device-ID': device});
+  const states = (await Promise.all(devices.map(device => claim(device)))).map(r=>r.data.state);
+  assert.deepEqual([...states].sort(),['busy','owned']);
+  const peer=devices[states.indexOf('busy')];
+  assert.equal((await claim(peer,true)).status,409);
+  assert.equal((await claim(devices[states.indexOf('owned')],true)).data.state,'owned');
+  assert.equal((await claim(peer)).data.state,'complete');
   const operation = { id, ...await seal(root, vault, 'revision', id, encoder.encode(stamp)) };
   const payload = { vault: vault.id, operations: [operation] };
   const sent = await first('/private-sync/delta', 'POST', payload);
@@ -319,6 +350,10 @@ test('a trusted device keeps the first key and unlocks only its account and matc
   assert.equal(await reopened.readDeviceVault(account),null);
   await setDeviceVaultLocked(account,false);
   assert.deepEqual(await reopened.readDeviceVault(account),original);
+  await rememberDeviceVault(account, {...original, vault:{...original.vault,account:original.vault.recovery}});
+  await setDeviceVaultLocked(account,true,true);
+  await setDeviceVaultLocked(account,false);
+  assert.equal(await readDeviceVault(account),null);
 });
 
 test('journal commit serialization and a new reader survive reopen', async t => {
@@ -374,6 +409,8 @@ test('WebAuthn registration and assertion release only the credential envelope',
   assert.equal(start.status, 201, JSON.stringify(start.data));
   assert.equal((await owner('/private-sync/vault')).data.hasPasskey, true);
   const challenge = await owner('/private-sync/passkey/unlock', 'POST', {});
+  const simultaneous = await owner('/private-sync/passkey/unlock', 'POST', {});
+  assert.notEqual(challenge.data.challenge, simultaneous.data.challenge);
   assert.equal(challenge.status, 200, JSON.stringify(challenge.data));
   assert.equal(challenge.data.allowCredentials[0].id, b64id);
   function assertion(challenge, origin = fixtureOrigin) {
@@ -594,7 +631,7 @@ async function accountExchange(call, email, password, { register = false, curren
 test('per-device revocation and TOTP recovery protect OPAQUE login after restart', async t => {
   const { request, restart } = await cloud(t, process.env.RECORD_TEST_DATABASE_URL, { accountFactorKey: randomBytes(32).toString('hex') });
   assert.equal(totpCode(Buffer.from('12345678901234567890'), 1, 8), '94287082');
-  const email = 'factor@example.test', password = 'synthetic-account-factor-password';
+  const email = 'factor-' + randomUUID() + '@example.test', password = 'synthetic-account-factor-password';
   const login = (body, platform = 'iPhone') => request('/auth/account', 'POST', body, { 'User-Agent': platform });
   const primary = await accountExchange(login, email, password, { register: true });
   const guest = await accountExchange(body => login(body, 'Android'), email, password);
@@ -671,7 +708,7 @@ test('per-device revocation and TOTP recovery protect OPAQUE login after restart
 
 test('one account login unlocks across clients after restart without transferring raw meeting keys', async t => {
   const { request, restart } = await cloud(t, process.env.RECORD_TEST_DATABASE_URL);
-  const email = 'new-opaque@example.test', password = 'new-synthetic-test-credential';
+  const email = 'new-opaque-' + randomUUID() + '@example.test', password = 'new-synthetic-test-credential';
   const login = body => request('/auth/account', 'POST', body);
   assert.deepEqual((await request('/auth/account')).data, { opaque: true });
   const first = await accountExchange(login, email, password, { register: true });
@@ -685,7 +722,7 @@ test('one account login unlocks across clients after restart without transferrin
   assert.equal((await request('/private-sync/vault', 'PUT', { ...vault, account: wrapped }, headers(first))).status, 201);
 
   await restart();
-  const phone = await accountExchange(login, '  NEW-OPAQUE@example.test  ', password);
+  const phone = await accountExchange(login, '  ' + email.toUpperCase() + '  ', password);
   assert.equal(phone.status, 200, JSON.stringify(phone.data));
   const remote = await request('/private-sync/vault', 'GET', undefined, headers(phone));
   assert.equal(remote.data.legacy, false);
@@ -698,7 +735,7 @@ test('one account login unlocks across clients after restart without transferrin
 
 test('legacy upgrade preserves existing vault, invalidates old logins and cannot replay a challenge', async t => {
   const { request } = await cloud(t, process.env.RECORD_TEST_DATABASE_URL);
-  const email = 'upgrade-opaque@example.test', oldPassword = 'old-synthetic-account-password', newPassword = 'new-synthetic-account-password';
+  const email = 'upgrade-opaque-' + randomUUID() + '@example.test', oldPassword = 'old-synthetic-account-password', newPassword = 'new-synthetic-account-password';
   const old = await request('/auth/register', 'POST', { email, password: oldPassword });
   assert.equal(old.status, 200);
   const headers = { Cookie: old.cookies[0].split(';')[0], 'X-CSRF-Token': old.data.csrf };
@@ -810,6 +847,17 @@ test('a full live audio journal still accepts an independent desktop receipt', a
   await assert.rejects(store.push(owner + ':live-audio', vault.id, [{ ...operation, id: randomUUID() }], owner), { code: 'sync_quota_exceeded' });
   const written = await store.push(owner + ':live-receipts', vault.id, [operation], owner);
   assert.equal(written.acknowledgements[0]?.seq, 1);
+  for (let i = 0; i < 12; i++) {
+    await store.push(owner + ':live-receipts', vault.id, [{...operation, id: randomUUID(), body: 'a'.repeat(100_000)}], owner);
+  }
+  const catchup = await store.pullSubstream(owner, owner + ':live-receipts', vault.id, 0);
+  assert.equal(catchup.trimmed, true);
+  assert.ok(catchup.operations[0].seq > 1);
+  assert.equal(catchup.more, true);
+  const tail = await store.pullSubstream(owner, owner + ':live-receipts', vault.id, catchup.cursor);
+  assert.equal(tail.operations[0].seq, catchup.cursor + 1);
+  assert.equal(tail.cursor, 13);
+  assert.equal(tail.more, false);
   assert.equal((await store.usage(owner)).audio, 1024 * 1024 * 1024);
 });
 
@@ -971,6 +1019,125 @@ test('desktop retries skipped live frames and releases a deleted recording witho
   assert.deepEqual(cursors, ['1']);
 });
 
+test('busy encrypted legacy recordings neither decode nor block an unrelated recording beyond the first page',async t=>{
+  const bundle=await build({entryPoints:['apps/web/src/sync/mobile.ts'],bundle:true,write:false,format:'esm'});
+  const sync=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const {vault,root}=await createVault(), signal=new AbortController().signal;
+  const ids=Array.from({length:6},()=>randomUUID()).sort();
+  const operations=await Promise.all(ids.map(async(id,index)=>{
+    const op=randomUUID(),plain=encoder.encode(JSON.stringify({id,title:'录音',mime:'audio/wav',index:0,total:1,data:'AAE'}));
+    return {id:op,seq:index+1,...await seal(root,vault,'mobile-audio/1',op,plain)};
+  }));
+  t.mock.method(globalThis,'fetch',async()=>Response.json({operations,cursor:operations.length,more:false,sparse:true,acknowledged:0}));
+  await sync.receiveMobileRecordings(vault,root,signal);
+  const decrypt=t.mock.method(crypto.subtle,'decrypt');
+  const checked=[];
+  const claim=async id=>{checked.push(id);return id===ids[5]?'owned':'busy';};
+  const blocked=await sync.nextMobileRecording(vault,root,claim);
+  assert.equal(decrypt.mock.callCount(),0);
+  assert.equal(blocked,null);
+  assert.deepEqual(checked,ids.slice(0,4));
+  const available=await sync.nextMobileRecording(vault,root,claim);
+  assert.equal(available.id,ids[5]);
+  assert.deepEqual(available.confirmedOps,[operations[5].id]);
+  assert.equal(decrypt.mock.callCount(),1);
+  assert.deepEqual(checked,ids);
+  await sync.acknowledgeMobileRecording(vault,available.id,available.confirmedOps,signal);
+  const complete=await sync.nextMobileRecording(vault,root,async()=> 'complete');
+  assert.equal(complete.id,ids[0]);
+  assert.equal(complete.claim,'complete');
+  assert.deepEqual(complete.confirmedOps,[operations[0].id]);
+  assert.equal((await sync.nextMobileRecording(vault,root)).id,ids[0]);
+});
+
+test('a cached prefix cannot renew a lease across missing middle frames or seal a truncated stream',async t=>{
+  const bundle=await build({entryPoints:['apps/web/src/sync/mobile-desktop.ts'],bundle:true,write:false,format:'esm'});
+  const {createMobileAudioReceiver}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const {vault}=await createVault(),id=randomUUID(),claims=[],seals=[];
+  let now=Date.now(),watermark=0;
+  t.mock.method(Date,'now',()=>now);
+  const receive=createMobileAudioReceiver(vault,new AbortController().signal,true);
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(url.endsWith('/import-claim')){
+      const {inspect,finish}=JSON.parse(options.body);
+      claims.push(inspect?'inspect':finish?'finish':'own');
+      return Response.json({state:inspect?'busy':'owned'});
+    }
+    if(url.endsWith('/recording'))return Response.json({id,capture:'recording',sources:[{kind:'import',id,epoch:id,sessionId:id,watermark}]});
+    if(url.endsWith('/seal')){seals.push(JSON.parse(options.body));return Response.json({});}
+    throw Error('unexpected request');
+  });
+  const frame={id,title:'中断',sequence:0,kind:'pcm',offset:0,pcm:{length:2,codec:'pcm',bytes:new Uint8Array(2)}};
+  assert.deepEqual(await receive(frame),{next:1,done:false});
+  now+=301000;
+  const finish={kind:'finish',id,title:frame.title,sequence:3};
+  assert.equal(await receive(finish),null);
+  for (let sequence=4;sequence<=24;sequence++) {
+    assert.equal(await receive({...frame,sequence}),null);
+  }
+  assert.deepEqual(claims,['own','inspect']);
+  assert.equal(seals.length,0);
+  watermark=2;
+  assert.deepEqual(await receive({...frame,sequence:1}),{next:3,done:false});
+  now+=30000;
+  assert.equal(await receive({...finish,sequence:1}),null);
+  assert.equal(seals.length,0);
+  assert.equal((await receive(finish)).done,true);
+  assert.equal(seals[0].sources[0].lastSequence,2);
+});
+
+test('a whole-file import refreshes its lease on progress, after sleep and before sealing',async t=>{
+  const bundled=await build({entryPoints:['apps/web/src/sync/mobile-desktop.ts'],bundle:true,write:false,format:'esm'});
+  const {importGuard}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+  const {vault}=await createVault(), controller=new AbortController();
+  let now=Date.now(), state='owned', checks=0;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.match(url,/import-claim$/);
+    assert.equal(JSON.parse(options.body).finish,false);
+    checks++;
+    return Response.json({state});
+  });
+  const guard=importGuard(vault,randomUUID(),controller.signal,now);
+  await guard();now+=119999;await guard();assert.equal(checks,0);
+  now++;await guard();await guard();assert.equal(checks,1);
+  await guard(true);assert.equal(checks,2);
+  now+=301000;state='busy';await assert.rejects(guard(),/其他设备/);
+  state='complete';await assert.rejects(guard(true),/其他设备/);
+  controller.abort();await assert.rejects(guard(),{name:'AbortError'});
+  assert.equal(checks,4);
+});
+
+test('a peer ACK cannot skip the local prefix or let a suffix claim the import', async t => {
+  const bundled=await build({entryPoints:['apps/web/src/sync/mobile-desktop.ts'],bundle:true,write:false,format:'esm'});
+  const {receiveLiveAudio,createMobileAudioReceiver}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+  const {vault,root}=await createVault();
+  const signal=new AbortController().signal, id=randomUUID(), pulls=[], claims=[];
+  let now=Date.now(), complete=false;
+  t.mock.method(Date,'now',()=>now);
+  const frames=await Promise.all([0,1].map(async sequence=>{
+    const op=randomUUID(),frame={kind:'pcm',id,title:'测试',sequence,offset:sequence,data:'AAA'};
+    return {id:op,seq:sequence+1,...await seal(root,vault,'mobile-live-audio/1',op,encoder.encode(JSON.stringify(frame)))};
+  }));
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const target=new URL(url,fixtureOrigin);
+    if(target.pathname.endsWith('/import-claim')){
+      claims.push(JSON.parse(options.body).inspect);
+      return Response.json({state:complete?'complete':'busy'});
+    }
+    if(target.pathname.endsWith('/recording')) return Response.json({error:'sync_recording_prefix_unavailable'},{status:404});
+    if(options.method==='DELETE') return Response.json({acknowledged:2});
+    const after=Number(target.searchParams.get('after'));
+    pulls.push(after);
+    return Response.json({operations:frames.slice(after),cursor:2,more:false,acknowledged:1,sparse:true});
+  });
+  const receive=createMobileAudioReceiver(vault,signal,true);
+  await receiveLiveAudio(vault,root,signal,()=>{},false,receive,true);
+  assert.deepEqual(claims,[false,true]);
+  now+=300001;complete=true;
+  await receiveLiveAudio(vault,root,signal,()=>{},false,receive,true);
+  assert.deepEqual(pulls,[0,0]);
+});
 test('desktop uploads a newer receipt queued while an older upload is in flight', async t => {
   const bundled = await build({ entryPoints: ['apps/web/src/sync/mobile.ts'], bundle: true, write: false, format: 'esm' });
   const { acknowledgeLiveAudio, pushLiveAudio } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
@@ -1175,6 +1342,49 @@ test('leaving mobile playback cancels decryption before decoding remaining frame
   assert.equal(spy.mock.callCount(), 1);
 });
 
+test('legacy file upload derives a single key while preserving independent chunk envelopes', async t => {
+  const bundle=await build({entryPoints:['apps/web/src/sync/mobile.ts'],bundle:true,write:false,format:'esm'});
+  const sync=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const {vault,root}=await createVault();
+  const spy=t.mock.method(crypto.subtle,'deriveKey');
+  await sync.queueMobileRecording(vault,root,new Blob([new Uint8Array(sync.MOBILE_AUDIO_LIMIT)],{type:'audio/wav'}),'长录音');
+  assert.equal(spy.mock.callCount(),1);
+});
+
+test('a crash between the two durable phone writes can retry without losing held audio or allowing deletion', async t => {
+  const bundled=await build({stdin:{contents:['mobile-library','mobile','phone-writer'].map(file=>'export * from "./apps/web/src/sync/'+file+'";').join('\n'),resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'esm'});
+  const url='data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64');
+  const first=await import(url+'#firstWriter');
+  const {IDBObjectStore}=await import('fake-indexeddb');
+  const {vault,root}=await createVault();
+  const entry={id:randomUUID(),title:'中断恢复',at:Date.now(),seconds:7,marks:[]};
+  const frames=Array.from({length:8},(_,i)=>new Uint8Array(i===7?484:32000).fill(i+1));
+  const add=IDBObjectStore.prototype.add;
+  const fault=t.mock.method(IDBObjectStore.prototype,'add',function(...args){
+    const req=add.apply(this,args);
+    if(this.name==='live-outbox' && args[1]?.at(-1)===7)this.transaction.abort();
+    return req;
+  });
+  try { await assert.rejects(first.phoneWriter(vault,false,true,false)(root,entry,0,0,frames)); }
+  finally { fault.mock.restore(); }
+  assert.equal(await first.heldAudio(vault,entry.id,0),undefined);
+  const replay=await import(url+'#afterCrash');
+  const write=replay.phoneWriter(vault,false,true,false);
+  await write(root,entry,0,0,frames);
+  const original=await replay.heldAudio(vault,entry.id,0);
+  assert.ok(original?.operation.id);
+  await write(root,entry,0,0,frames);
+  assert.equal((await replay.heldAudio(vault,entry.id,0)).operation.id,original.operation.id);
+  await replay.queueLiveAudio(vault,root,entry.id,entry.title,{kind:'finish',sequence:8},false,true);
+  for (const hide of [false,true]) await assert.rejects(replay.deleteMobileRecording(vault,entry.id,hide),/录音尚未发送/);
+  const wav=await replay.mobilePlayback(vault,root,entry.id);
+  assert.deepEqual(Buffer.from(await wav.arrayBuffer()).subarray(44),Buffer.concat(frames));
+  assert.ok(await replay.heldAudio(vault,entry.id,8));
+  await replay.releaseHeldAudio(vault,entry.id,false);
+  await replay.deleteMobileRecording(vault,entry.id);
+  assert.equal(await replay.mobilePlayback(vault,root,entry.id),null);
+});
+
 test('phone audio becomes a source-linked transcript and final minutes in its original vault', async t => {
   const { account } = await cloud(t);
   const signed = await account('phone-roundtrip@example.test');
@@ -1314,6 +1524,35 @@ test('phone audio becomes a source-linked transcript and final minutes in its or
   assert.equal(updated.length, 1);
   assert.equal(updated[0].recordedAt, Date.parse('2026-09-02T18:15:00Z'));
   assert.equal((await phoneJournal.loadMeetingCopy(vault, root, updated[0].id)).notes, '手机手记');
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: desktopDb });
+  await desktopJournal.queueMeeting(vault, root, { ...desktopMeeting, title: '电脑重命名' });
+  const linked = (await desktopJournal.meetingCopies(vault, root)).filter(item => item.sourceId === oldDesktop.id);
+  assert.equal(linked.length, 1);
+  assert.equal((await desktopJournal.loadMeetingCopy(vault, root, linked[0].id)).notes, '手机手记');
+  const long = { ...desktopMeeting, id: randomUUID(), minutes: null, title: '跨端长会',
+    segments: Array.from({length:10001}, (_, i) => ({id:randomUUID(),revision:1,text:randomBytes(32).toString('hex'),speaker:'甲',startMs:1000*i,endMs:1000*i+1000})) };
+  await desktopJournal.queueMeeting(vault, root, long);
+  assert.equal((await desktopJournal.syncMeetings(vault, root, signal)).pending, 0);
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: phoneDb });
+  await phoneJournal.syncMeetings(vault, root, signal);
+  const longTip = (await phoneJournal.meetingCopies(vault, root)).find(item => item.sourceId === long.id);
+  const longCopy = await phoneJournal.loadMeetingCopy(vault, root, longTip.id);
+  assert.equal(longCopy.content.segments.length, 10001);
+  assert.equal(longCopy.content.segments.at(-1).text, long.segments.at(-1).text);
+  const compact = {...long,id:randomUUID(),segments:long.segments.map((s,i)=>({...s,id:String(i),text:'好'}))};
+  await phoneJournal.queueMeeting(vault,root,compact);
+  const beforeLarge = (await signed('/private-sync/delta?extended=1&vault='+vault.id)).data.largeHead;
+  await phoneJournal.syncMeetings(vault,root,signal);
+  assert.equal((await signed('/private-sync/delta?extended=1&vault='+vault.id)).data.largeHead, beforeLarge+1);
+  const previous = (await phoneJournal.meetingCopies(vault, root)).filter(item => item.sourceId === oldDesktop.id);
+  assert.equal(previous.length, 1);
+  assert.equal(previous[0].title, '电脑重命名');
+  const left = await phoneJournal.annotateMeeting(vault,root,previous[0].id,{notes:'同事甲'});
+  const right = await phoneJournal.annotateMeeting(vault,root,previous[0].id,{notes:'同事乙'});
+  const merged = await phoneJournal.annotateMeeting(vault,root,left,{notes:'同事甲',mergeParent:right});
+  assert.equal((await phoneJournal.loadMeetingCopy(vault,root,merged)).notes, '同事甲\n\n同事乙');
+  assert.equal((await phoneJournal.meetingCopies(vault,root)).filter(r=>r.sourceId===oldDesktop.id).length,1);
+  await assert.rejects(phoneJournal.annotateMeeting(vault,root,left,{notes:'同事甲',mergeParent:right}),/版本已变化/);
   await repo.change(desktopId, record => { record.autoMinutes = { enabled: false, intervalSeconds: 90 }; });
   await privateRecordingResults(repo, 'local', { vault: vault.id });
   assert.equal((await repo.get(desktopId)).autoMinutes.enabled, true);
@@ -1375,7 +1614,11 @@ test('direct ICE credentials are room-scoped and stable across reconnects', asyn
   const stranger = await account('ice-stranger@example.test');
   const { vault } = await createVault();
   assert.equal((await owner('/private-sync/vault', 'PUT', vault)).status, 201);
-  const usage = await Promise.all(Array.from({ length: 160 }, () => owner('/private-sync/usage')));
+  // Exercise the same 160-request rate window without flooding the OS listen backlog.
+  const usage = [];
+  for (let batch = 0; batch < 5; batch++) {
+    usage.push(...await Promise.all(Array.from({ length: 32 }, () => owner('/private-sync/usage'))));
+  }
   assert.ok(usage.some(result => result.status === 429));
   const room = { id: randomUUID(), proof: newPairSecret() };
   const guest = { ...room, proof: newPairSecret() };

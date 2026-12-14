@@ -1,9 +1,19 @@
 import test from 'node:test';import assert from 'node:assert/strict';import{createRequire}from'node:module';import{resolve}from'node:path';import vm from'node:vm';import{build}from'esbuild';import React from'react';import{renderToStaticMarkup}from'react-dom/server';
 const require=createRequire(resolve('package.json'));
-async function load(entry){const output=await build({entryPoints:[entry],bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},loader:{'.css':'empty'},external:['react','react/jsx-runtime','react-dom']});const module={exports:{}};vm.runInNewContext(output.outputFiles[0].text,{module,exports:module.exports,require,console});return module.exports;}
+async function load(entry){const output=await build({entryPoints:[entry],bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},loader:{'.css':'empty','.svg':'dataurl'},external:['react','react/jsx-runtime','react-dom']});const module={exports:{}};vm.runInNewContext(output.outputFiles[0].text,{module,exports:module.exports,require,console});return module.exports;}
 const {MinutesTree}=await load('apps/web/src/components/MinutesViews.tsx');
 const {applyRecordDelta}=await load('apps/web/src/record-subscription.ts');const {Transcript}=await load('apps/web/src/components/Transcript.tsx');const {updateMinutesDraftItem}=await load('apps/web/src/components/Minutes.tsx');
 const delta=(cursor,changes={})=>({baseCursor:String(cursor),cursor:String(cursor+1),set:{pendingChunks:1},remove:[],segments:{upsert:[],remove:[],...changes}});
+test('append projections need no order vector, while a reorder still round-trips', async () => {
+  const {projectionDelta} = await import('../services/records/src/projections.mjs');
+  const before={cursor:'1',segments:[{id:'a'},{id:'b'}]};
+  for (const order of [['a','b','c'], ['b','a','c']]) {
+    const next={cursor:'2',segments:order.map(id=>({id}))};
+    const patch=projectionDelta(before,next);
+    assert.deepEqual(patch.segments.order,order[0]==='a'?undefined:order);
+    assert.deepEqual(JSON.parse(JSON.stringify(applyRecordDelta(before,patch))),next);
+  }
+});
 test('metadata delta preserves segment collection identity and prior objects',()=>{const record={cursor:'1',segments:[{id:'a',text:'original'}],title:'same'};const next=applyRecordDelta(record,delta(1));assert.equal(next.segments,record.segments);assert.notEqual(next,record);assert.equal(next.segments[0],record.segments[0]);assert.equal(next.cursor,'2');});
 test('actual upsert/remove/order still replace collection without mutating previous data',()=>{const record={cursor:'1',segments:[{id:'a',text:'original'},{id:'b',text:'keep'}]};const next=applyRecordDelta(record,delta(1,{upsert:[{id:'a',text:'changed'}],order:['b','a']}));assert.notEqual(next.segments,record.segments);assert.equal(next.segments[0],record.segments[1]);assert.equal(next.segments[1].text,'changed');assert.equal(record.segments[0].text,'original');const removed=applyRecordDelta(record,delta(1,{remove:['a']}));assert.deepEqual([...removed.segments].map(s=>s.id),['b']);assert.equal(applyRecordDelta(record,delta(1,{remove:['a','b'],order:[]})).segments.length,0);});
 test('incompatible segment deltas require snapshot recovery without corrupting the current collection', () => {
@@ -69,4 +79,30 @@ test('Token activity retains unknown and partial receipts and distributes report
   for(const level of [1,2,3,4])assert.match(html,new RegExp(`data-level="${level}"`));
   assert.match(html,/101\+ Tokens/);assert.match(html,/— Tokens/);
   assert.doesNotMatch(html,/token-activity-tooltip/);
+});
+
+test('formatted chart values render independently and preserve the original labels and references',async()=>{
+ const {SummaryCharts}=await load('apps/web/src/components/SummaryCharts.tsx');
+ const evidence=[{segmentId:'sample',revision:1}];
+ const entries=['42%','$1,200','—','-2.75','42..3','0'].map(valueText=>({label:valueText,valueText,evidence}));
+ const minutes={visuals:[{kind:'bar',title:'测试',unit:'%',entries}]};
+ const html=renderToStaticMarkup(React.createElement(SummaryCharts,{minutes,cite(){}}));
+ assert.doesNotMatch(html,/NaN|Infinity|42%%/);
+ assert.match(html,/\$1,200/);assert.match(html,/42\.\.3/);
+ assert.equal((html.match(/class="minutes-bar-track"/g)||[]).length,4);
+ assert.equal((html.match(/aria-label="查看 1 处引用原文"/g)||[]).length,6);
+});
+
+test('table citations and speakers use row evidence without adding cells to exports',async()=>{
+ const {SummaryTables}=await load('apps/web/src/components/SummaryTables.tsx');
+ const minutes={tables:[{title:'人选',columns:['称呼'],rows:[{cells:['甲'],evidence:[{segmentId:'one',revision:2}]}]}],actions:[]};
+ const html=renderToStaticMarkup(React.createElement(SummaryTables,{minutes,cite(){},speakerMap:new Map([['one:2','发言者']])}));
+ assert.match(html,/发言者/);assert.match(html,/查看 1 处引用原文/);assert.equal((html.match(/<td>/g)||[]).length,1);
+});
+
+test('a shared action appears once with its owner and deadline, including after a brief offline update',async()=>{
+ const {SharedMeeting}=await load('apps/web/src/components/SharedMeeting.tsx');
+ const minutes={sections:[],tables:[],actions:[{text:'仅一次',owner:'张三',due:'周一',evidence:[]}]};
+ const html=renderToStaticMarkup(React.createElement(SharedMeeting,{data:{title:'公开纪要',minutes},error:'重新验证'}));
+ assert.match(html,/重新验证/);assert.match(html,/张三 · 周一/);assert.equal((html.match(/仅一次/g)||[]).length,1);
 });

@@ -23,17 +23,24 @@ const regularDirectory=async path=>{const info=await lstat(path);requireThat(inf
 async function writeAudioFile(repo,chunks,path,bytes,compress){
   const rawHash=createHash('sha256');
   async function* samples(){const header=waveHeader(bytes);rawHash.update(header);yield header;for(const chunk of chunks){const pcm=await repo.readAudio(chunk.object);requireThat(pcm.length===chunk.sampleCount*2,'audio_object_corrupt',500);rawHash.update(pcm);yield pcm;}}
-  await pipeline(Readable.from(samples()),...(compress?[createGzip({level:1})]:[]),createWriteStream(path,{flags:'wx',mode:0o600}));
+  const encodedHash=createHash('sha256');
+  async function* trackEncoded(source){for await(const chunk of source){encodedHash.update(chunk);yield chunk;}}
+  await pipeline(Readable.from(samples()),...(compress?[createGzip({level:1}),trackEncoded]:[]),createWriteStream(path,{flags:'wx',mode:0o600}));
   const handle=await open(path,'r+');try{await handle.sync();}finally{await handle.close();}
   const decodedSha256=rawHash.digest('hex'),decodedSize=bytes+44;
-  if(compress){
+  return {decodedSha256,decodedSize,sha256:compress?encodedHash.digest('hex'):decodedSha256};
+}
+
+// Read back the installed copy once, checking both the gzip representation and
+// the decoded wave against the hashes computed during the write.
+async function verifyAudioFile(path,{decodedSize,decodedSha256,sha256},compressed){
+  if(compressed){
     const hash=createHash('sha256'),encodedHash=createHash('sha256');let size=0;
     async function* encoded(source){for await(const chunk of source){encodedHash.update(chunk);yield chunk;}}
     await pipeline(createReadStream(path),encoded,createGunzip(),async source=>{for await(const chunk of source){size+=chunk.length;requireThat(size<=decodedSize,'audio_object_corrupt',500);hash.update(chunk);}});
     requireThat(size===decodedSize&&hash.digest('hex')===decodedSha256,'audio_object_corrupt',500);
-    return {decodedSha256,decodedSize,sha256:encodedHash.digest('hex')};
-  }
-  return {decodedSha256,decodedSize,sha256:decodedSha256};
+    requireThat(encodedHash.digest('hex')===sha256,'audio_backup_file_changed',409);
+  } else requireThat(await fileHash(path)===sha256,'audio_backup_file_changed',409);
 }
 async function ownedBase(repo,directory,owner,marker){
   await authorizeSandboxDirectory(repo,directory);
@@ -119,7 +126,13 @@ export async function backupAudioRecord(repo,record,now=Date.now()){
       const name=`${source.kind}-${source.id}.wav${compressed?'.gz':''}`,target=join(folder,name),{sha256}=integrity;
       await active();
       let exists=false;try{const info=await lstat(target);exists=true;requireThat(info.isFile()&&!info.isSymbolicLink(),'audio_backup_file_changed',409);}catch(error){if(!missing(error))throw error;}if(!exists)await rename(temp,target);
-      await remove(temp);const info=await lstat(target);requireThat(await fileHash(target)===sha256,'audio_backup_file_changed',409);files.push({name,size:info.size,mtimeMs:info.mtimeMs,sha256,...integrity,encoding:compressed?'gzip':'wav',sourceId:source.id,sampleRate:16000,timelineOffsetMs:source.timelineOffsetMs||0});
+      await remove(temp);
+      const info=await lstat(target);
+      requireThat(info.isFile()&&!info.isSymbolicLink(),'audio_backup_file_changed',409);
+      await verifyAudioFile(target,integrity,compressed);
+      const after=await lstat(target);
+      requireThat(after.isFile()&&after.ino===info.ino&&after.dev===info.dev&&after.ctimeMs===info.ctimeMs&&after.size===info.size,'audio_backup_file_changed',409);
+      files.push({name,size:info.size,mtimeMs:info.mtimeMs,sha256,...integrity,encoding:compressed?'gzip':'wav',sourceId:source.id,sampleRate:16000,timelineOffsetMs:source.timelineOffsetMs||0});
     }
     await active();const manifest=join(folder,'.lingji-backup.json'),temp=join(folder,`.lingji-part-${attempt}-manifest`);temporary.push(temp);
     await writeFile(temp,JSON.stringify({format:'lingji-audio-backup/v2',marker:backup.marker,recordId:record.id,savedAt:now,files}),{flag:'wx',mode:0o600});await rename(temp,manifest);

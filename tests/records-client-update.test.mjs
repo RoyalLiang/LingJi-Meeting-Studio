@@ -192,8 +192,9 @@ test('authenticated update barrier exposes only owner stop and ACK metadata acro
   assert.equal((await otherBarrier.json()).records.length, 2);
     const source = await request(`/records/${record.id}/sources`, 'POST', { kind: 'display' });
     let barrier = await request('/client/update-barrier'); assert.equal(barrier.records[0].capture, 'recording');
-    const bytes = Buffer.alloc(3200, 3);
-    await request(`/records/${record.id}/audio`, 'POST', { sessionId: source.sessionId, sourceId: source.id, epoch: source.epoch, sequence: 0, sampleOffset: 0, sampleCount: 1600, sampleRate: 16000, digest: digest(bytes), pcm: bytes.toString('base64') });
+    // A full 15-second legacy JSON frame occupies 640000 base64 bytes before metadata.
+    const bytes = Buffer.alloc(480000, 3);
+    await request(`/records/${record.id}/audio`, 'POST', { sessionId: source.sessionId, sourceId: source.id, epoch: source.epoch, sequence: 0, sampleOffset: 0, sampleCount: bytes.length / 2, sampleRate: 16000, digest: digest(bytes), pcm: bytes.toString('base64') });
     const manifest = { sources: [{ sessionId: source.sessionId, sourceId: source.id, epoch: source.epoch, lastSequence: 0 }] };
     await request(`/records/${record.id}/pause`, 'POST', manifest);
     barrier = await request('/client/update-barrier'); assert.equal(barrier.records[0].capture, 'paused');

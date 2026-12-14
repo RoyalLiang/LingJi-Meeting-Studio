@@ -34,8 +34,11 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     const samples = new Float32Array(bytes.length / 2);
     for (let i = 0; i < samples.length; i++) samples[i] = bytes.readInt16LE(i * 2) / 32768;
     vad.reset();
+    const block = new Float32Array(512);
     for (let i = 0; i < samples.length; i += 512) {
-      const block = new Float32Array(512); block.set(samples.subarray(i, i + 512)); vad.acceptWaveform(block);
+      if (i + 512 > samples.length) block.fill(0);
+      block.set(samples.subarray(i, i + 512));
+      vad.acceptWaveform(block);
     }
     vad.flush();
     if (vad.isEmpty()) { send({ id: request.id, text: '' }); continue; }

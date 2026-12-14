@@ -1,6 +1,6 @@
 import { databaseOpener, storageError } from '../local-database.ts';
 import { api, ApiError } from '../api';
-import { decodeBytes, encodeBytes, seal, unseal, type EncryptedOperation, type Vault } from './vault';
+import { decodeBytes, derivePurposeKey, encodeBytes, seal, unsealWithKey, type EncryptedOperation, type Vault } from './vault';
 import { MOBILE_PCM_BYTES, unpackMobilePcm, WAV_PCM_LIMIT, type PackedMobilePcm } from './mobile-pcm';
 
 const PART = 100 * 1024;
@@ -51,9 +51,11 @@ const groups = (vault: Vault) => IDBKeyRange.bound([vault.id, ''], [vault.id, '\
 const parts = (vault: Vault, id: string) => IDBKeyRange.bound([vault.id, id, 0], [vault.id, id, MAX_PARTS]);
 const mimePattern = /^(?:audio|video)\/(?:webm|mp4|ogg|wav|x-wav)(?:;.*)?$/i;
 
-async function decode(operation: EncryptedOperation, vault: Vault, root: Uint8Array<ArrayBuffer>): Promise<AudioPart> {
-  const plain = await unseal(root, vault, purpose, operation.id, operation);
-  const value = JSON.parse(decoder.decode(plain));
+async function decode(operation: EncryptedOperation, vault: Vault, key: CryptoKey): Promise<AudioPart> {
+  const plain = await unsealWithKey(key, vault, purpose, operation.id, operation);
+  let value;
+  try { value = JSON.parse(decoder.decode(plain)); }
+  finally { plain.fill(0); }
   if (!uuid.test(value?.id) || typeof value.title !== 'string' || !value.title.trim() || value.title.length > 160 ||
       typeof value.mime !== 'string' || value.mime.length > 100 || !mimePattern.test(value.mime) ||
       !Number.isSafeInteger(value.total) || value.total < 1 || value.total > MAX_PARTS ||
@@ -68,11 +70,13 @@ export async function queueMobileRecording(vault: Vault, root: Uint8Array<ArrayB
   if (!blob.size || blob.size > MOBILE_AUDIO_LIMIT || !mimePattern.test(blob.type)) throw new Error('录音格式或大小不支持');
   const recording = { id, title: title.trim().slice(0, 160) || '手机录音', mime: blob.type, total: Math.ceil(blob.size / PART) };
   const operations: EncryptedOperation[] = [];
+  const key = await derivePurposeKey(root, vault, purpose);
   for (let index = 0; index < recording.total; index++) {
     const bytes = new Uint8Array(await blob.slice(index * PART, (index + 1) * PART).arrayBuffer());
     const id = crypto.randomUUID();
-    operations.push({ id, ...await seal(root, vault, purpose, id, encoder.encode(JSON.stringify({ ...recording, index, data: encodeBytes(bytes) }))) });
-    bytes.fill(0);
+    const plain = encoder.encode(JSON.stringify({ ...recording, index, data: encodeBytes(bytes) }));
+    try { operations.push({ id, ...await seal(root, vault, purpose, id, plain, key) }); }
+    finally { bytes.fill(0); plain.fill(0); }
   }
   await change(['outbox'], tx => tx.objectStore('outbox').add({ id: recording.id, operations, next: 0 } satisfies Outbox, group(vault, recording.id)));
 }
@@ -123,6 +127,7 @@ async function acknowledgeRemoteAudio(path: string, vault: Vault, cursor: number
 
 export async function receiveMobileRecordings(vault: Vault, root: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
   const db = await database();
+  let key: CryptoKey | undefined;
   for (let page = 0; page < 8; page++) {
     const after = await request<number | undefined>(db.transaction('cursor').objectStore('cursor').get(vault.id)) ?? 0;
     const batch = await api<Delta>(endpoint + '?sparse=1&vault=' + vault.id + '&after=' + after, 'GET', undefined, signal);
@@ -133,7 +138,8 @@ export async function receiveMobileRecordings(vault: Vault, root: Uint8Array<Arr
       const allowedJump = i === 0 && batch.trimmed && seq > cursor;
       if (!Number.isSafeInteger(seq) || (!allowedJump && seq !== cursor + 1) || !uuid.test(operation.id)) throw new Error('录音同步游标不连续');
       cursor = seq;
-      verified.push({ operation, part: await decode(operation, vault, root) });
+      key ??= await derivePurposeKey(root, vault, purpose);
+      verified.push({ operation, part: await decode(operation, vault, key) });
     }
     if (!batch.operations.length && batch.trimmed && batch.cursor > cursor) cursor = batch.cursor;
     if (cursor !== batch.cursor || (cursor === after && batch.more)) throw new Error('录音同步游标无效');
@@ -167,16 +173,30 @@ export async function receiveMobileRecordings(vault: Vault, root: Uint8Array<Arr
   }
 }
 
-export async function nextMobileRecording(vault: Vault, root: Uint8Array<ArrayBuffer>) {
+// An import held by another desktop must not pin the queue or cause a full
+// file decrypt on every poll. The cursor is a hint only, never an ACK.
+const deferredImport = new WeakMap<Vault, string>();
+export async function nextMobileRecording(vault: Vault, root: Uint8Array<ArrayBuffer>,
+  claim?: (id: string) => Promise<'owned' | 'busy' | 'complete'>) {
   const db = await database();
-  const recordings = await request<Recording[]>(db.transaction('inbox').objectStore('inbox').getAll(groups(vault), 1));
-  const recording = recordings[0];
+  const after = claim && deferredImport.get(vault);
+  const range = after ? IDBKeyRange.bound(group(vault, after), [vault.id, []], true) : groups(vault);
+  const page = await request<Recording[]>(db.transaction('inbox').objectStore('inbox').getAll(range, claim ? 5 : 1));
+  let recording: Recording | undefined;
+  let state: 'owned' | 'busy' | 'complete' = 'owned';
+  for (const candidate of page.slice(0, 4)) {
+    state = claim ? await claim(candidate.id) : 'owned';
+    if (state !== 'busy') { recording = candidate; break; }
+  }
+  if (!recording && page.length > 4) deferredImport.set(vault, page[3].id);
+  else deferredImport.delete(vault);
   if (!recording) return null;
   const operations = await request<EncryptedOperation[]>(db.transaction('parts').objectStore('parts').getAll(parts(vault, recording.id), MAX_PARTS));
   if (operations.length !== recording.total) throw new Error('手机录音片段不完整');
   const chunks: Uint8Array<ArrayBuffer>[] = [];
+  const key = await derivePurposeKey(root, vault, purpose);
   for (const operation of operations) {
-    const part = await decode(operation, vault, root);
+    const part = await decode(operation, vault, key);
     if (part.id !== recording.id || part.index !== chunks.length || part.total !== recording.total || part.mime !== recording.mime) {
       throw new Error('手机录音片段校验失败');
     }
@@ -185,7 +205,7 @@ export async function nextMobileRecording(vault: Vault, root: Uint8Array<ArrayBu
   const extension = recording.mime.includes('mp4') ? 'm4a' : recording.mime.includes('wav') ? 'wav' : recording.mime.includes('ogg') ? 'ogg' : 'webm';
   const file = new File(chunks, recording.id + '.' + extension, { type: recording.mime });
   if (file.size > MOBILE_AUDIO_LIMIT) throw new Error('手机录音超过大小上限');
-  return { ...recording, file, confirmedOps: recording.sparse ? operations.map(operation => operation.id) : [] };
+  return { ...recording, claim: state, file, confirmedOps: recording.sparse ? operations.map(operation => operation.id) : [] };
 }
 
 async function acknowledgeOperations(path: string, vault: Vault, ids: string[], signal?: AbortSignal) {
@@ -214,22 +234,32 @@ export type MobileFrame =
 export type LiveFrame = { id: string; title: string } & (MobileFrame | { kind: 'received'; complete?: true });
 
 type LegacyPcmFrame = { id: string; title: string; kind: 'pcm'; sequence: number; offset: number; data: string; recordedAt?: number };
-async function sealFrame(vault: Vault, root: Uint8Array<ArrayBuffer>, frame: LiveFrame | LegacyPcmFrame) {
+async function sealFrame(vault: Vault, root: Uint8Array<ArrayBuffer>, frame: LiveFrame | LegacyPcmFrame, key?: CryptoKey) {
   const id = crypto.randomUUID();
   const bytes = encoder.encode(JSON.stringify(frame));
-  try { return { id, ...await seal(root, vault, livePurpose, id, bytes) }; }
+  try { return { id, ...await seal(root, vault, livePurpose, id, bytes, key) }; }
   finally { bytes.fill(0); }
 }
 
-async function storeLiveFrame(key: IDBValidKey, operation: EncryptedOperation) {
+export async function queueLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, title: string, frame: MobileFrame, legacy = false, hold = false) {
+  return queueLiveFrames(vault, root, id, title, [frame], legacy, hold);
+}
+
+export async function queueLiveFrames(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, title: string,
+  frames: MobileFrame[], legacy: boolean, hold: boolean, key?: CryptoKey) {
+  const lane = (hold ? 'held-' : '') + (legacy ? 'phone' : 'phone-v2');
+  const operations = await Promise.all(frames.map(frame => encodeLiveFrame(vault, root, id, title, frame, legacy, key)));
   await change(['live-outbox'], tx => {
     const store = tx.objectStore('live-outbox');
-    const prior = store.getKey(key);
-    prior.onsuccess = () => { if (prior.result === undefined) store.add(operation, key); };
+    frames.forEach((frame, i) => {
+      const index = [vault.id, lane, id, frame.sequence];
+      const prior = store.getKey(index);
+      prior.onsuccess = () => { if (prior.result === undefined) store.add(operations[i], index); };
+    });
   });
 }
 
-export async function queueLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, title: string, frame: MobileFrame, legacy = false, hold = false) {
+async function encodeLiveFrame(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, title: string, frame: MobileFrame, legacy: boolean, key?: CryptoKey) {
   if (legacy) {
     let operation;
     if (frame.kind === 'pcm') {
@@ -237,11 +267,10 @@ export async function queueLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>
       try {
         operation = await sealFrame(vault, root, {
           id, title, kind: 'pcm', sequence: frame.sequence, offset: frame.offset, data: encodeBytes(bytes), recordedAt: frame.recordedAt,
-        });
+        }, key);
       } finally { if (bytes !== frame.pcm.bytes) bytes.fill(0); }
-    } else operation = await sealFrame(vault, root, { ...frame, id, title });
-    await storeLiveFrame([vault.id, hold ? 'held-phone' : 'phone', id, frame.sequence], operation);
-    return;
+    } else operation = await sealFrame(vault, root, { ...frame, id, title }, key);
+    return operation;
   }
   const metadata = frame.kind === 'pcm'
     ? { id, title, kind: frame.kind, sequence: frame.sequence, offset: frame.offset, codec: frame.pcm.codec, length: frame.pcm.length, recordedAt: frame.recordedAt }
@@ -252,9 +281,17 @@ export async function queueLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>
   if (frame.kind === 'pcm') bytes.set(frame.pcm.bytes, header.length);
   const operationId = crypto.randomUUID();
   let operation: EncryptedOperation;
-  try { operation = { id: operationId, ...await seal(root, vault, liveV2Purpose, operationId, bytes) }; }
+  try { operation = { id: operationId, ...await seal(root, vault, liveV2Purpose, operationId, bytes, key) }; }
   finally { bytes.fill(0); }
-  await storeLiveFrame([vault.id, hold ? 'held-phone-v2' : 'phone-v2', id, frame.sequence], operation);
+  return operation;
+}
+
+export async function hasHeldAudio(vault: Vault, id: string) {
+  const db = await database();
+  const store = db.transaction('live-outbox').objectStore('live-outbox');
+  const keys = await Promise.all(['held-phone', 'held-phone-v2'].map(lane =>
+    request(store.getKey(IDBKeyRange.bound([vault.id, lane, id], [vault.id, lane, id, []])))));
+  return keys.some(key => key !== undefined);
 }
 
 export async function heldAudio(vault: Vault, id: string, sequence: number) {
@@ -347,13 +384,24 @@ export async function pushLiveAudio(vault: Vault, receiver: 'phone' | 'phone-v2'
 
 export async function acknowledgeLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, title: string, complete?: true) {
   const operation = await sealFrame(vault, root, { kind: 'received', id, title, complete });
-  await change(['live-outbox'], tx => {
+  let queued = false;
+  await change(['live-outbox', 'live-cursor'], tx => {
     const store = tx.objectStore('live-outbox');
+    const markers = tx.objectStore('live-cursor');
     const key = complete ? [vault.id, 'desktop', id, 1] : [vault.id, 'desktop', id];
-    const pending = store.getKey(key);
-    pending.onsuccess = () => { if (pending.result === undefined) store.add(operation, key); };
+    const marker = markers.get(key);
+    marker.onsuccess = () => {
+      // A replay must not create a new receipt for the same durable event on every gap scan.
+      if (marker.result) return;
+      const pending = store.getKey(key);
+      pending.onsuccess = () => {
+        if (pending.result === undefined) store.add(operation, key);
+        markers.put(true, key);
+        queued = true;
+      };
+    };
   });
-  pendingDesktopReceipts.set(vault.id, Symbol());
+  if (queued) pendingDesktopReceipts.set(vault.id, Symbol());
 }
 
 function decodeLiveFrame(plain: Uint8Array<ArrayBuffer>, v2: boolean): LiveFrame {
@@ -379,16 +427,17 @@ function decodeLiveFrame(plain: Uint8Array<ArrayBuffer>, v2: boolean): LiveFrame
   throw new Error('实时录音片段无效');
 }
 
-export async function openLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, operation: EncryptedOperation, v2: boolean) {
+export async function openLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, operation: EncryptedOperation, v2: boolean, key?: CryptoKey) {
   if (!uuid.test(operation.id)) throw new Error('实时录音标识无效');
-  const plain = await unseal(root, vault, v2 ? liveV2Purpose : livePurpose, operation.id, operation);
+  const purpose = v2 ? liveV2Purpose : livePurpose;
+  const plain = await unsealWithKey(key ?? await derivePurposeKey(root, vault, purpose), vault, purpose, operation.id, operation);
   try { return decodeLiveFrame(plain, v2); }
   finally { plain.fill(0); }
 }
 
 export async function pullLiveAudio(
   vault: Vault, root: Uint8Array<ArrayBuffer>, receiver: 'phone' | 'desktop', signal: AbortSignal,
-  consume: (frame: LiveFrame) => void | boolean | Promise<void | boolean>, v2 = false
+  consume: (frame: LiveFrame) => void | boolean | Promise<void | boolean>, v2 = false, claimAware = false
 ) {
   const db = await database();
   const key = [vault.id, v2 ? 'desktop-v2' : receiver];
@@ -401,10 +450,12 @@ export async function pullLiveAudio(
   ]);
   const after = saved ?? 0;
   let confirmed = savedConfirmation ?? after;
+  let liveKey: CryptoKey | undefined;
   const pull = async (start: number) => {
     const delta = await api<Delta>(path + '?vault=' + encodeURIComponent(vault.id) + '&after=' + start + (receiver === 'desktop' ? '&sparse=1' : ''), 'GET', undefined, signal);
     const acknowledged = delta.acknowledged;
-    if (receiver === 'desktop' && acknowledged !== undefined && Number.isSafeInteger(acknowledged) && acknowledged >= 0) {
+    // Another desktop's reclaim watermark does not prove this device has the prefix.
+    if (!claimAware && receiver === 'desktop' && acknowledged !== undefined && Number.isSafeInteger(acknowledged) && acknowledged >= 0) {
       confirmed = Math.max(confirmed, acknowledged);
     }
     const durableOps: string[] = [];
@@ -415,7 +466,8 @@ export async function pullLiveAudio(
       if (!Number.isSafeInteger(seq) || (!allowedJump && seq !== cursor + 1) || !uuid.test(operation.id)) throw new Error('实时录音同步游标不连续');
       if (delta.sparse && allowedJump && confirmed === start) confirmed = seq - 1;
       cursor = seq;
-      const frame = await openLiveAudio(vault, root, operation, v2);
+      liveKey ??= await derivePurposeKey(root, vault, v2 ? liveV2Purpose : livePurpose);
+      const frame = await openLiveAudio(vault, root, operation, v2, liveKey);
       try {
         if ((frame.kind === 'received') !== (receiver === 'phone')) throw new Error('实时录音事件类型无效');
         if (await consume(frame) !== false) {
@@ -443,7 +495,7 @@ export async function pullLiveAudio(
   const cursor = Math.max(after, delta.cursor);
   const durable = Math.min(confirmed, cursor);
   if (receiver === 'desktop') {
-    if (durable >= cursor) gaps.delete(path);
+    if (durable >= cursor || (replay && durable > start && delta.more)) gaps.delete(path);
     else if (replay) gaps.set(path, Date.now() + 30_000);
     if (gaps.size) liveGapRetry.set(vault, gaps);
   }

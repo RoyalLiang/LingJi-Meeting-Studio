@@ -50,20 +50,32 @@ def asr_case(record, row, budget):
 
 def build_cases(records, policy, budget, asr_rows=(), split_map=None, per_record=12):
     allowed = {r["id"] for r in records}
-    samples, rejected, skipped, fingerprints = intents.make_candidates(records, allowed, policy, budget, 2, {})
-    mapping = intents.assign_groups(samples, fingerprints, "alpha-learning-v1", split_map)
+    # Apply the raw-segment guard to each meeting. Group related meetings
+    # together only after every candidate has its immutable provenance.
+    samples, rejected, skipped, fingerprints = [], 0, collections.Counter(), {}
+    by_record = collections.defaultdict(set)
+    for record in records:
+        rows, invalid, omitted, hashes = intents.make_candidates([record], allowed, policy, budget, 2, {})
+        samples.extend(rows)
+        rejected += len(invalid)
+        skipped.update(omitted)
+        fingerprints.update(hashes)
+        for row in rows:
+            by_record[record['id']].add(row['source']['focus']['segmentId'])
+    mapping = intents.assign_groups(samples, fingerprints, "alpha-learning-v1", split_map, merge_holdouts=True)
     selected = set()
     for record in records:
-        ids = {s["source"]["focus"]["segmentId"] for s in samples if s["source"]["recordId"] == record["id"]}
+        ids = by_record[record["id"]]
         selected.update((record["id"], sid) for sid in sorted(ids, key=lambda sid: digest(sid))[:per_record])
     cases = []
     lookup = {r["id"]: r for r in records}
+    text = {(r["id"], segment["id"]): segment["text"] for r in records if r["id"] in mapping for segment in r["segments"]}
     for sample in samples:
         key = (sample["source"]["recordId"], sample["source"]["focus"]["segmentId"])
         if key not in selected:
             continue
         cases.append({**sample, "family": "intent", "rejected": None,
-                      "display": {"original": next(s["text"] for s in lookup[key[0]]["segments"] if s["id"] == key[1])}})
+                      "display": {"original": text[key]}})
     for row in asr_rows:
         record = lookup.get(row["recordId"])
         if not record or record["id"] not in mapping:
@@ -75,8 +87,40 @@ def build_cases(records, policy, budget, asr_rows=(), split_map=None, per_record
     return cases, {"schema": VERSION, "split_map": mapping, "source_records": len(records),
                    "source_segments": sum(len(r["segments"]) for r in records), "cases": len(cases),
                    "per_family": dict(collections.Counter(c["family"] for c in cases)),
-                   "intent_budget_rejections": len(rejected), "skipped_records": skipped,
+                   "intent_budget_rejections": rejected, "skipped_records": dict(skipped),
                    "per_record_focus_limit": per_record, "source_truth": "unreviewed ASR; predictions are candidates"}
+
+
+# The rule ordering changed but the model questions did not. Only rebind a
+# previously reviewed intent if both old hashes reproduce exactly, including
+# the current request, revisions and preprocessing contract.
+LEGACY_RULES = "6129126e8dab58b625502dd6733afb514ae4e8004fdb8c869c4a3a1b142ce2a7"
+CURRENT_RULES = "c4f29c161f5f415afc3b31025cde21849402f35c9d709a930bfd5b849ba5e74e"
+
+
+def migrate_rule_reviews(cases, reviews, policy):
+    if not reviews or digest(policy) != CURRENT_RULES:
+        return reviews
+    known = {case["sample_id"] for case in cases}
+    pending = {row["sample_id"] for row in reviews if row["sample_id"] not in known}
+    if not pending:
+        return reviews
+    mapping = {}
+    for case in cases:
+        if case["family"] != "intent":
+            continue
+        common = {"source": case["source"], "policy": LEGACY_RULES, "preprocessing": intents.preprocessing_contract(2, {})}
+        sid = digest({**common, "task": case["task"]})
+        if sid in pending:
+            mapping[sid,digest({**common, "request": case["request"]})] = case
+    result = []
+    for row in reviews:
+        current = mapping.get((row["sample_id"],row["input_hash"]))
+        if current:
+            row = {**row, "sample_id": current["sample_id"], "input_hash": current["input_hash"],
+                   "previousRuleReview": {"sample_id": row["sample_id"], "input_hash": row["input_hash"]}}
+        result.append(row)
+    return result
 
 
 def import_labels(cases, reviews=(), teachers=()):
@@ -129,12 +173,18 @@ def apply_corrections(records, asr_rows, cases, reviews, budget):
         source=case['source']; row=next(r for r in rows if r['recordId']==source['recordId'] and r['segmentId']==source['focus']['segmentId'])
         texts=[candidate['text'].strip() for candidate in row['candidates']]
         if text not in texts:
-            if len(texts)>=4:raise ValueError('At most four ASR candidates; preserve correction and rebuild a smaller candidate set')
+            if len(texts)>=4:
+                eligible=[i for i,candidate in enumerate(row['candidates'])
+                          if i>0 and review.get('target')!='c'+str(i)]
+                # Keep the original and the selected answer. Prefer replacing
+                # an unselected machine guess over a prior correction.
+                replace=max(eligible,key=lambda i:(row['candidates'][i].get('source')!='human_correction',i))
+                del row['candidates'][replace]
             row['candidates'].append({'text':text,'source':'human_correction','reviewer':review['reviewer'],
                                       'basedOn':{'sample_id':sid,'input_hash':case['input_hash']}})
         new=asr_case(record_map[source['recordId']],row,budget)
         updated.append({**review,'sample_id':new['sample_id'],'input_hash':new['input_hash'],
-                         'target':review['target'] if review.get('target') in ('skip','abstain') else 'c'+str([c['text'].strip() for c in row['candidates']].index(text)),
+                         'target':review['target'] if review.get('target') in ('skip','abstain') else 'c'+str(new['display']['candidates'].index(text)),
                         'correctionBasedOn':{'sample_id':sid,'input_hash':case['input_hash']}})
         if new['sample_id']!=sid:superseded.add(sid)
     return rows,updated,superseded
@@ -175,10 +225,12 @@ def training_order(samples, steps, seed=42, balance=False):
     groups = collections.defaultdict(list)
     for index, sample in enumerate(samples):
         groups[sample.get("family", "legacy")].append(index)
+    if not balance:
+        indices=list(range(len(samples)))
+        rng.shuffle(indices)
+        return [indices[step % len(indices)] for step in range(steps)]
     for indices in groups.values():
         rng.shuffle(indices)
-    if not balance:
-        return [step % len(samples) for step in range(steps)]
     names = sorted(groups)
     return [groups[names[step % len(names)]][(step // len(names)) % len(groups[names[step % len(names)]])] for step in range(steps)]
 

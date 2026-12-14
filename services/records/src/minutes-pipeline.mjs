@@ -193,8 +193,9 @@ async function runMinutesAttempt(repo,recordId,claim,config,generate,options={})
       if(stage==='window'||stage==='single') {
         job.progress.completed++;
         if (claim.scope === 'live') {
-          const ids = new Set(input.snapshot.map(segment=>`${segment.id}:${segment.revision}`));
-          completedWindows.set(key, {result, snapshot:claim.snapshot.filter(segment=>ids.has(`${segment.id}:${segment.revision}`))});
+          const contexts=new Map(input.snapshot.map(segment=>[segment.id+':'+segment.revision,segment.contextOnly]));
+          completedWindows.set(key,{result,snapshot:claim.snapshot.filter(s=>contexts.has(s.id+':'+s.revision))
+            .map(s=>({...s,contextOnly:contexts.get(s.id+':'+s.revision)}))});
           let partial = liveBaseline(record);
       const baselineParts = new Set((partial?.evidenceSnapshot || []).map(segment=>`${segment.id}:${segment.revision}`)).size;
           for (const entry of manifest.windows) {const window=completedWindows.get(entry.key);if(window)partial = mergeLiveMinutes(partial, window.result, window.snapshot);}

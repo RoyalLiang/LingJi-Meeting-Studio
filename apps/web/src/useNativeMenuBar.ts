@@ -8,6 +8,7 @@ type MenuState = { authenticated: boolean; recordTitle: string; capture: string;
 type Actions = { pause: () => void; resume: () => void; finish: () => void; settings: () => void; microphone: () => void };
 
 export function useNativeMenuBar(state: MenuState, actions: Actions) {
+  const monitoring=state.recording||state.busy||state.capture==='paused';
   const latest = useRef({ state, actions }); latest.current = { state, actions };
   const appearance=useRef<ReturnType<typeof nativeThemeSync>|null>(null);
   if(!appearance.current)appearance.current=nativeThemeSync(theme=>invoke('client_theme',{theme}));
@@ -20,7 +21,7 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
   useEffect(()=>()=>appearance.current?.stop(),[]);
   useEffect(() => {
     if (!isTauri()) return;
-    let live = true, publishing = false, unlisten: (() => void) | undefined;
+    let live = true, publishing = false;
     const publish = async () => {
       if (!live || publishing) return;
       publishing = true;
@@ -34,6 +35,14 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
       } catch { /* The native menu marks missing or stale reports as unknown. */ }
       finally { publishing = false; }
     };
+    void publish();
+    // The native status bar expires reports after five seconds.
+    const timer=window.setInterval(()=>void publish(),monitoring?1000:3000);
+    return()=>{live=false;clearInterval(timer);};
+  },[monitoring,state.authenticated,state.recordTitle,state.capture,state.connection,state.busy]);
+  useEffect(()=>{
+    if(!isTauri())return;
+    let live=true,unlisten:(()=>void)|undefined;
     void listen<string>('client-menu-action', event => {
       if (!live) return;
       const { state, actions } = latest.current;
@@ -44,8 +53,6 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
       if (event.payload === 'status-resume' && !state.recording && state.capture === 'paused') actions.resume();
       if (event.payload === 'status-finish' && (state.recording || state.capture === 'paused')) actions.finish();
     }).then(stop => { if (live) unlisten = stop; else stop(); }).catch(() => { /* A failed listener leaves actions unavailable. */ });
-    void publish();
-    const timer = window.setInterval(() => void publish(), 1000);
-    return () => { live = false; clearInterval(timer); unlisten?.(); };
+    return () => { live = false; unlisten?.(); };
   }, []);
 }

@@ -134,11 +134,13 @@ impl Pipeline {
             self.input=input; self.input.clear();
             return Ok(());
         }
-        while self.input.len() >= BLOCK {
-            self.block[0].copy_from_slice(&self.input[..BLOCK]);
-            self.input.drain(..BLOCK);
+        let mut consumed = 0;
+        while self.input.len() - consumed >= BLOCK {
+            self.block[0].copy_from_slice(&self.input[consumed..consumed + BLOCK]);
+            consumed += BLOCK;
             self.resample(None)?;
         }
+        if consumed != 0 { self.input.drain(..consumed); }
         if finish {
             let expected = self.received * RATE as u64 / self.rate as u64;
             while self.produced < expected {
@@ -162,27 +164,31 @@ impl Pipeline {
     }
     fn packets(&mut self, finish: bool) -> Vec<Vec<u8>> {
         let mut result = Vec::new();
+        let mut consumed = 0;
         loop {
             let target = if self.sequence == 0 {
                 6_400
             } else {
                 RATE as usize
             };
-            if self.output.len() < target && (!finish || self.output.is_empty()) {
+            let remaining = self.output.len() - consumed;
+            if remaining < target && (!finish || remaining == 0) {
                 break;
             }
-            let count = target.min(self.output.len());
+            let count = target.min(remaining);
             let mut bytes = Vec::with_capacity(12 + count * 2);
             bytes.extend(self.sequence.to_le_bytes());
             bytes.extend(self.offset.to_le_bytes());
             bytes.extend((count as u32).to_le_bytes());
-            for sample in self.output.drain(..count) {
+            for sample in &self.output[consumed..consumed + count] {
                 bytes.extend(sample.to_le_bytes());
             }
+            consumed += count;
             self.sequence += 1;
             self.offset += count as u32;
             result.push(bytes);
         }
+        if consumed != 0 { self.output.drain(..consumed); }
         result
     }
 

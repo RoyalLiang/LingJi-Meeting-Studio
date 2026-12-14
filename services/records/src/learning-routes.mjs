@@ -39,7 +39,7 @@ export async function learningRoutes({
 }) {
   if (!action.startsWith("learning/")) return false;
   const route = action.slice("learning/".length);
-  if (req.method === "POST") await requireLearning();
+  if (req.method === "POST") await requireLearning({ offline: route === "reviews" });
   if (route === "bootstrap" && req.method === "GET") {
     const status = record.learning?.status || "waiting";
     const training = await repo.get(trainingStateId(user.id));

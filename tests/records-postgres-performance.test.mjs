@@ -58,6 +58,46 @@ test('Postgres CJK and mixed-case knowledge search share indexed grams and warm 
   const owner='index-test-'+randomUUID(),record=createRecord(owner,{title:'Project 上海会议'}),source=addSource(record,{kind:'microphone'});source.asr={state:'running',fence:'current',lastFedSequence:-1};record.gcAt=Date.now();record.jobs=[{id:'frozen',status:'running',snapshot:{text:'x'.repeat(100000)}}];await repo.insert(record);
   assert.deepEqual((await repo.list('record',owner)).map(row=>row.id),[record.id]);
   assert.deepEqual(await repo.list('record',owner+'-missing'),[]);
+  const version=async()=>(await pool.query("SELECT data->>'$version' AS value FROM record_aggregates WHERE id=$1",[record.id])).rows[0].value;
+  const projectionVersion=async()=>(await pool.query('SELECT xmin::text AS version FROM record_list_projection WHERE id=$1',[record.id])).rows[0].version;
+  const before=await version(),beforeProjection=await projectionVersion();
+  const stringify=JSON.stringify;
+  const verifyIndex=async()=>{
+    const {rows:[row]}=await pool.query(`SELECT grams,lingji_record_search_grams_v1(data->>'search') AS expected,
+      search_digest='v4:'||md5(data->>'search') AS current FROM record_list_projection WHERE id=$1`,[record.id]);
+    assert.equal(row.current,true);
+    assert.deepEqual(row.grams,row.expected,'incremental and full indexes must be identical');
+  };
+  let aggregateEncodes=0,jobEncodes=0;
+  JSON.stringify=function(item,...args){
+    if(item?.kind==='record'&&item.id===record.id&&Array.isArray(item.chunks))aggregateEncodes++;
+    if(item?.id==='frozen'&&item.snapshot?.text)jobEncodes++;
+    return stringify.call(this,item,...args);
+  };
+  try {
+    await repo.change(record.id,()=>{}, {returnRecord:false});
+    assert.equal(await version(),before);
+    await repo.change(record.id,r=>{r.jobs[0].snapshot.text='y'.repeat(100000);},{returnRecord:false});
+  } finally {JSON.stringify=stringify;}
+  assert.equal(aggregateEncodes,0,'the complete hydrated aggregate should not be serialized to check changes');
+  assert.equal(jobEncodes,2,'one encode per transaction, with no second pass at write time');
+  assert.notEqual(await version(),before);
+  assert.equal(await projectionVersion(),beforeProjection,'private job changes must not churn the search projection');
+  assert.equal((await repo.get(record.id)).jobs[0].snapshot.text[0],'y');
+  assert.equal((await pool.query("SELECT data->'snapshot'->>'text' AS text FROM record_collections WHERE record_id=$1 AND field='jobs' AND position=0",[record.id])).rows[0].text,'y'.repeat(100000));
+  await repo.change(record.id,r=>{r.notes='新增广州🚢';},{returnRecord:false});
+  assert.equal((await repo.listSummaries(owner,'all','广州'))[0].id,record.id);
+  for(const suffix of ['船','甲乙','甲乙','\n🌏','e\u0301']){
+    await repo.change(record.id,r=>{r.notes+=suffix;},{returnRecord:false});
+    await verifyIndex();
+  }
+  await pool.query("UPDATE record_list_projection SET grams=ARRAY['old'],search_digest='v3:old' WHERE id=$1",[record.id]);
+  await repo.change(record.id,r=>{r.notes+='新';},{returnRecord:false});
+  await verifyIndex();
+  await repo.change(record.id,r=>{r.notes='现在深圳';},{returnRecord:false});
+  await verifyIndex();
+  assert.deepEqual(await repo.listSummaries(owner,'all','广州'),[]);
+  assert.equal((await repo.listSummaries(owner,'all','深圳'))[0].id,record.id);
   const bytes=Buffer.alloc(32000,1);await repo.ingestAudio(owner,record.id,{sessionId:source.sessionId,sourceId:source.id,epoch:source.epoch,sequence:0,sampleOffset:0,sampleCount:16000,sampleRate:16000,digest:digest(bytes)},bytes);
   assert.equal((await repo.listSummaries(owner,'all','上海'))[0].id,record.id);
   const entry={id:digest(Buffer.from(owner)),recordId:record.id,text:'Project 上海方案',topic:'',topicKey:'',kind:'fact',status:'confirmed',createdAt:new Date().toISOString(),evidence:[],generation:record.generation,minutesRevision:1,transcriptRevision:1,reviewRevision:1};

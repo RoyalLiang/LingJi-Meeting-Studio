@@ -1,4 +1,4 @@
-import {collectionFields as fields,recordBody as bodyOf,encodedCollections as encodeRows,encodedDocuments,hydrateCollections as collections,sameStorageSnapshot,storageHeader,collectionOffsets} from './record-storage-shape.mjs';
+import {collectionFields as fields,storageSnapshot,encodedCollections as encodeRows,encodedDocuments,hydrateCollections as collections,sameStorageSnapshot,storageHeader,collectionOffsets} from './record-storage-shape.mjs';
 import {randomUUID} from 'node:crypto';
 import {backup,DatabaseSync} from 'node:sqlite';
 import {stat,chmod,open,link,rm} from 'node:fs/promises';
@@ -133,8 +133,7 @@ export function createSqliteRecordStore(db,{compressAggregates=false}={}){
     if (page.length) flush();
     return records;
   }
-  function snapshot(value){const baseline=baselines.get(value);return {body:JSON.stringify(bodyOf(value)),rows:baseline?.rows||encodeRows(value),documents:baseline?.documents||encodedDocuments(value)};}
-  function prepare(value){return {body:JSON.stringify(bodyOf(value)),rows:encodeRows(value),documents:encodedDocuments(value)};}
+  function snapshot(value){return storageSnapshot(value,baselines.get(value));}
   function write(value,insert=false,prepared){
     const separated=value.kind==='record',rows=separated?(prepared?.rows||encodeRows(value)):null,previous=insert?null:baselines.get(value)||cache.get(value.id);
     const version=randomUUID(),documents=separated?(prepared?.documents||encodedDocuments(value)):{},offsets=separated?collectionOffsets(rows,previous):{};
@@ -213,5 +212,5 @@ export function createSqliteRecordStore(db,{compressAggregates=false}={}){
     }
     return value;
   }
-  return {decode,list,snapshot,prepare,write,header,writeHeader,invalidate:id=>cache.delete(id)};
+  return {decode,list,snapshot,prepare:storageSnapshot,write,header,writeHeader,invalidate:id=>cache.delete(id)};
 }

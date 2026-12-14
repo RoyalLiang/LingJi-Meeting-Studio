@@ -78,16 +78,21 @@ def verify(args, samples, digest):
     engine = QuantizedDecisionEngine(args.model_dir, lora_adapter=adapter)
     actual_weights = get_peft_model_state_dict(engine.model.multimodal)
     saved_weights = load_file(str(adapter / "adapter_model.safetensors"))
-    assert set(actual_weights) == set(saved_weights), "Adapter tensor keys differ"
-    assert all(torch.equal(actual_weights[key].cpu(), value) for key, value in saved_weights.items()), "Adapter weights differ"
+    if not (set(actual_weights) == set(saved_weights)):
+        raise RuntimeError("Adapter tensor keys differ")
+    if not (all(torch.equal(actual_weights[key].cpu(), value) for key, value in saved_weights.items())):
+        raise RuntimeError("Adapter weights differ")
     rows = encode_samples(engine, samples)
     loss, actual = evaluate(engine, rows)
-    assert len(actual) == len(expected["expected_logits"])
-    assert all(len(x) == len(y) for x, y in zip(actual, expected["expected_logits"]))
+    if not (len(actual) == len(expected["expected_logits"])):
+        raise RuntimeError('Model validation failed: len(actual) == len(expected["expected_logits"])')
+    if not (all(len(x) == len(y) for x, y in zip(actual, expected["expected_logits"]))):
+        raise RuntimeError('Model validation failed: all(len(x) == len(y) for x, y in zip(actual, expected["expected_logits"]))')
     logits_delta = max(abs(a - b) for x, y in zip(actual, expected["expected_logits"]) for a, b in zip(x, y))
     probability_delta = max((torch.tensor(x).softmax(-1) - torch.tensor(y).softmax(-1)).abs().max().item()
                             for x, y in zip(actual, expected["expected_logits"]))
-    assert logits_delta <= 0.05 and probability_delta <= 0.002, "Reload output exceeds numerical tolerance"
+    if not (logits_delta <= 0.05 and probability_delta <= 0.002):
+        raise RuntimeError("Reload output exceeds numerical tolerance")
     native = engine.predict(samples[0]["request"])
     report = {"fresh_process_reload": True, "adapter_weights_equal": True,
               "maximum_logit_difference": logits_delta, "maximum_probability_difference": probability_delta,
@@ -120,14 +125,18 @@ def train(args, samples, digest):
         saved = load_file(str(args.resume_adapter / 'adapter_model.safetensors'))
         set_peft_model_state_dict(backbone, saved)
         loaded = get_peft_model_state_dict(backbone)
-        assert set(loaded) == set(saved) and all(torch.equal(loaded[key].detach().cpu(), value) for key, value in saved.items()), 'Resume weights differ'
+        if not (set(loaded) == set(saved) and all(torch.equal(loaded[key].detach().cpu(), value) for key, value in saved.items())):
+            raise RuntimeError('Resume weights differ')
     model.multimodal, model.lm = backbone, backbone.language_model
     engine.lora_adapter = str((args.output_dir / "adapter").resolve())
     model.lm.config.use_cache = False
-    assert model.lm.is_gradient_checkpointing, "Gradient checkpointing was not enabled"
+    if not (model.lm.is_gradient_checkpointing):
+        raise RuntimeError("Gradient checkpointing was not enabled")
     trainable = {name: parameter for name, parameter in backbone.named_parameters() if parameter.requires_grad}
-    assert trainable and all(".lora_A." in name or ".lora_B." in name for name in trainable)
-    assert not any(parameter.requires_grad for parameter in model.head.parameters())
+    if not (trainable and all(".lora_A." in name or ".lora_B." in name for name in trainable)):
+        raise RuntimeError('Model validation failed: trainable and all(".lora_A." in name or ".lora_B." in name for name in trainable)')
+    if not (not any(parameter.requires_grad for parameter in model.head.parameters())):
+        raise RuntimeError('Model validation failed: not any(parameter.requires_grad for parameter in model.head.parameters())')
     original = {name: parameter.detach().cpu().clone() for name, parameter in trainable.items()}
     rows = encode_samples(engine, samples)
     before, _ = evaluate(engine, rows)
@@ -145,8 +154,11 @@ def train(args, samples, digest):
             raise RuntimeError("Non-finite training loss")
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_(list(trainable.values()), 1.0).item()
-        if not math.isfinite(norm) or norm <= 0:
-            raise RuntimeError("No finite, nonzero LoRA gradient")
+        if not math.isfinite(norm):
+            raise RuntimeError("Non-finite LoRA gradient")
+        if norm == 0:
+            steps.append({"step": step + 1, "loss": loss.item(), "skipped": "zero_gradient"})
+            continue
         optimizer.step()
         item = {"step": step + 1, "loss": loss.item(), "gradient_norm_before_clip": norm}
         steps.append(item)
@@ -155,12 +167,15 @@ def train(args, samples, digest):
     elapsed = time.monotonic() - started
     after, expected = evaluate(engine, rows)
     changed = [name for name, parameter in trainable.items() if not torch.equal(original[name], parameter.detach().cpu())]
-    assert changed, "No LoRA tensor changed"
-    assert all(torch.equal(original_head[key], value.detach().cpu()) for key, value in model.head.state_dict().items()), "Pointer head changed"
+    if not (changed):
+        raise RuntimeError("No LoRA tensor changed")
+    if not (all(torch.equal(original_head[key], value.detach().cpu()) for key, value in model.head.state_dict().items())):
+        raise RuntimeError("Pointer head changed")
     adapter = args.output_dir / "adapter"
     backbone.save_pretrained(adapter, safe_serialization=True, save_embedding_layers=False)
     checkpoint = adapter / "adapter_model.safetensors"
-    assert checkpoint.stat().st_size < 32 * 1024 ** 2, "Unexpectedly large adapter artifact"
+    if not (checkpoint.stat().st_size < 32 * 1024 ** 2):
+        raise RuntimeError("Unexpectedly large adapter artifact")
     report = {"training_scope": "NF4 frozen backbone + text attention q_proj/v_proj LoRA; pointer head frozen",
               "rank": args.rank, "target_modules": targets, "target_module_count": len(targets),
               "trainable_parameters": sum(parameter.numel() for parameter in trainable.values()),
@@ -170,7 +185,7 @@ def train(args, samples, digest):
               "dataset_sha256": digest, "data_source": str(args.dataset) if args.dataset else "built-in synthetic samples",
               "learning_rate": args.learning_rate, "loss_before": before, "loss_after": after,
               "families": dict(Counter(sample.get('family', 'legacy') for sample in samples)),
-              "updates_by_family": dict(Counter(samples[index].get('family', 'legacy') for index in order)),
+              "updates_by_family": dict(Counter(samples[index].get('family', 'legacy') for index,item in zip(order,steps) if not item.get('skipped'))),
               "balanced_families": args.balance_families, "seed": args.seed,
               "resume_adapter": str(args.resume_adapter) if args.resume_adapter else None,
               "resume_weights_verified": bool(args.resume_adapter),

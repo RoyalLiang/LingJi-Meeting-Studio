@@ -1,5 +1,5 @@
 export const voiceprintEntryId=(bank,entry)=>{const value=createHash('sha256').update(`${bank.id}:${entry.id}`).digest('hex');return `${value.slice(0,8)}-${value.slice(8,12)}-${value.slice(12,16)}-${value.slice(16,20)}-${value.slice(20,32)}`;};
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { requireThat, digest } from '../../../packages/records/src/record.mjs';
 import { createSecretStore } from './integrations/secret-store.mjs';
 import { readConfig } from './config.mjs';
@@ -11,8 +11,9 @@ const validOrigin=(record,input)=>!input.origin||(record&&input.origin.recordId=
 const publicEntry = ({ id, name, createdAt, source,personId,recognitionDisabled,automatic }) => ({ id, name, createdAt, source,personId,...(recognitionDisabled?{recognitionDisabled:true}:{}),...(automatic?{automatic:true}:{}) });
 function checkAutomaticSample(person, bank, record, input){
   if(!input.autoLearnKey)return;
-  requireThat(person?.autoLearnKey===input.autoLearnKey&&person.recognitionEnabled!==false&&!bank.disabledPeople?.includes(input.personId),'voiceprint_auto_learning_stopped',409);
+  requireThat(person?.autoLearnConsent===true&&person.autoLearnKey===input.autoLearnKey&&person.recognitionEnabled!==false&&!bank.disabledPeople?.includes(input.personId),'voiceprint_auto_learning_stopped',409);
   requireThat(record?.capture==='completed'&&record.retainAudio&&!record.audioPurged&&!record.audioCleanup,'voiceprint_audio_unavailable',409);
+  requireThat(record.segments.some(segment=>segment.id===input.segmentId&&segment.personId===input.personId&&segment.speakerConfirmed&&segment.revision===input.revision&&segment.speakerSampleRevision===input.revision),'voiceprint_source_changed',409);
   requireThat(!bank.entries.some(entry=>entry.personId===input.personId&&entry.source?.recordId===input.recordId),'voiceprint_auto_learning_duplicate',409);
 }
 const vaultId = (owner, scope) => 'voiceprints:' + createHash('sha256').update(JSON.stringify([owner, scope])).digest('hex');
@@ -63,7 +64,7 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
     requireThat(vector, 'voiceprint_unavailable', 503);
     const {record}=await ownedSegment(repo, owner, scope, input); return {vector,record};
   }
-    const banks=owner=>repo.list('voiceprints',owner);
+  const banks=owner=>repo.list('voiceprints',owner);
   const globalId=voiceprintEntryId;
   const globalEntry=(bank,entry)=>({...publicEntry(entry),id:globalId(bank,entry),global:!entry.recognitionDisabled&&(bank.scope==='all'||entry.consentVersion===2)});
   const findGlobal=async(owner,id)=>{for(const bank of await banks(owner)){const entry=bank.entries.find(entry=>globalId(bank,entry)===id);if(entry)return {bank,entry};}return null;};
@@ -71,15 +72,58 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
   async function confirmGlobal(owner,id,input){
     requireThat(uuid.test(id)&&input?.consent===true&&Number.isSafeInteger(input.libraryRevision),'voiceprint_consent_required',400);
     const global=await vault(owner,'all',true),found=await findGlobal(owner,id);requireThat(found,'voiceprint_not_found',404);
-    await repo.changeMany([...new Set([global.id,found.bank.id])],records=>{const bank=records.find(bank=>bank.id===found.bank.id),entry=bank.entries.find(entry=>entry.id===found.entry.id),current=records.find(bank=>bank.id===global.id);requireThat(entry,'voiceprint_not_found',404);if(entry.consentVersion===2)return;requireThat(current.revision===input.libraryRevision,'voiceprint_library_changed',409);entry.consentVersion=2;entry.globalConfirmedAt=new Date().toISOString();current.revision=(current.revision||0)+1;});
+    await repo.changeMany([...new Set([global.id,found.bank.id])],records=>{const bank=records.find(bank=>bank.id===found.bank.id),entry=bank.entries.find(entry=>entry.id===found.entry.id),current=records.find(bank=>bank.id===global.id);requireThat(entry,'voiceprint_not_found',404);if(entry.consentVersion===2)return;requireThat(current.revision===input.libraryRevision,'voiceprint_library_changed',409);entry.consentVersion=2;entry.globalConfirmedAt=new Date().toISOString();if(bank.id!==current.id)bank.revision=(bank.revision||0)+1;current.revision=(current.revision||0)+1;});
     return listGlobal(owner);
   }
-  async function matchGlobal(owner,input){
-    const source=await ownedSegment(repo,owner,'all',input);let scope=source.record.workspaceId||'inbox';
-    const allowed=(bank,entry)=>!entry.recognitionDisabled&&(bank.scope==='all'||entry.consentVersion===2||bank.scope===scope);
-    const values=(await banks(owner)).flatMap(bank=>bank.entries.filter(entry=>allowed(bank,entry)).map(entry=>({bank,entry})));if(!values.length)return {matches:[]};
-    const {vector,record:latest}=await embedding(owner,'all',input,source),store=await secretStore(),matches=values.map(({bank,entry})=>{let value;try{value=store.open(`${bank.id}:${entry.id}`,entry.sealed);}catch{requireThat(false,'voiceprint_storage_invalid',503);}const saved=normalizedVoice(value.vector);requireThat(saved&&value.model===LOCAL_SPEAKER_MODEL,'voiceprint_storage_invalid',503);return {id:globalId(bank,entry),personId:entry.personId,name:entry.name,identity:JSON.stringify([entry.sealed,entry.fingerprint,entry.name]),similarity:Math.round(voiceSimilarity(vector,saved)*1000)/1000};}).filter(entry=>entry.similarity>=0.6).sort((a,b)=>b.similarity-a.similarity);
-    scope=latest.workspaceId||'inbox';const active=new Map((await banks(owner)).flatMap(bank=>bank.entries.filter(entry=>allowed(bank,entry)).map(entry=>[globalId(bank,entry),JSON.stringify([entry.sealed,entry.fingerprint,entry.name])])));return {matches:matches.filter(entry=>active.get(entry.id)===entry.identity).filter((entry,index,values)=>values.findIndex(other=>(other.personId||other.id)===(entry.personId||entry.id))===index).slice(0,3).map(({identity:_identity,...entry})=>entry)};
+  function openVector(store,bank,entry,cache){
+    const key=bank.id+':'+entry.id,cached=cache?.get(key);
+    if(cached&&cached.sealed===entry.sealed)return cached.vector;
+    let vector=null;
+    try {
+      const payload=store.open(key,entry.sealed);
+      if(payload.model===LOCAL_SPEAKER_MODEL)vector=normalizedVoice(payload.vector);
+    }catch{/* Isolate individual unreadable samples. The caller reports the count. */}
+    if(cache&&cache.size<512)cache.set(key,{sealed:entry.sealed,vector});
+    return vector;
+  }
+  function validateAutomaticVector(store,values,personId,vector){
+    const sum=Array(vector.length).fill(0);
+    let nearestOther=-1;
+    for(const bank of values)for(const entry of bank.entries){
+      if(entry.recognitionDisabled||bank.scope!=='all'&&entry.consentVersion!==2)continue;
+      const known=openVector(store,bank,entry);
+      if(!known)continue;
+      if(entry.personId===personId)known.forEach((v,i)=>{sum[i]+=v;});
+      else nearestOther=Math.max(nearestOther,voiceSimilarity(vector,known));
+    }
+    const centroid=normalizedVoice(sum);
+    requireThat(centroid&&voiceSimilarity(vector,centroid)>=0.78&&nearestOther<0.70,'voiceprint_sample_uncertain',409);
+  }
+  async function matchSamples(owner,scope,input,cache){
+    const all=scope==='all',source=await ownedSegment(repo,owner,scope,input);
+    const allowed=(bank,entry,record)=>!entry.recognitionDisabled&&(
+      all?(bank.scope==='all'||entry.consentVersion===2||bank.scope===(record.workspaceId||'inbox')):bank.scope===scope);
+    const initial=new Map((await banks(owner)).flatMap(bank=>bank.entries.filter(entry=>allowed(bank,entry,source.record)).map(entry=>[globalId(bank,entry),entry.sealed])));
+    if(!initial.size)return {matches:[]};
+    const {vector,record}=await embedding(owner,scope,input,source),store=await secretStore();
+    const names=new Map((await repo.list('voice-person',owner)).filter(row=>!row.deleted).map(row=>[row.id,row.name]));
+    const groups=new Map();let skipped=0;
+    for(const bank of await banks(owner))for(const entry of bank.entries){
+      const key=globalId(bank,entry);
+      if(!allowed(bank,entry,record)||!initial.has(key)||initial.get(key)!==entry.sealed)continue;
+      const known=openVector(store,bank,entry,cache);
+      if(!known){skipped++;continue;}
+      const id=all?key:entry.id,person=entry.personId||id,scores=groups.get(person)||[];
+      scores.push({id,...(all?{personId:entry.personId}:{}),name:names.get(entry.personId)||entry.name,similarity:voiceSimilarity(vector,known)});
+      groups.set(person,scores);
+    }
+    const matches=[];
+    for(const scores of groups.values()){
+      const [best,second]=scores.sort((a,b)=>b.similarity-a.similarity);
+      const mean=second?(best.similarity+second.similarity)/2:best.similarity;
+      if(mean>=0.6)matches.push({...best,similarity:Math.round(mean*1000)/1000});
+    }
+    return {matches:matches.sort((a,b)=>b.similarity-a.similarity).slice(0,3),...(skipped?{skipped}:{})};
   }
   async function clip(owner,input){
     requireThat(input&&typeof input==='object'&&!Array.isArray(input)&&(!input.id||uuid.test(input.id)),'invalid_voiceprint',400);
@@ -116,12 +160,18 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
       requireThat(!input.personId||(person?.kind==='voice-person'&&person.owner===owner&&!person.deleted),'voiceprint_not_found',404);
       const automaticInput={...input,autoLearnKey};
       checkAutomaticSample(person,global,originRecord,automaticInput);
+      // The global revision below fences this snapshot across all workspaces.
+      const values=input.personId?await banks(owner):[];
+      const samples=values.flatMap(bank=>bank.entries.filter(entry=>entry.personId===input.personId));
       const sameSample = input.personId && !autoLearnKey && value.entries.find(({personId,source})=>personId===input.personId&&source?.recordId===input.recordId&&source.segmentId===input.segmentId&&source.revision===input.revision);
       if(sameSample){
         await ownedSegment(repo,owner,scope,input);
         return scope==='all'?globalEntry(value,sameSample):publicEntry(sameSample);
       }
+      requireThat(samples.length<8,'voiceprint_limit',429);
+      requireThat(!samples.some(({source})=>source?.recordId===input.recordId&&(autoLearnKey||source.segmentId===input.segmentId)), 'voiceprint_auto_learning_duplicate',409);
       const {vector} = await embedding(owner, scope, input), store = await secretStore();
+      if(autoLearnKey)validateAutomaticVector(store,values,input.personId,vector);
       const entry = { id: input.requestId, name, personId:input.personId, origin:input.origin, fingerprint, model: LOCAL_SPEAKER_MODEL, createdAt: new Date().toISOString(), consentVersion: scope==='all'?2:1, source: { recordId: input.recordId, segmentId: input.segmentId, revision: input.revision }, ...(autoLearnKey?{automatic:true}:{}), sealed: store.seal(`${value.id}:${input.requestId}`, { model: LOCAL_SPEAKER_MODEL, vector }) };
       await repo.changeMany([...new Set([value.id, input.recordId,global.id,...(input.personId?[input.personId]:[])])], records => {
         const current = records.find(record => record.id === value.id), source = records.find(record => record.id === input.recordId);
@@ -135,26 +185,11 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
       requireThat(!globalBank.deletedPeople?.includes(input.personId||globalId(current,entry)),'voiceprint_not_found',404);
       checkAutomaticSample(records.find(row=>row.id===input.personId),globalBank,source,automaticInput);
       if(globalBank.disabledPeople?.includes(input.personId||globalId(current,entry))||input.personId&&records.find(row=>row.id===input.personId).recognitionEnabled===false)entry.recognitionDisabled=true;
-      if(scope==='all'&&input.personId&&!autoLearnKey&&!entry.recognitionDisabled){
-        const personRow=records.find(row=>row.id===input.personId);
-        if(personRow&&personRow.autoLearnDisabled!==true)personRow.autoLearnKey||=randomUUID();
-      }
+      if(current.id!==globalBank.id)current.revision=(current.revision||0)+1;
       requireThat(globalBank.revision===globalRevision,'voiceprint_library_changed',409);current.entries.push(entry);globalBank.revision=(globalBank.revision||0)+1;
       }); return scope==='all'?globalEntry(value,entry):publicEntry(entry);
     },
-    async match(owner, scope, input) {
-      if(scope==='all')return matchGlobal(owner,input);
-      const value = await vault(owner, scope);
-      if (!value?.entries.some(entry=>!entry.recognitionDisabled)) return { matches: [] };
-      const {vector} = await embedding(owner, scope, input), store = await secretStore();
-      const matches = value.entries.filter(entry=>!entry.recognitionDisabled).map(entry => {
-        let payload; try { payload = store.open(`${value.id}:${entry.id}`, entry.sealed); } catch { requireThat(false, 'voiceprint_storage_invalid', 503); }
-        const known = normalizedVoice(payload.vector); requireThat(payload.model === LOCAL_SPEAKER_MODEL && known, 'voiceprint_storage_invalid', 503);
-        return { id: entry.id, name: entry.name, similarity: Math.round(voiceSimilarity(vector, known) * 1000) / 1000 };
-      }).filter(entry => entry.similarity >= 0.6).sort((a, b) => b.similarity - a.similarity).slice(0, 3);
-      const current = await vault(owner, scope), active = new Set(current?.entries.filter(entry=>!entry.recognitionDisabled).map(entry => entry.id));
-      return { matches: matches.filter(entry => active.has(entry.id)) };
-    },
+    match:matchSamples,
     async revoke(owner, scope, id, revision = 0) {
       requireThat(uuid.test(id), 'voiceprint_not_found', 404);
       requireThat(Number.isSafeInteger(revision) && revision >= 0, 'voiceprint_library_changed', 409);

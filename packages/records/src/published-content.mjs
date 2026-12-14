@@ -15,13 +15,14 @@ const segment = value => {
   return { id:value.id,revision:value.revision,text:text(value.text,100000),speaker:text(value.speaker ?? '',512),startMs:value.startMs,endMs:value.endMs };
 };
 
-export function normalizePublishedContent(input) {
+export function normalizePublishedContent(input, privateSync = false) {
+  const segmentLimit = privateSync === true ? 24000 : 10000;
   object(input); check(input.schemaVersion === 1 && ['minutes','full'].includes(input.scope));
   check(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.sourceRecordId));
   const title=text(input.title,5120);check(title.trim());check(typeof input.draft === 'boolean');
   let minutes=null;
   if(input.minutes != null) {
-    const source=object(input.minutes), snapshot=list(source.evidenceSnapshot).map(segment);
+    const source=object(input.minutes), snapshot=list(source.evidenceSnapshot,segmentLimit).map(segment);
     const keys=new Set(snapshot.map(s=>JSON.stringify([s.id,s.revision])));check(keys.size===snapshot.length);
     const refs = values => list(values,10000).map(ref=>{object(ref);text(ref.segmentId,128);check(keys.has(JSON.stringify([ref.segmentId,ref.revision])));return {segmentId:ref.segmentId,revision:ref.revision};});
     const item = value => {object(value);return {text:text(value.text),evidence:refs(value.evidence),...(value.topicId!==undefined?{topicId:text(value.topicId,128)}:{}),...(value.label!==undefined?{label:text(value.label,200)}:{})};};
@@ -36,12 +37,12 @@ export function normalizePublishedContent(input) {
     if(source.visuals!==undefined)minutes.visuals=list(source.visuals,100).map(value=>{object(value);check(['timeline','bar'].includes(value.kind));return {kind:value.kind,title:text(value.title,2000),...(value.topicId?{topicId:text(value.topicId,128)}:{}),...(value.kind==='bar'?{unit:text(value.unit,512)}:{}),entries:list(value.entries,1000).map(entry=>{object(entry);return {label:text(entry.label,2000),...(value.kind==='timeline'?{text:text(entry.text)}:{valueText:text(entry.valueText,512),quote:text(entry.quote || '',10000)}),evidence:refs(entry.evidence)};})};});
     minutes=sharedMinutes(minutes, { includeEvidence: true });
   }
-  const segments=input.scope==='full'?list(input.segments).map(segment):[];
+  const segments=input.scope==='full'?list(input.segments,segmentLimit).map(segment):[];
   check(minutes || segments.length);
   return {schemaVersion:1,sourceRecordId:input.sourceRecordId,title,scope:input.scope,draft:input.draft,minutes,...(input.scope==='full'?{segments:sharedSegments(segments)}:{})};
 }
 
-export function createPublishedContent(record, scope) {
+export function createPublishedContent(record, scope, privateSync = false) {
   const minutes=record.capture==='completed'?record.minutes || record.liveMinutes:record.liveMinutes || record.minutes;
-  return normalizePublishedContent({schemaVersion:1,sourceRecordId:record.id,title:record.title,scope,draft:!record.minutes || record.capture!=='completed',minutes:sharedMinutes(minutes, { includeEvidence: true }),...(scope==='full'?{segments:sharedSegments(record.segments)}:{})});
+  return normalizePublishedContent({schemaVersion:1,sourceRecordId:record.id,title:record.title,scope,draft:!record.minutes || record.capture!=='completed',minutes:sharedMinutes(minutes, { includeEvidence: true }),...(scope==='full'?{segments:sharedSegments(record.segments)}:{})}, privateSync);
 }

@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createRepository} from '../services/records/src/repository.mjs';
 import {createRecord,addSource,digest} from '../packages/records/src/record.mjs';
-import {searchGrams} from '../services/records/src/record-search.mjs';
+import {cjkSearchTokens,searchGrams} from '../services/records/src/record-search.mjs';
 import {createImportUploadQueue} from '../apps/web/src/audio/stream-import.ts';
 
 async function fixture(t,options={}){const root=await mkdtemp(join(tmpdir(),'performance-regression-')),repo=await createRepository({root,databaseUrl:'',...options});t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});return {root,repo};}
@@ -55,6 +55,13 @@ test('repeated silent chunks already sharing one object do not create an archive
  assert.deepEqual(await readFile(join(root,'audio',stored.object)),before);
 });
 
+test('CJK indexing streams scalar pairs in first occurrence order without bridging punctuation',()=>{
+  assert.equal(cjkSearchTokens(''), '');
+  assert.equal(cjkSearchTokens('北'), '');
+  assert.equal(cjkSearchTokens('上海海🌏港口，𠀀港上海あカ한글'), '上海 海海 港口 𠀀港 港上 海あ あカ カ한 한글');
+  assert.equal(cjkSearchTokens('上海港。'.repeat(25000)), '上海 海港');
+});
+
 test('two-character Chinese search uses an inverted index and preserves literal matching',async t=>{
   const {root,repo}=await fixture(t),record=createRecord('owner');record.title='上海会议';record.notes='海上航线';await repo.insert(record);
   assert.ok(searchGrams('上海').includes('上海'));
@@ -64,6 +71,13 @@ test('two-character Chinese search uses an inverted index and preserves literal 
   assert.ok(queries.some(sql=>sql.includes('record_search_cjk MATCH')));
   assert.ok(!queries.some(sql=>/AND instr\(json_extract\(p.data,'\$\.search'\)/.test(sql)));
   const db=new DatabaseSync(join(root,'records.sqlite'));t.after(()=>db.close());
+  db.exec("CREATE TABLE search_updates (id TEXT); CREATE TRIGGER check_search_writes AFTER UPDATE ON record_list_projection BEGIN INSERT INTO search_updates VALUES(new.id); END");
+  await repo.change(record.id,value=>{value.gcAt=Date.now();});
+  assert.equal(db.prepare('SELECT count(*) AS n FROM search_updates').get().n,0);
+  await repo.change(record.id,value=>{value.title='北京会议';});
+  assert.equal(db.prepare('SELECT count(*) AS n FROM search_updates').get().n,1);
+  assert.equal((await repo.listSummaries('owner','all','上海')).length,0);
+  assert.equal((await repo.listSummaries('owner','all','北京'))[0].id,record.id);
   assert.match(db.prepare('EXPLAIN QUERY PLAN SELECT rowid FROM record_search_cjk WHERE record_search_cjk MATCH ?').all('"上海"').map(row=>row.detail).join(' '),/VIRTUAL TABLE INDEX/);
 });
 

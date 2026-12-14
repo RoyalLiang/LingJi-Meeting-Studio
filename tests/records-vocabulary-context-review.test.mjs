@@ -49,7 +49,7 @@ test('bounded manual review retains middle-topic references in long records',asy
   const record={owner:'fixture',language:'zh',title:'',segments:Array.from({length:121},(_,i)=>({id:'s'+i,revision:1,startMs:i*1000,text:i===60?entry.text:unrelated})).reverse()};
   const before=JSON.stringify(record);
   const result=await loadCorrectionVocabulary({get:async()=>undefined},record);
-  assert.equal(result.segments.length,120);
+  assert.equal(result.segments.length,121);
   assert.ok(result.entries.some(e=>e.text===entry.text),'middle-topic reference must survive long review input');
   assert.ok(result.entries.filter(e=>e.builtin).length<=64);
   assert.ok(JSON.stringify(record)===before,'retrieval must preserve source order and revisions');

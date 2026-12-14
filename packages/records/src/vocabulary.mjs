@@ -42,14 +42,17 @@ export function vocabularyCandidates(segments, entries) {
   const candidates = [], seen = new Set();
   for (const segment of segments) {
     if (segment.edited && segment.correction?.revision !== segment.revision) continue;
-    for (const entry of entries) for (const original of entry.aliases) {
-      let start = segment.text.indexOf(original);
+    const folded = segment.text.replace(/[A-Z]/g,char=>char.toLowerCase());
+    for (const entry of entries) for (const alias of entry.aliases) {
+      const query = alias.replace(/[A-Z]/g,char=>char.toLowerCase());
+      let start = folded.indexOf(query);
       while (start >= 0 && candidates.length < 100) {
+        const original = segment.text.slice(start,start+alias.length);
         const key = `${segment.id}:${start}:${original}:${entry.text}`;
         if (original !== entry.text && correctionSpan(segment.text, start, original) && !seen.has(key)) {
           candidates.push({ segmentId: segment.id, revision: segment.revision, start, original, replacement: entry.text, kind: entry.kind, method: 'alias' }); seen.add(key);
         }
-        start = segment.text.indexOf(original, start + original.length);
+        start = folded.indexOf(query, start + alias.length);
       }
     }
     if (candidates.length >= 100) break;

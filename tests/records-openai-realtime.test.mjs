@@ -11,7 +11,7 @@ import { normalizeConfig, publicConfig, saveConfig, readConfig } from '../servic
 import { providerStatus } from '../services/records/src/providers.mjs';
 import { createRepository } from '../services/records/src/repository.mjs';
 import { runCycle } from '../services/records/src/worker.mjs';
-import { createRecord, addSource, acknowledge, seal, digest, requestMinutes, editSegment } from '../packages/records/src/record.mjs';
+import { createRecord, addSource, acknowledge, pause, seal, digest, requestMinutes, editSegment } from '../packages/records/src/record.mjs';
 import { createRecordServer } from '../services/records/src/server.mjs';
 
 async function temporary(work) {
@@ -311,3 +311,30 @@ test('Realtime minutes use the same matched terminology without rewriting transc
     assert.ok(data.vocabulary.terms.includes('星河调度'));assert.deepEqual(data.vocabulary.aliases,[{from:'星河调渡',to:'星河调度'}]);assert.equal(data.transcript[0].text,job.snapshot[0].text);
   }finally{closeRealtime(repo);await repo.close();}
 })));
+
+test('realtime pauses release the connection and do not replay held audio', async () => fixture(async (config,state) => temporary(async root => {
+  const repo = await createRepository({root,databaseUrl:''});
+  try {
+    const {record,sources} = await recorded(repo,config);
+    await processRealtimeAudio(repo,record,config);
+    assert.equal(state.pcm.length,2);
+    assert.ok((await repo.nextWorkAt('realtime'))>Date.now());
+    await repo.change(record.id,current=>pause(current,sources.map(s=>({sessionId:s.sessionId,sourceId:s.id,epoch:s.epoch,lastSequence:0}))));
+    await reconcileRealtime(repo,config);
+    await processRealtimeAudio(repo,await repo.get(record.id),config);
+    assert.equal(state.connections,1);
+    assert.equal(state.pcm.length,2);
+  } finally { closeRealtime(repo); await repo.close(); }
+})));
+
+test('realtime ignores a late done event with different request metadata', async () => fixture(async config => {
+  const client = openRealtime(config);
+  try {
+    await client.ready;
+    const result=await client.respond([], 'Return JSON.', {timeoutMs:1000});
+    assert.equal(result.ok,true);
+  } finally { client.close(); }
+}, (socket, event) => {
+  socket.send(JSON.stringify({type:'response.done',response:{metadata:{requestId:'stale'},status:'failed'}}));
+  socket.send(JSON.stringify({type:'response.done',response:{metadata:event.response.metadata,status:'completed',output:[{content:[{type:'output_text',text:'{"ok":true}'}]}]}}));
+}));

@@ -89,7 +89,8 @@ def main():
         print(f"HEAD_TRAIN step={step + 1} loss={loss.item():.6f}", flush=True)
     after = loss_value().item()
     changed = any(not torch.equal(original[name], value) for name, value in model.head.state_dict().items())
-    assert changed and after < before, "Synthetic optimizer check did not improve training loss"
+    if not (changed and after < before):
+        raise RuntimeError("Synthetic optimizer check did not improve training loss")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = args.output_dir / "synthetic-pointer-head.safetensors"
     save_file({name: value.detach().cpu().contiguous() for name, value in model.head.state_dict().items()}, str(checkpoint))
@@ -97,7 +98,8 @@ def main():
     model.head.load_state_dict(load_file(str(checkpoint)))
     reload_equal = all(torch.equal(logits, model.head(decide, options).detach())
                        for logits, (decide, options, _) in zip(expected, features))
-    assert reload_equal
+    if not (reload_equal):
+        raise RuntimeError('Model validation failed: reload_equal')
     report = {"training_scope": "pointer head only; frozen quantized backbone; cached features",
               "data_source": str(args.dataset) if args.dataset else "built-in synthetic samples",
               "production_ready": False, "steps": args.steps, "samples": len(features),

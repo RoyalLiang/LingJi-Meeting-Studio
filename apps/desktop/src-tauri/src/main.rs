@@ -552,10 +552,13 @@ fn main() {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                         let state = handle.state::<Client>();
-                        let captures=state.captures.clone(); let _=tauri::async_runtime::spawn_blocking(move || captures.refresh_native_pending()).await;
-                recording_widget::sync_visibility(&handle);
-                if !state.resident.renderer_ready() { recording_widget::native_heartbeat(&handle); }
-                let active = state.captures.active();
+                        if state.captures.active() {
+                            let captures = state.captures.clone();
+                            let _ = tauri::async_runtime::spawn_blocking(move || captures.refresh_native_pending()).await;
+                        }
+                        recording_widget::sync_visibility(&handle);
+                        if !state.resident.renderer_ready() { recording_widget::native_heartbeat(&handle); }
+                        let active = state.captures.active();
                         state.menu_bar.refresh(active, state.updates.menu(active));
                     }
                 });

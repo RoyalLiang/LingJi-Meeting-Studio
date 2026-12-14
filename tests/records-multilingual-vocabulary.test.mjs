@@ -174,3 +174,18 @@ test('generic translation uses configured model instead of sending Seed options 
     assert.equal(requested.input[1].translation_options,undefined);
   } finally {globalThis.fetch=oldFetch;}
 });
+
+test('explicit workspace spelling, case-insensitive aliases and mixed model proposals stay scoped',async()=>fixture(async repo=>{
+ const owner='one',scope=randomUUID();
+ await repo.insert({id:vocabularyId(owner,scope),kind:'vocabulary',owner,scope,workspaceScoped:true,revision:1,terms:'聆记 | Lingji',names:''});
+ const segment=sample('LINGJI 项目'),record={...createRecord(owner),workspaceId:scope,segments:[segment,...Array.from({length:121},()=>sample('后续内容'))]};
+ const result=await correctionCandidates(repo,record,{model:true,complete:async messages=>{
+   const current=JSON.parse(messages.at(-1).content).transcript.at(-1);
+   return {corrections:[null,{segmentId:current.id,revision:current.revision,original:'后续',replacement:'聆记'}]};
+ }});
+ assert.equal(result.modelReview.rejected,1);assert.equal(result.candidates[0].original,'LINGJI');
+ const accepted=result.candidates[0];acceptVocabularyCorrection(record,accepted,(await loadVocabulary(repo,owner,scope)).entries);
+ const next=await correctionCandidates(repo,record);assert.equal(next.fingerprint,result.fingerprint);
+ assert.equal((await loadVocabulary(repo,owner,'inbox')).entries.length,0);
+ assert.equal((await loadVocabulary(repo,'other',scope)).entries.length,0);
+}));

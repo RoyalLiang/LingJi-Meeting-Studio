@@ -30,7 +30,8 @@ function createUuid(){
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 
-function VoiceSources({person,revision,open}:{person:Person;revision:number;open?:(id:string)=>void}){
+function VoiceSources({person,revision,open,revoke}:{person:Person;revision:number;revoke:(id:string)=>void;open?:(id:string)=>void}){
+  const [removing,setRemoving]=useState('');
   const [sources,setSources]=useState<Source[]|null>(null),[error,setError]=useState(''),[expanded,setExpanded]=useState('');
   const {status,toggle}=useClipPlayback();
   useEffect(()=>{
@@ -49,10 +50,15 @@ function VoiceSources({person,revision,open}:{person:Person;revision:number;open
           <ClipPlayButton label={source.audioAvailable?`${person.name}在${title}的声音`:'原音不可用'} state={state} disabled={!source.audioAvailable} toggle={()=>toggle(source.id,`/api/workspaces/all/voiceprints/clip?id=${encodeURIComponent(source.id)}`)}/>
           <strong title={title}>{title}</strong>
           <span className="voice-source-time">{source.available?`${time(source.startMs)}–${time(source.endMs)}`:`声音 ${index+1}`}</span>
-          <Button type="button" variant="ghost" className="voice-source-toggle" aria-label={`${opened?'收起':'展开'}${title}原文`} aria-expanded={opened} onClick={()=>setExpanded(opened?'':source.id)}><CaretDown size={15}/></Button>
+          <Button type="button" variant="ghost" className="voice-source-toggle" aria-label={`${opened?'收起':'展开'}${title}原文`} aria-expanded={opened} onClick={()=>{setRemoving('');setExpanded(opened?'':source.id);}}><CaretDown size={15}/></Button>
         </header>
         {state==='failed'&&<p className="muted" role="status">原音暂无法播放，请重新试听。</p>}
-        {opened&&<div className="voice-source-detail">{source.available?<><blockquote>{source.text}</blockquote><div className="actions">{source.automatic&&<span className="voice-chip voice-chip-accent">自动深化</span>}{open&&source.recordId&&<Button variant="ghost" onClick={()=>open(source.recordId!)}>打开会议</Button>}</div></>:<p className="muted">原文已修订、过期或移除。</p>}</div>}
+        {opened&&<div className="voice-source-detail">{source.available?<><blockquote>{source.text}</blockquote><div className="actions">{source.automatic&&<span className="voice-chip voice-chip-accent">自动深化</span>}{open&&source.recordId&&<Button variant="ghost" onClick={()=>open(source.recordId!)}>打开会议</Button>}</div></>:<p className="muted">原文已修订、过期或移除。</p>}
+          <div className="actions">{removing===source.id?<><span>仅移除此声音样本，保留会议原文与录音。</span>
+            <Button type="button" variant="danger" onClick={()=>revoke(source.id)}>确认移除</Button>
+            <Button type="button" variant="ghost" onClick={()=>setRemoving('')}>取消</Button></>:
+            <Button type="button" variant="ghost" onClick={()=>setRemoving(source.id)}>移除样本</Button>}</div>
+        </div>}
       </article>;
     })}
     {sources?.length===0&&<p className="voice-empty">还没有声音来源。可以添加已确认的片段。</p>}
@@ -216,6 +222,7 @@ export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?
                         <h4>自动深化学习</h4>
                         <Status tone={person.automaticLearning?'success':''}>{person.automaticLearning?'已启用':'已关闭'}</Status>
                       </div>
+                      <p className="muted">开启后，仅从你逐句确认且保留录音的会议中添加匹配的声音样本。</p>
                     </div>
                     {person.automaticLearning?<Button onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:false,libraryRevision:bank?.revision}),()=>setMode('detail'))}>关闭自动深化</Button>:<Button disabled={!bank?.available} onClick={()=>void mutate(()=>api(`/voiceprints/people/${person.id}/automatic-learning`,'PATCH',{enabled:true,libraryRevision:bank?.revision}),()=>setMode('detail'))}>开启自动深化</Button>}
                   </div>
@@ -224,7 +231,8 @@ export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?
 
               <section className="voice-sources-section">
                 <div className="voice-section-heading"><h4><Waveform size={16}/>声音来源</h4></div>
-                <VoiceSources key={`${person.id}:${bank?.revision}`} person={person} revision={bank?.revision||0} open={open}/>
+                <VoiceSources key={`${person.id}:${bank?.revision}`} person={person} revision={bank?.revision||0} open={open}
+                  revoke={id=>void mutate(()=>api('/workspaces/all/voiceprints/'+encodeURIComponent(id),'DELETE',{libraryRevision:bank?.revision}),()=>setMode('detail'))}/>
               </section>
             </div>}
 

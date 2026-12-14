@@ -30,12 +30,9 @@ export async function derivePurposeKey(material: Uint8Array<ArrayBuffer>, vault:
   }, input, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 
-export async function seal(material: Uint8Array<ArrayBuffer>, vault: Pick<Vault, 'id' | 'salt'>, purpose: string, id: string, value: Uint8Array<ArrayBuffer>): Promise<Envelope> {
-  const nonce = random(12);
-  const body = await crypto.subtle.encrypt({
-    name: 'AES-GCM', iv: nonce, additionalData: encoder.encode(JSON.stringify([version, vault.id, purpose, id])),
-  }, await derivePurposeKey(material, vault, purpose), value);
-  return { nonce: encodeBytes(nonce), body: encodeBytes(new Uint8Array(body)) };
+export async function seal(material: Uint8Array<ArrayBuffer>, vault: Pick<Vault, 'id' | 'salt'>, purpose: string, id: string, value: Uint8Array<ArrayBuffer>, key?: CryptoKey): Promise<Envelope> {
+  const binary = await sealBinary(material, vault, purpose, id, value, key);
+  return { nonce: encodeBytes(binary.nonce), body: encodeBytes(new Uint8Array(binary.body)) };
 }
 
 export async function unsealWithKey(cryptoKey: CryptoKey, vault: Pick<Vault, 'id'>, purpose: string, id: string, envelope: Envelope) {
@@ -49,11 +46,11 @@ export async function unseal(material: Uint8Array<ArrayBuffer>, vault: Pick<Vaul
   return unsealWithKey(await derivePurposeKey(material, vault, purpose), vault, purpose, id, envelope);
 }
 
-export async function sealBinary(material: Uint8Array<ArrayBuffer>, vault: Pick<Vault, 'id' | 'salt'>, purpose: string, id: string, value: Uint8Array<ArrayBuffer>): Promise<BinaryEnvelope> {
+export async function sealBinary(material: Uint8Array<ArrayBuffer>, vault: Pick<Vault, 'id' | 'salt'>, purpose: string, id: string, value: Uint8Array<ArrayBuffer>, key?: CryptoKey): Promise<BinaryEnvelope> {
   const nonce = random(12);
   const body = await crypto.subtle.encrypt({
     name: 'AES-GCM', iv: nonce, additionalData: encoder.encode(JSON.stringify([version, vault.id, purpose, id])),
-  }, await derivePurposeKey(material, vault, purpose), value);
+  }, key ?? await derivePurposeKey(material, vault, purpose), value);
   return { nonce, body };
 }
 

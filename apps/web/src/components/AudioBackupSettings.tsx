@@ -1,3 +1,4 @@
+import type {DirtyListener} from './SettingsPage';
 import {createPortal} from 'react-dom';
 import {useCallback,useEffect,useId,useRef,useState} from 'react';
 import {isTauri,invoke} from '@tauri-apps/api/core';
@@ -8,7 +9,7 @@ import {FeedbackNotice} from './FeedbackNotice';
 import {Toast} from './Toast';
 
 type Settings={enabled:boolean;directory:string;retentionDays:number;error?:string};
-export function AudioBackupSettings({registerSave,actionsTarget}:{registerSave?:(save:(()=>Promise<void>)|null)=>void;actionsTarget?:HTMLElement|null}){
+export function AudioBackupSettings({onDirty,registerSave,actionsTarget}:{onDirty?:DirtyListener;registerSave?:(save:(()=>Promise<void>)|null)=>void;actionsTarget?:HTMLElement|null}){
   const directoryId=useId();
   const [value,setValue]=useState<Settings|null>(null),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false);
   const pending=useRef<Promise<void>|null>(null);
@@ -18,6 +19,10 @@ export function AudioBackupSettings({registerSave,actionsTarget}:{registerSave?:
   const save=useCallback(()=>{
     if(pending.current)return pending.current;
     if(!value||!dirty)return Promise.resolve();
+    if(value.enabled&&!value.directory.trim()){
+      const message='请选择音频备份目录。';
+      setError(message); return Promise.reject(new Error(message));
+    }
     setBusy(true);setError('');
     const request=(async()=>{
       try{const next=await api<Settings>('/settings/audio-backup','PUT',value);setValue(next);setDirty(false);setSaved(true);}
@@ -26,6 +31,7 @@ export function AudioBackupSettings({registerSave,actionsTarget}:{registerSave?:
     })();
     pending.current=request;return request;
   },[value,dirty]);
+  useEffect(()=>onDirty?.('audio',dirty),[onDirty,dirty]);
   useEffect(()=>{registerSave?.(save);return()=>registerSave?.(null);},[registerSave,save]);
   const actions=<Button type="button" disabled={!dirty||busy||!value||value.enabled&&!value.directory.trim()} onClick={()=>void save().catch(()=>{})}>{busy?'正在保存…':actionsTarget?'保存设置':'保存音频备份'}</Button>;
   return <section className="provider-module audio-backup-settings">
@@ -38,7 +44,7 @@ export function AudioBackupSettings({registerSave,actionsTarget}:{registerSave?:
         </div>
         <Toast message={saved?'音频备份设置已保存':''} dismiss={()=>setSaved(false)}/>
         {value.error&&<FeedbackNotice message={value.error==='audio_backup_rename_failed'?'备份名称未同步，请检查备份目录是否可用。已保存的音频仍保留在原目录。':'部分音频备份未完成，请检查目录或磁盘。应用内原音会保留至备份成功或会议到期。'} warning/>}
-        {(dirty||actionsTarget)&&(actionsTarget?createPortal(<><span className="settings-save-state" role="status" data-dirty={dirty}>{busy?'正在保存…':error?'保存失败':dirty?'有未保存的更改':saved?'已保存':''}</span>{actions}</>,actionsTarget):<div className="audio-backup-actions">{actions}</div>)}</>}
+        {!registerSave&&(dirty||actionsTarget)&&(actionsTarget?createPortal(<><span className="settings-save-state" role="status" data-dirty={dirty}>{busy?'正在保存…':error?'保存失败':dirty?'有未保存的更改':saved?'已保存':''}</span>{actions}</>,actionsTarget):<div className="audio-backup-actions">{actions}</div>)}</>}
       {error&&<FeedbackNotice key={error} message={error} error/>}
     </div>
   </section>;

@@ -18,12 +18,17 @@ const database = databaseOpener(() => {
 const lockedAccounts = new Set<string>();
 const lockKey = (account: string) => ['revoked', account];
 
-export async function setDeviceVaultLocked(account: string, locked: boolean) {
+export async function setDeviceVaultLocked(account: string, locked: boolean, signOut = false) {
   if (locked) lockedAccounts.add(account);
   const db = await database();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction('vaults', 'readwrite', {durability:'strict'});
     const store = tx.objectStore('vaults');
+    if (locked && signOut) {
+      // Legacy accounts may have no other path to recover a local recording key.
+      const saved = store.get(account);
+      saved.onsuccess = () => { if (saved.result?.vault?.account) store.delete(account); };
+    }
     if (locked) store.put(true, lockKey(account));
     else store.delete(lockKey(account));
     tx.oncomplete = () => { if (!locked) lockedAccounts.delete(account); resolve(); };

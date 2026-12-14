@@ -26,7 +26,7 @@ async function waitForFrame<T>(id: string, proof: string, step: number, expires:
       const state = await exchange(id, proof, undefined, undefined, signal);
       if (state.frames[step - 1]) return unpack<T>(state.frames[step - 1]);
     } catch (failure) {
-      if (!(failure instanceof ApiError) || failure.status !== 0) throw failure;
+      if (!(failure instanceof ApiError) || ![0, 502, 503, 504].includes(failure.status)) throw failure;
     }
     const delay = Math.min(attempt < 6 ? 350 : attempt < 14 ? 700 : 1250, Math.max(0, expires - Date.now()));
     if (delay > 0) await new Promise<void>(resolve => {

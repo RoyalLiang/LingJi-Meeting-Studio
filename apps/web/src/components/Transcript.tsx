@@ -3,7 +3,7 @@ import {ClipPlayButton,useClipPlayback} from './ClipPlayback';
 import {recordingPlaybackState,segmentAudioUrl} from '../audio/recording-playback';
 import {ContentFollowAction} from './ContentFollowAction';
 import { createPortal } from 'react-dom';
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { CorrectionSuggestions } from './CorrectionSuggestions';
 import { Check, PencilSimple, TextAlignLeft, X } from '@phosphor-icons/react';
 import { Button, Empty } from './ui';
@@ -21,11 +21,10 @@ type TranscriptSegmentsProps = {
   sourceLabels:Map<string,string>;translationTarget?:string;highlighted:string;concise:boolean;
   editing:Segment|null;text:string;speaker:string;busy:boolean;knownSpeakers:string[];resetKey:string;
  setEditing:(value:Segment|null)=>void;setText:(value:string)=>void;setSpeaker:(value:string)=>void;cancel:()=>void;submit:()=>Promise<void>;
-  record:RecordDetail; visible:boolean; voiceId:string; onSpeakerSaved:(before:Segment,after:Segment)=>void;
+  recordId:string; playback:ReturnType<typeof recordingPlaybackState>; visible:boolean; voiceId:string; onSpeakerSaved:(before:Segment,after:Segment)=>void;
   onVoice:(id:string,opener:HTMLElement)=>void; closeVoice:()=>void;
 };
-const TranscriptSegments=memo(function TranscriptSegments({segments,topicIndex,sourceLabels,translationTarget,highlighted,concise,editing,text,speaker,busy,knownSpeakers,resetKey,setEditing,setText,setSpeaker,cancel,submit,record,visible,voiceId,onSpeakerSaved,onVoice,closeVoice}:TranscriptSegmentsProps){
-  const playback=recordingPlaybackState(record);
+const TranscriptSegments=memo(function TranscriptSegments({segments,topicIndex,sourceLabels,translationTarget,highlighted,concise,editing,text,speaker,busy,knownSpeakers,resetKey,setEditing,setText,setSpeaker,cancel,submit,recordId,playback,visible,voiceId,onSpeakerSaved,onVoice,closeVoice}:TranscriptSegmentsProps){
   const {status,toggle,stop}=useClipPlayback(visible&&playback.available);
   const validClip=!status||segments.some(segment=>`${segment.id}:${segment.revision}`===status.key);
   useEffect(()=>{if(!validClip)stop();},[validClip,stop]);
@@ -37,13 +36,13 @@ const TranscriptSegments=memo(function TranscriptSegments({segments,topicIndex,s
       const unavailable=segment.sourceId==='text-import'?'文本转录无原音':playback.available?'此段原音不可用':playback.label;
       const key=`${segment.id}:${segment.revision}`;
       const clipState=status?.key===key?status.state:undefined;
-      const play=()=>toggle(key,segmentAudioUrl(record.id,segment));
+      const play=()=>toggle(key,segmentAudioUrl(recordId,segment));
       return <article data-tone={topic ? topicTone(topic) : undefined} id={`segment-${segment.id}`} key={segment.id} className={`segment ${highlighted===segment.id ? 'highlighted' : ''}`}>
         {topic && startsTopic && <header className="transcript-topic"><h3>{topic.title}</h3><p>{topic.summary}</p></header>}
         <div className="segment-meta"><span className="segment-time">{segment.sourceId!=='text-import'&&<ClipPlayButton label={playable?`${timecode(segment.startMs)} 发言`:unavailable} state={clipState} disabled={!playable} toggle={play}/>}<time>{segment.sourceId==='text-import'?'文本':timecode(segment.startMs)}</time></span><button type="button" className="speaker-annotation-trigger" aria-label={`标注 ${segment.speaker||'说话人'}`} title={`标注 ${segment.speaker||'说话人'}`} aria-expanded={voiceId===segment.id} onClick={event=>onVoice(segment.id,event.currentTarget)}><span className="avatar">{segment.speaker.match(/\d+$/)?.[0] || (segment.speaker ? segment.speaker[0] : '?')}</span><b>{segment.speaker || '说话人待确认'}</b></button>{!segment.speaker && <span className="source-badge">{sourceLabels.get(segment.sourceId) || '导入转录'}</span>}{segment.languageDetection && <span className="muted" title="原音批次的模型识别语种；混语句仍完整翻译">{({zh:'中文',en:'English',ja:'日本語',ko:'한국어',yue:'粤语'} as Record<string,string>)[segment.languageDetection.language] || segment.languageDetection.language}</span>}{segment.overlappingSpeech&&<span className="muted">重叠发言 · 身份待确认</span>}{segment.edited && <span className="muted">{segment.correction?.revision===segment.revision ? '已校对' : '已编辑'}</span>}<Button variant="ghost" className="edit-segment" aria-label="编辑转录与说话人" onClick={()=>setEditing(segment)}><PencilSimple size={16}/></Button></div>
         {editing?.id===segment.id ? <div className="segment-editor"><label>归属说话人<Select label="归属说话人" value={speaker} onChange={setSpeaker} options={[{value:'',label:'待确认'},...knownSpeakers.map(value=>({value,label:value}))]}/></label><label>说话人名称<input aria-label="说话人名称" value={speaker} onChange={e=>setSpeaker(e.target.value)} placeholder="例如：说话人 1" maxLength={80}/></label><label>转录内容<textarea value={text} onChange={e=>setText(e.target.value)} maxLength={8000}/></label><div className="actions"><Button disabled={busy || !text.trim()} variant="primary" onClick={submit}><Check size={16}/>保存</Button><Button onClick={cancel}><X size={16}/>取消</Button><Button type="button" disabled={busy} onClick={event=>onVoice(segment.id,event.currentTarget)}>标注说话人</Button></div></div> : <><p>{displayText}</p>{displayText!==segment.text && <details className="transcript-original"><summary>识别原文</summary><p>{segment.text}</p></details>}{segment.recognitionText && segment.recognitionText!==segment.text && <details className="transcript-original"><summary>识别原文</summary><p>{segment.recognitionText}</p></details>}{segment.translation && segment.translationLanguage===translationTarget && <p className="translation" lang={translationTarget}>{segment.translation}</p>}</>}
         {clipState==='failed'&&<div className="transcript-clip-error" role="status">此段原音不可用，或转录已更新，请重新试听。</div>}
-        {visible&&voiceId===segment.id&&<SpeakerPanel key={segment.id} recordId={record.id} segment={segment} playable={playable} onSaved={onSpeakerSaved} close={closeVoice} unavailable={unavailable}/>}
+        {visible&&voiceId===segment.id&&<SpeakerPanel key={segment.id} recordId={recordId} segment={segment} playable={playable} onSaved={onSpeakerSaved} close={closeVoice} unavailable={unavailable}/>}
       </article>;}}</VirtualSegments>;
 });
 
@@ -65,30 +64,30 @@ export const Transcript = memo(function Transcript({ record, highlighted, save, 
   const [text, setText] = useState(''), [speaker, setSpeaker] = useState(''), [busy, setBusy] = useState(false);
   const [voiceId,setVoiceId]=useState('');
   const opener=useRef<HTMLElement|null>(null);
-  const closeVoice=()=>{setVoiceId('');opener.current?.focus({preventScroll:true});};
-  const openVoice=(id:string,element:HTMLElement)=>{
+  const closeVoice=useCallback(()=>{setVoiceId('');opener.current?.focus({preventScroll:true});},[]);
+  const openVoice=useCallback((id:string,element:HTMLElement)=>{
     if(voiceId===id){closeVoice();return;}
     opener.current=element.closest('article')?.querySelector('.speaker-annotation-trigger')||element;
     beginEditing(null);setVoiceId(id);
-  };
+  },[voiceId]);
  const drafts=useRef(new Map<string,{segment:Segment;text:string;speaker:string}>());
  const currentDraft=useRef({editing,text,speaker});currentDraft.current={editing,text,speaker};
- const onSpeakerSaved=(before:Segment,after:Segment)=>{
+ const onSpeakerSaved=useCallback((before:Segment,after:Segment)=>{
    const draft=drafts.current.get(before.id);
    if(draft?.segment.revision===before.revision&&after.text===before.text){
      drafts.current.set(before.id,{segment:after,text:draft.text,speaker:after.speaker});
    }
    changed?.();
- };
- const beginEditing=(segment:Segment|null)=>{
+ },[changed]);
+ const beginEditing=useCallback((segment:Segment|null)=>{
   if(segment)setVoiceId('');
   const current=currentDraft.current;
   if(current.editing)drafts.current.set(current.editing.id,{segment:current.editing,text:current.text,speaker:current.speaker});
   const draft=segment&&drafts.current.get(segment.id);
   setEditing(draft?.segment||segment);setText(draft?.text??segment?.text??'');setSpeaker(draft?.speaker??segment?.speaker??'');
- };
- const cancel=()=>{if(editing)drafts.current.delete(editing.id);setEditing(null);};
- const submit=async()=>{
+ },[]);
+ const cancel=useCallback(()=>{if(editing)drafts.current.delete(editing.id);setEditing(null);},[editing]);
+ const submit=useCallback(async()=>{
   if(!editing||busy)return;
   const submitted={editing,text,speaker};setBusy(true);
   try{
@@ -106,14 +105,21 @@ export const Transcript = memo(function Transcript({ record, highlighted, save, 
     }
    }
   }finally{setBusy(false);}
- };
+ },[busy,editing,text,speaker,save]);
  useEffect(()=>{drafts.current.clear();setEditing(null);},[record.id]);
 
   useEffect(()=>setVoiceId(''),[record.id]);
+  // Preview text changes several times a second. Live sources cannot be played until sealed.
+  const playbackSources=record.capture==='completed'||record.capture==='sealed'?record.sources:undefined;
+  const playback=useMemo(()=>recordingPlaybackState({
+    capture:record.capture,retainAudio:record.retainAudio,audioPurged:record.audioPurged,audioCleanup:record.audioCleanup,
+    sources:playbackSources||[]
+  }),[playbackSources,record.capture,record.retainAudio,record.audioPurged,record.audioCleanup]);
+  useEffect(()=>{if(highlighted)setQuery('');},[highlighted]);
   const previews = record.sources.filter(source=>source.asr?.preview?.text);
   const follow = useTranscriptFollow(`${record.transcriptRevision}:${previews.map(source=>source.asr!.preview!.text).join('|')}`, Boolean(!visible || record.capture !== 'recording' || query || editing || voiceId));
   useEffect(() => { if(highlighted)follow.pause(); }, [highlighted,follow.pause]);
-  useEffect(() => { if(record.capture==='recording')follow.enable(); }, [record.capture,follow.enable]);
+  useEffect(() => { if(!highlighted&&record.capture==='recording')follow.enable(); }, [highlighted,record.capture,follow.enable]);
   const sorted=useMemo(()=>[...record.segments].sort((a,b)=>a.startMs-b.startMs),[record.segments]);
   const segments=useMemo(()=>{if(!query)return sorted;const needle=query.toLowerCase();return sorted.filter(s=>`${s.text} ${cleanSpeechDisplay(s.text)} ${s.speaker}`.toLowerCase().includes(needle));},[sorted,query]);
 
@@ -140,7 +146,7 @@ export const Transcript = memo(function Transcript({ record, highlighted, save, 
     {record.sources.some(source=>source.asr?.identityWarning==='local_diarization_unavailable')&&<p className="speaker-help" role="status">说话人识别暂时不可用，正文会继续更新，可手动指定发言人。</p>}
       {record.sources.some(source=>source.asr?.previewError)&&<p className="speaker-help" role="status">实时草稿暂时不可用，音频已保留。正文会按识别结果更新。</p>}
     {!segments.length && !previews.length && <Empty icon={<TextAlignLeft size={32}/>} title={query ? '没有匹配片段' : record.capture==='recording' ? '正在聆听' : '对话，留在这里'}>{record.capture === 'recording' ? '收到语音后会显示转录。' : '开始录音或导入文件，文字会在这里出现。'}</Empty>}
-    <TranscriptSegments segments={segments} resetKey={query} topicIndex={topicIndex} sourceLabels={sourceLabels} translationTarget={record.translationTarget} highlighted={highlighted} concise={concise} editing={editing} text={text} speaker={speaker} busy={busy} knownSpeakers={knownSpeakers} setEditing={beginEditing} setText={setText} setSpeaker={setSpeaker} cancel={cancel} submit={submit} record={record} visible={visible} voiceId={voiceId} onSpeakerSaved={onSpeakerSaved} onVoice={openVoice} closeVoice={closeVoice}/>
+    <TranscriptSegments segments={segments} resetKey={query} topicIndex={topicIndex} sourceLabels={sourceLabels} translationTarget={record.translationTarget} highlighted={highlighted} concise={concise} editing={editing} text={text} speaker={speaker} busy={busy} knownSpeakers={knownSpeakers} setEditing={beginEditing} setText={setText} setSpeaker={setSpeaker} cancel={cancel} submit={submit} recordId={record.id} playback={playback} visible={visible} voiceId={voiceId} onSpeakerSaved={onSpeakerSaved} onVoice={openVoice} closeVoice={closeVoice}/>
 
     {previews.map(source=><section className="live-transcript" key={source.id} aria-label="实时转录草稿"><div className="live-transcript-heading"><span className="live-dot"/><b>实时转录</b><span>说话人确认中</span></div><p role="status" aria-live="polite" aria-atomic="true">{source.asr!.preview!.text}</p><small>草稿随识别修正，确认后归入逐字记录。</small></section>)}
     {(segments.length>0 || previews.length>0) && <div ref={follow.end} className="transcript-end"/>}

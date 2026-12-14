@@ -19,7 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DomainError, requireThat, audioPurgeReady, publicRecord, audioSummary } from '../../../packages/records/src/record.mjs';
 import { createS3Objects } from './s3.mjs';
 import { telemetry } from './telemetry.mjs';
-import { encodeStorage, decodeStorage } from './storage-codec.mjs';
+import { encodeAudioStorage, decodeAudioStorage } from './storage-codec.mjs';
 
 function traceWrite(value){if(telemetry.enabled)telemetry.event('db.write',{recordId:value.id,bytes:Buffer.byteLength(JSON.stringify(value))});}
 const workerLanes=['audio','backup','realtime','minutes','intents','translation','translation-live','translation-preview','learning','voiceprints'];
@@ -45,7 +45,8 @@ function schedule(value, now=Date.now()) {
     if(value.learning?.enabled&&value.capture==='completed'&&value.learning.revision!==value.transcriptRevision)due('learning',Math.max(now,value.learning.retryAt||0));
     due('minutes',automaticMinutesAt(value,now));
     if(audioPurgeReady(value))due('audio',now);
-    if(value.realtimeAudioConsent&&value.autoMinutes?.enabled&&value.capture!=='completed'&&value.chunks.length)due('realtime',Math.max(value.realtime?.retryAt||0,now));
+    if(value.realtimeAudioConsent&&value.autoMinutes?.enabled&&value.capture==='recording'&&!value.minutes?.edited&&!value.audioPurged&&
+      value.sources.some(source=>source.watermark>(value.realtime?.observed?.[source.id]??value.realtime?.through?.[source.id]??-1)))due('realtime',Math.max(value.realtime?.retryAt||0,now));
     for(const source of value.sources){
       if(source.asr?.state==='running' && source.asr.provider!=='sensevoice-local')due('audio',now+250);
       if(source.asr?.state==='failed'){
@@ -111,6 +112,8 @@ export async function createRepository(options = {}) {
     await pool.query("CREATE INDEX IF NOT EXISTS record_feed_meta_owner ON record_feed_meta ((data->>'owner'))");
     await pool.query('CREATE TABLE IF NOT EXISTS record_feed_events(record_id text NOT NULL, cursor text NOT NULL, data jsonb NOT NULL, PRIMARY KEY(record_id,cursor))');
   } else db.exec("CREATE TABLE IF NOT EXISTS record_list_projection(id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS record_feed_meta(id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS record_feed_meta_owner ON record_feed_meta(json_extract(data,'$.owner')); CREATE TABLE IF NOT EXISTS record_feed_events(record_id TEXT NOT NULL,cursor TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(record_id,cursor))");
+  if(pool)await pool.query("CREATE INDEX IF NOT EXISTS record_capture_active ON record_list_projection ((data->>'deleteAt')) WHERE COALESCE((data->>'deleted')::boolean,false)=false AND data->'summary'->>'capture'='recording'");
+  else db.exec("CREATE INDEX IF NOT EXISTS record_capture_active ON record_list_projection(json_extract(data,'$.deleteAt')) WHERE COALESCE(json_extract(data,'$.deleted'),0)=0 AND json_extract(data,'$.summary.capture')='recording'");
   const recordSearch = await createRecordSearch({ db, pool });
   const shareSchema = 'CREATE TABLE IF NOT EXISTS record_share_index(hash TEXT PRIMARY KEY, record_id TEXT NOT NULL, expires BIGINT NOT NULL); CREATE INDEX IF NOT EXISTS record_share_record ON record_share_index(record_id); CREATE TABLE IF NOT EXISTS record_share_schema(version INTEGER PRIMARY KEY)';
   if (pool) for (const statement of shareSchema.split(';').map(s => s.trim()).filter(Boolean)) await pool.query(statement);
@@ -147,7 +150,7 @@ export async function createRepository(options = {}) {
     if(stale)db.prepare("UPDATE aggregates SET data=json_set(data,'$.status','stale','$.snapshot',json('[]'),'$.preview','','$.result',NULL,'$.fence',NULL,'$.updatedAt',json_extract(?,'$.updatedAt')) WHERE json_extract(data,'$.kind')='workspace-analysis' AND json_extract(data,'$.owner')=? AND json_extract(data,'$.scope') IN (SELECT value FROM json_each(?)) AND json_extract(data,'$.status') IN ('queued','running','completed')").run(stale[2],stale[0],JSON.stringify(stale[1]));
     projection.meta.writeVersion=randomUUID();
     const previousSearch=db.prepare("SELECT rowid,json_extract(data,'$.search') AS search,json_extract(data,'$.deleted') AS deleted FROM record_list_projection WHERE id=?").get(value.id);
-    db.prepare('INSERT INTO record_list_projection(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(value.id,JSON.stringify(projection.list));
+    db.prepare('INSERT INTO record_list_projection(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE record_list_projection.data<>excluded.data').run(value.id,JSON.stringify(projection.list));
     const searchChanged = !previousSearch || previousSearch.search !== projection.list.search
       || Boolean(previousSearch.deleted) !== Boolean(value.deleted);
     if (searchChanged) recordSearch.writeSqlite(value.id,projection.list.search,value.deleted);
@@ -171,8 +174,7 @@ export async function createRepository(options = {}) {
     const stale=invalidation(value,previousInput,projection.meta.analysisInput);
     if(stale)await client.query("UPDATE record_aggregates SET data=data||$3::jsonb WHERE data->>'kind'='workspace-analysis' AND data->>'owner'=$1 AND data->>'scope'=ANY($2::text[]) AND data->>'status' IN ('queued','running','completed')",stale);
     projection.meta.writeVersion=randomUUID();
-    await client.query('INSERT INTO record_list_projection(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data',[value.id,JSON.stringify(projection.list)]);
-    await recordSearch.updatePg(client, value.id, projection.list.search);
+    await recordSearch.writePg(client, value.id, projection.list);
     await client.query('INSERT INTO record_feed_meta(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data',[value.id,JSON.stringify(projection.meta)]);
     if(value.deleted)await client.query('DELETE FROM record_feed_events WHERE record_id=$1',[value.id]);
     for(const event of projection.events) await client.query('INSERT INTO record_feed_events(record_id,cursor,data) VALUES($1,$2,$3) ON CONFLICT(record_id,cursor) DO UPDATE SET data=excluded.data',[value.id,cursorKey(event.cursor),JSON.stringify(event)]);
@@ -216,6 +218,12 @@ export async function createRepository(options = {}) {
     validateKnowledge: knowledge.validateKnowledge,
     reviewKnowledge: knowledge.review,
     subscribeChanges(listener,options){return notifications.subscribe(listener,options);},
+    async pruneVoiceprintJobs(before) {
+      // Keep recent terminal outcomes for idempotent clients. Never prune an active lease.
+      const cutoff = new Date(before).toISOString();
+      if (pool) await pool.query("DELETE FROM record_aggregates WHERE data->>'kind'='voiceprint-job' AND data->>'status' IN ('ready','cancelled','failed') AND data->>'createdAt'<$1", [cutoff]);
+      else db.prepare("DELETE FROM aggregates WHERE json_extract(data,'$.kind')='voiceprint-job' AND json_extract(data,'$.status') IN ('ready','cancelled','failed') AND json_extract(data,'$.createdAt')<?").run(cutoff);
+    },
     async listDueJobs(kind, now = Date.now()) {
       requireThat(['workspace-analysis','voiceprint-job','learning-training'].includes(kind), 'invalid_worker_lane', 400);
       const state = pool ? "data->>'status'" : "json_extract(data,'$.status')";
@@ -338,8 +346,32 @@ export async function createRepository(options = {}) {
         return values;
       } catch(error) { if(ownsRead)db.exec('ROLLBACK');throw error; }
     },
-    async listAnalysisInputs() {
-      const rows = pool ? (await pool.query('SELECT data FROM record_feed_meta')).rows : db.prepare('SELECT data FROM record_feed_meta').all();
+    async *recoveryRecords() {
+      // Walk a stable primary-key cursor. Never hold a read transaction while repairing a record.
+      let after = '';
+      for (;;) {
+        const rows = pool
+          ? (await pool.query("SELECT id FROM record_aggregates WHERE data->>'kind'='record' AND id>$1 ORDER BY id LIMIT 32",[after])).rows
+          : db.prepare("SELECT id FROM aggregates WHERE json_extract(data,'$.kind')='record' AND id>? ORDER BY id LIMIT 32").all(after);
+        if (!rows.length) break;
+        for (const {id} of rows) {
+          after=id;
+          const record=await repository.get(id);
+          if (record?.kind==='record' && !record.deleted) yield record;
+        }
+      }
+    },
+    async deleteScreenshotRows(recordId) {
+      // Keep the operation record-scoped even when the manifest or individual frames are missing.
+      const id='meeting-screenshots:'+recordId;
+      if(pool)await pool.query("DELETE FROM record_aggregates WHERE (id=$1 OR id LIKE $2) AND data->>'recordId'=$3 AND data->>'kind' IN ('meeting-screenshots','meeting-screenshot-frame')",[id,id+':%',recordId]);
+      else db.prepare("DELETE FROM aggregates WHERE id>=? AND id<? AND json_extract(data,'$.recordId')=? AND json_extract(data,'$.kind') IN ('meeting-screenshots','meeting-screenshot-frame')").run(id,id+';',recordId);
+    },
+    async listAnalysisInputs(owner) {
+      const rows = owner === undefined
+        ? pool ? (await pool.query('SELECT data FROM record_feed_meta')).rows : db.prepare('SELECT data FROM record_feed_meta').all()
+        : pool ? (await pool.query("SELECT data FROM record_feed_meta WHERE data->>'owner'=$1",[owner])).rows
+          : db.prepare("SELECT data FROM record_feed_meta WHERE json_extract(data,'$.owner')=?").all(owner);
       const inputs = [], present = new Set();
       for (const row of rows) {
         const meta = decode(row); present.add(meta.id);
@@ -354,7 +386,7 @@ export async function createRepository(options = {}) {
         }
         inputs.push({...cached.input});
       }
-      for (const id of legacyAnalysisInputs.keys()) if (!present.has(id)) legacyAnalysisInputs.delete(id);
+      for (const [id,cached] of legacyAnalysisInputs) if ((owner===undefined||cached.input.owner===owner)&&!present.has(id)) legacyAnalysisInputs.delete(id);
       return inputs;
     },
     async listWork({ lane = 'all', metadataOnly = false } = {}) {
@@ -459,19 +491,19 @@ export async function createRepository(options = {}) {
         if (client) await client.query('BEGIN'); else db.exec('BEGIN IMMEDIATE');
         const value = client ? await postgresStore.decode((await client.query('SELECT data FROM record_aggregates WHERE id=$1 FOR UPDATE',[id])).rows[0]?.data,client) : decode(db.prepare('SELECT data FROM aggregates WHERE id=?').get(id));
         requireThat(value, 'not_found', 404);
-        const separated=sqliteStore&&value.kind==='record';
-        const original=separated?sqliteStore.snapshot(value):JSON.stringify(value);
+        const store=value.kind==='record'?(client?postgresStore:sqliteStore):null;
+        const original=store?store.snapshot(value):JSON.stringify(value);
         const beforeJson=!rebuild&&value.kind==='record'?JSON.stringify(publicRecord(value)):null;
         const previousShares = rebuild ? undefined : shareState(value);
-      const result = mutate(value);
+        const result = mutate(value);
         requireThat(!(result instanceof Promise), 'transaction_must_be_synchronous', 500);
-        const prepared=separated?sqliteStore.prepare(value):null;
-        if (!rebuild && (separated?sameRecordSnapshot(original,prepared):JSON.stringify(value)===original)) { if (client) await client.query('COMMIT'); else db.exec('COMMIT'); return !returnRecord && result==null ? undefined : structuredClone(result ?? value); }
+        const prepared=store?.prepare(value);
+        if (!rebuild && (store?sameRecordSnapshot(original,prepared):JSON.stringify(value)===original)) { if (client) await client.query('COMMIT'); else db.exec('COMMIT'); return !returnRecord && result==null ? undefined : structuredClone(result ?? value); }
 
         const before=beforeJson?JSON.parse(beforeJson):null;
         schedule(value);
         traceWrite(value);
-        if (client) await postgresStore.write(client,value);
+        if (client) await postgresStore.write(client,value,false,prepared);
         else writeSqliteValue(value,false,prepared);
         if(client)await writePgProjection(client,value,before,previousShares);else writeSqliteProjection(value,before,previousShares);
         if (client) await client.query('COMMIT'); else db.exec('COMMIT');
@@ -484,19 +516,19 @@ export async function createRepository(options = {}) {
       bytes = Buffer.from(bytes);
       if (objects) return objects.put(recordId, bytes);
       requireThat(/^[a-f0-9-]{36}$/.test(recordId), 'invalid_record_id', 400);
-      const hash = createHash('sha256').update(bytes).digest('hex');
+      const digest = createHash('sha256').update(bytes).digest(), hash = digest.toString('hex');
       const directory = join(root, 'audio', recordId); await mkdir(directory, { recursive: true, mode: 0o700 });
       const file = join(directory, hash);
       const temporary = join(audioStaging, `.tmp-${randomUUID()}`);
       try {
-        const stored = options.compressAudio ? encodeStorage(bytes).bytes : bytes;
+        const stored = options.compressAudio ? (await encodeAudioStorage(bytes, digest)).bytes : bytes;
         const handle = await open(temporary, 'wx', 0o600);
         try { await handle.writeFile(stored); await handle.sync(); } finally { await handle.close(); }
         try { await link(temporary, file); }
         catch (error) {
           if (error.code !== 'EEXIST') throw error;
           let original;
-          try { original = decodeStorage(await readFile(file), hash); } catch { throw new DomainError('audio_object_corrupt', 500); }
+          try { original = await decodeAudioStorage(await readFile(file), hash); } catch { throw new DomainError('audio_object_corrupt', 500); }
           requireThat(original.equals(bytes), 'audio_object_corrupt', 500);
         }
       } finally { await rm(temporary, { force: true }); }
@@ -521,7 +553,7 @@ export async function createRepository(options = {}) {
     async readAudio(object) {
       if (objects) return objects.read(object);
       requireThat(/^[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(object), 'invalid_object', 400);
-      try { return decodeStorage(await readFile(join(root, 'audio', object)), object.split('/')[1]); }
+      try { return await decodeAudioStorage(await readFile(join(root, 'audio', object)), object.split('/')[1]); }
       catch (error) {
         const archived = await audioArchive.read(object);
         if (archived) return archived;

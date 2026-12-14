@@ -20,5 +20,5 @@ export function TranslationSettings({ recordId, value, saved }: { recordId: stri
       if (active.current) { setSelected(value); setError(messageOf(error)); }
     } finally { pending.current = false; if (active.current) setBusy(false); }
   }
-  return <section className="provider-module"><div className="provider-module-copy"><h3>自动翻译</h3></div><div className="provider-module-fields"><Select readOnly={busy} label="翻译目标语言" value={selected} onChange={target => void choose(target)} options={[{value:'',label:'关闭'},{value:'en',label:'English'},{value:'zh',label:'中文'},{value:'ja',label:'日本語'},{value:'es',label:'Español'},{value:'fr',label:'Français'},{value:'de',label:'Deutsch'}]}/><Toast message={error || notice} error={Boolean(error)} dismiss={dismiss}/></div></section>;
+  return <section className="provider-module"><div className="provider-module-copy"><h3>本场自动翻译 · 即时生效</h3></div><div className="provider-module-fields"><Select readOnly={busy} label="翻译目标语言" value={selected} onChange={target => void choose(target)} options={[{value:'',label:'关闭'},{value:'en',label:'English'},{value:'zh',label:'中文'},{value:'ja',label:'日本語'},{value:'es',label:'Español'},{value:'fr',label:'Français'},{value:'de',label:'Deutsch'}]}/><Toast message={error || notice} error={Boolean(error)} dismiss={dismiss}/></div></section>;
 }

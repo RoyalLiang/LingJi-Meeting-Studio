@@ -18,14 +18,14 @@ export async function readModelTurnResponse(response,responses,{onUsage,onDelta}
   await reportUsage(value.usage||value.response?.usage);
   if(value.error||['error','response.failed','response.incomplete'].includes(value.type))throw modelResponseError(400,value.response||value,'llm_stream_failed');
   if(responses){
-   if(value.type==='response.output_text.delta'&&typeof value.delta==='string')await onDelta?.(value.delta);
+   if(value.type==='response.output_text.delta'&&typeof value.delta==='string'&&value.delta)await onDelta?.(value.delta);
    if(value.type==='response.completed'){requireThat(value.response?.status==='completed','llm_stream_incomplete',502);result=value.response;completed=true;}
    return;
   }
   if(value.usage)usage=value.usage;
   const choice=value.choices?.[0];if(!choice)return;
   const delta=choice.delta||{};content+=delta.content||'';reasoning+=delta.reasoning_content||'';
-  if(typeof delta.content==='string')await onDelta?.(delta.content);
+  if(typeof delta.content==='string'&&delta.content)await onDelta?.(delta.content);
   for(const part of delta.tool_calls||[]){
    requireThat(Number.isInteger(part.index)&&part.index>=0&&part.index<8,'invalid_agent_output',502);
    const call=calls.get(part.index)||{id:'',type:'function',function:{name:'',arguments:''}};
@@ -42,10 +42,10 @@ export async function readModelTurnResponse(response,responses,{onUsage,onDelta}
    buffer=(buffer+chunk).replace(/\r\n/g,'\n');let at;
    while((at=buffer.indexOf('\n\n'))>=0){await event(buffer.slice(0,at));buffer=buffer.slice(at+2);if(done||responses&&completed||!responses&&completed&&usage){buffer='';break read;}}
   }
-  if(!streamed){source+=decoder.decode();let value;try{value=JSON.parse(source);}catch{throw new DomainError('invalid_llm_response',502);}await reportUsage(value.usage);return value;}
+  if(!streamed){source+=decoder.decode();let value;try{value=JSON.parse(source);}catch{if(!response.ok)throw modelResponseError(response.status,{});throw new DomainError('invalid_llm_response',502);}if(!response.ok&&!value)throw modelResponseError(response.status,{});await reportUsage(value?.usage);return value;}
   buffer+=decoder.decode();if(buffer.trim())await event(buffer);
   requireThat(completed&&!['length','content_filter'].includes(finish),'llm_stream_incomplete',502);
   if(responses)return result;
-  return {choices:[{message:{content,reasoning_content:reasoning,tool_calls:[...calls.entries()].sort((a,b)=>a[0]-b[0]).map(([,call])=>call)},finish_reason:finish}],usage};
+  return {choices:[{message:{content,...(reasoning?{reasoning_content:reasoning}:{}),tool_calls:[...calls.entries()].sort((a,b)=>a[0]-b[0]).map(([,call])=>call)},finish_reason:finish}],usage};
  }finally{if(reader){await reader.cancel().catch(()=>{});reader.releaseLock();}}
 }

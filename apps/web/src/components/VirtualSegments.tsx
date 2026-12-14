@@ -9,11 +9,15 @@ export function VirtualSegments({ segments, children, className = '', selector =
 }) {
   const root = useRef<HTMLDivElement>(null), [margin, setMargin] = useState(0);
   const pinnedIndex = pinned ? segments.findIndex(segment => segment.id === pinned) : -1;
+  const getScrollElement = useCallback(() => root.current?.closest<HTMLElement>(selector) || null, [selector]);
+  const getItemKey = useCallback((index: number) => segments[index].id, [segments]);
+  const rangeExtractor = useCallback((range: {startIndex: number; endIndex: number; count: number}) =>
+    segmentRange(range.startIndex, range.endIndex, range.count, pinnedIndex), [pinnedIndex]);
   const virtualizer = useVirtualizer({
     enabled: active, useFlushSync: false,
-    count: segments.length, initialRect: {width:0,height:800}, getScrollElement: () => root.current?.closest<HTMLElement>(selector) || null,
-    estimateSize: () => 160, getItemKey: index => segments[index].id, scrollMargin: margin,
-    rangeExtractor: range => segmentRange(range.startIndex, range.endIndex, range.count, pinnedIndex),
+    count: segments.length, initialRect: {width:0,height:800}, getScrollElement,
+    estimateSize: () => 160, getItemKey, scrollMargin: margin,
+    rangeExtractor,
     anchorTo: 'end', followOnAppend: false,
   });
   const measureRow = useCallback((element: HTMLDivElement | null) => {
@@ -36,15 +40,16 @@ export function VirtualSegments({ segments, children, className = '', selector =
   },[active,selector,resetKey]);
   const lastHighlight = useRef('');
   useLayoutEffect(() => {
-    if (!highlighted) { lastHighlight.current = ''; return; }
-    if (lastHighlight.current === highlighted) return;
+    if (!active || !highlighted) { lastHighlight.current = ''; return; }
+    const target = highlighted + ':' + margin;
+    if (lastHighlight.current === target) return;
     const index = segments.findIndex(segment => segment.id === highlighted);
-    if (index >= 0) { lastHighlight.current = highlighted; virtualizer.scrollToIndex(index, { align: 'center', behavior: 'auto' }); }
-  },[highlighted,segments,virtualizer]);
+    if (index >= 0) { lastHighlight.current = target; virtualizer.scrollToIndex(index, { align: 'center', behavior: 'auto' }); }
+  },[active,highlighted,margin,segments,virtualizer]);
   const previousReset = useRef(resetKey);
   useLayoutEffect(() => {
-    if (previousReset.current !== resetKey) { previousReset.current = resetKey; if (segments.length) virtualizer.scrollToIndex(0, { align: 'start' }); }
-  }, [active, resetKey, virtualizer, segments.length]);
+    if (active && previousReset.current !== resetKey) { previousReset.current = resetKey; if (!highlighted && segments.length) virtualizer.scrollToIndex(0, { align: 'start' }); }
+  }, [active, highlighted, resetKey, virtualizer, segments.length]);
   return <div ref={root} className={`virtual-segments ${className}`} role="list" style={{ height: virtualizer.getTotalSize() }}>
     {virtualizer.getVirtualItems().map(item => <div key={item.key} data-index={item.index} data-segment-key={segments[item.index].id} ref={active ? measureRow : undefined} role="listitem" aria-posinset={item.index+1} aria-setsize={segments.length} className="virtual-segment-row" style={{ transform: `translateY(${item.start - margin}px)` }}>{children(segments[item.index], item.index)}</div>)}
   </div>;

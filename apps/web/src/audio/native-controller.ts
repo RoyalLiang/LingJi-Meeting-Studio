@@ -140,10 +140,19 @@ export class NativeCaptureController {
   async stop() {
     this.pausedKinds = null;
     await Promise.allSettled([...this.connecting.values()]);
-    const result = await Promise.allSettled([...this.streams.values()].map(entry => entry.stream.stop()));
-    for (const entry of this.streams.values()) this.retainManifest(entry.stream);
-    const failure = result.find(item => item.status === 'rejected'); if (failure?.status === 'rejected') throw failure.reason;
-    this.streams.clear(); this.sources = []; this.active = false; this.args[1](0); this.report();
+    const entries = [...this.streams];
+    const result = await Promise.allSettled(entries.map(([,entry]) => entry.stream.stop()));
+    entries.forEach(([kind, entry], index) => {
+      if (result[index].status !== 'fulfilled') return;
+      this.retainManifest(entry.stream);
+      if (this.streams.get(kind) === entry) this.streams.delete(kind);
+    });
+    this.sources = [...this.streams.values()].map(entry => entry.source);
+    this.active = this.streams.size > 0;
+    if (!this.active) this.args[1](0);
+    this.report();
+    const failure = result.find(item => item.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
 
   }
   async pause() {

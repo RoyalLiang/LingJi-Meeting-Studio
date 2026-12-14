@@ -6,7 +6,7 @@ export function meetingShards(snapshots, limit=48000) {
   if(snapshots.length===1&&JSON.stringify(snapshots).length<=limit)return [];
   const shards=[];
   for(const snapshot of snapshots){
-    let from=0,to=0,size=0;
+    let from=0,to=0,size=JSON.stringify({...snapshot,segments:[]}).length;
     const flush=()=>{if(to===from)return;shards.push({jobKey:randomUUID(),recordId:snapshot.recordId,from,to});from=to;size=0;};
     for(const segment of snapshot.segments){const bytes=JSON.stringify(segment).length;if(to>from&&size+bytes>limit)flush();to++;size+=bytes;}
     flush();

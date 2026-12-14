@@ -27,7 +27,7 @@ export function parseBuiltinVocabulary(bytes, manifest) {
   const terms = new Set(entries.filter(e => e.kind === 'terms').map(e => e.text));
   for (const entry of entries) if (!Array.isArray(entry.anchors) || entry.anchors.length > 4
       || entry.anchors.some(anchor => !terms.has(anchor)) || (entry.kind === 'names' && entry.anchors.length)) throw new Error('invalid_builtin_vocabulary_anchors');
-  return { available: true, version: pack.version, hash: manifest.sha256, entries, index: indexVocabulary(entries), related: relatedVocabulary(entries) };
+  return { available: true, version: pack.version, hash: manifest.sha256, entries, words:known, index: indexVocabulary(entries), related: relatedVocabulary(entries) };
 }
 
 export async function readBuiltinVocabulary(base = directory) {
@@ -90,6 +90,14 @@ function oneEdit(a, b) {
 }
 
 // Retrieval supplies spelling references, never replacements or new evidence.
+const ranks = new WeakMap();
+function rankFor(entry) {
+  if(!ranks.has(entry)){
+    const word=normalized(entry.text);
+    ranks.set(entry,{word,required:grams(word).size,tie:createHash('sha256').update(word).digest('hex')});
+  }
+  return ranks.get(entry);
+}
 export function selectBuiltinVocabulary(pack, input, { limit = 64, budget = 1400, includeRelated = true } = {}) {
   if (!pack.available || !input?.trim()) return [];
   const bounded = (input.length > 12_000 ? input.slice(0, 1200) + '\n' + input.slice(-10_799) : input).normalize('NFKC');
@@ -104,10 +112,9 @@ export function selectBuiltinVocabulary(pack, input, { limit = 64, budget = 1400
   for (const gram of positions.keys()) for (const id of pack.index.get(gram) || []) matches.set(id, (matches.get(id) || 0) + 1);
   const ranked = [], fuzzy = [], exactWords = new Set();
   for (const [id, overlap] of matches) {
-    const entry = pack.entries[id], word = normalized(entry.text);
-    const exact = overlap < grams(word).size ? -1 : ambiguousWords.has(word) && /^[A-Z]{2,3}$/.test(entry.text) ? occurrence(bounded, entry.text) : occurrence(context, word);
+    const entry = pack.entries[id], {word,required,tie} = rankFor(entry);
+    const exact = overlap < required ? -1 : ambiguousWords.has(word) && /^[A-Z]{2,3}$/.test(entry.text) ? occurrence(bounded, entry.text) : occurrence(context, word);
     const score = exact >= 0 ? 100 + Math.min(word.length, 20) : 0;
-    const tie = createHash('sha256').update(word).digest('hex');
     if (score) { ranked.push({entry, score, tie}); exactWords.add(entry.text); }
     // Fuzzy retrieval is limited to longer Chinese terms; names require an exact mention.
     if (!score && entry.match !== 'exact' && entry.kind === 'terms' && /^[\p{Script=Han}]{3,12}$/u.test(word) && overlap >= Math.max(1, word.length - 3)) {
@@ -137,7 +144,7 @@ export function selectBuiltinVocabulary(pack, input, { limit = 64, budget = 1400
   const retrieved = new Set(ranked.map(candidate => candidate.entry));
   for (const id of related) {
     const entry = pack.entries[id];
-    if (entry.match !== 'exact' && !retrieved.has(entry)) ranked.push({entry, score: 5 + Math.min(Math.log2(entry.frequency + 1), 16) / 100, related: true, tie: createHash('sha256').update(entry.text).digest('hex')});
+    if (entry.match !== 'exact' && !retrieved.has(entry)) ranked.push({entry, score: 5 + Math.min(Math.log2(entry.frequency + 1), 16) / 100, related: true, tie: rankFor(entry).tie});
   }
   ranked.sort((a, b) => b.score - a.score || a.tie.localeCompare(b.tie));
   const result = []; let used = 0, names = 0, relatedCount = 0;

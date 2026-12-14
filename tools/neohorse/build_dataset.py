@@ -106,7 +106,7 @@ def make_candidates(records, allowed, policy, budget, context_turns, redactions)
     return samples, rejected, dict(skipped), record_fingerprints
 
 
-def assign_groups(samples, fingerprints, seed, split_map):
+def assign_groups(samples, fingerprints, seed, split_map, *, merge_holdouts=False):
     parents = {key: key for key in fingerprints}
     def find(key):
         while parents[key] != key:
@@ -137,9 +137,11 @@ def assign_groups(samples, fingerprints, seed, split_map):
     for group, ids in groups.items():
         if split_map is not None:
             values = {split_map.get(rid) for rid in ids}
-            if len(values) != 1 or next(iter(values)) not in SPLITS:
+            if not values.issubset(SPLITS) or (not merge_holdouts and len(values) != 1):
                 raise ValueError("Split map must cover records and keep exact duplicates in one split")
-            split = next(iter(values))
+            # Auto-generated folds are independent. A duplicate may only move
+            # into a stricter holdout. Explicit intent datasets remain strict.
+            split = max(values, key=SPLITS.index)
         else:
             bucket = int(digest([seed, group])[:8], 16) % 100
             split = "train" if bucket < 80 else "dev" if bucket < 90 else "test"

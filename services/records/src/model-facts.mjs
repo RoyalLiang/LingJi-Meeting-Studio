@@ -1,21 +1,31 @@
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import {readModelTurnResponse} from './model-turn-stream.mjs';
 import {readFile,writeFile,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 
-const cache=new Map(),writes=new Map();
+const writes=new Map();
 const identity=env=>createHash('sha256').update(JSON.stringify([env.LLM_API_URL,env.LLM_PROTOCOL,env.LLM_MODEL,env.LLM_API_KEY])).digest('hex');
 const file=root=>join(root,'model-facts.json');
 async function load(root){
-  if(!cache.has(root))cache.set(root,readFile(file(root),'utf8').then(JSON.parse).catch(error=>{if(error.code==='ENOENT'||error instanceof SyntaxError)return {};throw error;}));
-  return cache.get(root);
+  return readFile(file(root),'utf8').then(JSON.parse).catch(error=>{if(error.code==='ENOENT'||error instanceof SyntaxError)return {};throw error;});
 }
 export async function readModelFacts(root,env){return (await load(root))[identity(env)]||{};}
 async function save(root,env,change){
   const next=(writes.get(root)||Promise.resolve()).catch(()=>{}).then(async()=>{
+    // Serialize read-modify-rename across the HTTP and worker processes.
+    // A process exit releases SQLite's OS lock without a stale lock file.
+    const lock = new DatabaseSync(file(root)+'.lock.sqlite');
+    try{
+      for(let retry=0;;retry++){
+        try { lock.exec('BEGIN IMMEDIATE');break; }
+        catch(error){if(error.errcode!==5||retry>=50)throw error;await delay(10);}
+      }
     const all=await load(root),key=identity(env),facts=all[key]||{};change(facts);all[key]=facts;
     const entries=Object.entries(all);while(entries.length>64){const [old]=entries.shift();delete all[old];}
     const temp=file(root)+'.'+randomUUID();await writeFile(temp,JSON.stringify(all),{mode:0o600});await rename(temp,file(root));
+    }finally{lock.close();}
   });writes.set(root,next);try{await next;}finally{if(writes.get(root)===next)writes.delete(root);}
 }
 

@@ -24,6 +24,7 @@ type Task = {kernelId?:string;timeline?:TaskMetric[];ledger?:TaskLedger;
   progress?:{read:number;total:number;pagesRead?:number;totalPages?:number}; includeNotes?:boolean; plugins?:{id:string;name:string;version:string}[];
   sources:{recordId:string;title:string;transcriptRevision:number;minutesRevision:number}[];
   preview:string; result?:{summary:string;answers?:{text:string;evidence:Evidence[]}[];insufficientEvidence?:boolean;coverage?:{indexedMeetings:number;usedMeetings:number;usedEntries:number;truncated:boolean};decisions:{text:string;evidence:Evidence[]}[];actions:{text:string;owner?:string;evidence:Evidence[]}[]};
+  citationExcerpts?:(Evidence & {startMs?:number;text:string;truncated?:boolean})[];
   error?:string; stale:boolean;
 };
 type RequestBody = { recordIds:string[]; prompt:string; requestId:string; scopeConfirmed:true;skillId:string;skillVersion:string;pluginVersions:Record<string,string>;pluginIds:string[];includeNotes:boolean;remoteToolsConfirmed:true };
@@ -56,6 +57,25 @@ const safeMessages:Record<string,string> = {
   agent_timeout:'整理超时，请核对任务状态后重试。',
   agent_runtime_busy:'运行底座正被另一进程使用，请关闭重复实例后重试。',
   agent_storage_upgrade_required:'此目录含旧实验任务数据，请在处理旧数据后重启。',
+  agent_model_changed:'模型配置已变化，请重新确认任务。',
+  agent_child_failed:'部分会议整理失败，请核对材料后重试。',
+  agent_budget_exceeded:'已达到本次调用预算，请缩小范围。',
+  agent_pricing_unavailable:'模型价格未知，请核对预算设置。',
+  agent_knowledge_changed:'知识来源有变化，请重新提问。',
+  agent_sources_unread:'尚未读完所选会议，请重试。',
+  agent_runtime_interrupted:'任务被中断，请核对结果后重试。',
+  provider_unauthorized:'模型认证失败，请检查模型设置。',
+  provider_rate_limited:'模型请求受限，请稍后重试。',
+  provider_budget_exceeded:'模型额度不足，请检查服务商账户。',
+  provider_tools_unsupported:'模型不支持所需工具。',
+  provider_reasoning_unsupported:'模型不支持当前推理设置。',
+  context_length_exceeded:'输入超过上下文限制，请减少会议数量。',
+  llm_model_unavailable:'模型暂不可用，请检查模型设置。',
+  llm_timeout:'模型请求超时，请稍后重试。',
+  llm_connection_failed:'模型连接失败，请检查网络。',
+  invalid_llm_response:'模型回复格式无效，请重试。',
+  llm_stream_interrupted:'模型回复被中断，请重试。',
+  mcp_result_too_large:'远程工具返回内容过大，请缩小查询范围。',
   agent_storage_unavailable:'任务存储暂不可用，请稍后重试。',
 };
 function safeError(error:unknown) {
@@ -87,13 +107,27 @@ function when(value:string) {
   const date=new Date(value);
   return Number.isNaN(date.valueOf())?'时间未知':date.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 }
-function EvidenceLinks({items,task,open}:{items:Evidence[];task:Task;open:(id:string)=>void}) {
-  return <div className="ma-evidence">{items.map((item,index)=><button type="button" key={`${item.recordId}:${item.segmentId}:${item.revision}:${index}`} onClick={()=>open(item.recordId)} title={`片段 ${item.segmentId} · 转录 v${item.revision}`} aria-label={`${task.sources.find(source=>source.recordId===item.recordId)?.title||'来源会议'} · 原文引用 · 转录 v${item.revision} · 片段 ${item.segmentId}`}><FileText size={12}/><span>{task.sources.find(source=>source.recordId===item.recordId)?.title||'来源会议'} · 原文引用 · v{item.revision}</span><ArrowUpRight size={12}/></button>)}</div>;
+function EvidenceLinks({items,task,open}:{items:Evidence[];task:Task;open:(id:string,reference?:KnowledgeReference)=>void}) {
+  const [selected,setSelected]=useState(-1);
+  const item=items[selected];
+  const excerpt=item&&task.citationExcerpts?.find(row=>row.recordId===item.recordId&&row.segmentId===item.segmentId&&row.revision===item.revision);
+  const source=item&&task.sources.find(row=>row.recordId===item.recordId);
+  const seconds=Math.floor((excerpt?.startMs||0)/1000);
+  return <div className="ma-evidence">{items.map((ref,index)=><button type="button" key={[ref.recordId,ref.segmentId,ref.revision,index].join(':')}
+    onClick={()=>setSelected(index===selected?-1:index)} aria-expanded={selected===index} title={'片段 '+ref.segmentId}>
+    <FileText size={12}/><span>{task.sources.find(row=>row.recordId===ref.recordId)?.title||'来源会议'} · 原文引用 · v{ref.revision}</span>
+  </button>)}
+  {item&&source&&<div className="ma-citation">
+    <strong>任务生成时的原文 · v{item.revision}{excerpt?.startMs!==undefined?' · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):''}</strong>
+    <p className="ma-preserve">{excerpt?excerpt.text+(excerpt.truncated?'…':''):'当前详情未包含该片段，请打开来源会议核对版本。'}</p>
+    <button type="button" onClick={()=>open(item.recordId,source.minutesRevision>0?{minutesRevision:source.minutesRevision,transcriptRevision:source.transcriptRevision,evidence:[{segmentId:item.segmentId,revision:item.revision}]}:undefined)}>打开来源会议<ArrowUpRight size={12}/></button>
+  </div>}
+  </div>;
 }
 function TaskContent({task,open}:{task:Task;open:(id:string,reference?:KnowledgeReference)=>void}) {
   return <>
     <div className="ma-task-state"><span className={`ma-state ${task.status}`}>{labels[task.status]}</span><span>{task.skill.name||'会议复盘'} · {task.sources.length} 场会议</span></div>
-    {task.stale&&<FeedbackNotice key={`${task.id}:stale`} message="会议内容已有更新，此处保留运行时引用的版本。"/>}
+    {task.stale&&<FeedbackNotice key={`${task.id}:stale`} message="会议内容已有更新，请核对引用版本与当前原文。"/>}
     {task.error&&<FeedbackNotice key={task.id+':'+task.error} message={safeError(task.error)} error/>}
     {working(task)&&task.progress&&<p className="ma-read-progress">已读取 {task.progress.read}/{task.progress.total} 场会议{(task.progress.totalPages||0)>task.progress.total?` · ${task.progress.pagesRead||0}/${task.progress.totalPages} 页`:""}，正在整理。</p>}<section><h3>整理目标</h3><p className="ma-preserve">{task.prompt}</p></section>
     <section><h3>会议范围</h3><div className="ma-sources">{task.sources.map(source=><button type="button" key={source.recordId} onClick={()=>open(source.recordId)}><FileText size={15}/><span>{source.title}<small>转录 v{source.transcriptRevision} · 纪要 v{source.minutesRevision}</small></span><ArrowUpRight size={13}/></button>)}</div></section>
@@ -113,6 +147,8 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
   useEffect(()=>{if(isVisible)titleChanged?.(navigation.find(item=>item.id===view)?.label||'扩展与助手');},[view,titleChanged,isVisible]);
   useEffect(()=>automationChanged?.(isVisible&&view==='schedule'),[view,automationChanged,isVisible]);
   const [tasks,setTasks]=useState<Task[]>([]),[loading,setLoading]=useState(true),[loadError,setLoadError]=useState(''),[detailError,setDetailError]=useState('');
+  type HistoryPage={counts:Record<string,number>;ids:string[];page:number};
+  const [history,setHistory]=useState<HistoryPage>();
   const [taskPage,setTaskPage]=useState(0);
   const [filter,setFilter]=useState('all'),[activeId,setActiveId]=useState(''),[refresh,setRefresh]=useState(0);
   const [selected,setSelected]=useState<string[]>([]),[draftSelected,setDraftSelected]=useState<string[]>([]),[prompt,setPrompt]=useState('');
@@ -137,15 +173,24 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
   },[records]);
   useEffect(()=>{
     if(!isVisible)return;
-    let stopped=false,timer:ReturnType<typeof setTimeout>,controller:AbortController|null=null,failures=0;
+    let stopped=false,timer:ReturnType<typeof setTimeout>,controller:AbortController|null=null,failures=0,nextFull=0;
     async function poll() {
       if (document.visibilityState==='hidden') {timer=setTimeout(()=>void poll(),30000);return;}
       controller=new AbortController();
       try {
-        const data=await api<{tasks:Task[]}>(`/agent/tasks?view=summary${activeId?'&detail='+encodeURIComponent(activeId):''}`,'GET',undefined,controller.signal);
+        const running=tasksRef.current.filter(working).map(task=>task.id);
+        const partial=running.length>0&&running.length<=32&&Date.now()<nextFull&&!pendingRef.current;
+        const query=partial?'&ids='+running.join(','):pendingRef.current?'':'&page='+taskPage+'&filter='+filter;
+        const data=await api<{tasks:Task[];history?:HistoryPage}>(`/agent/tasks?view=summary${query}${activeId?'&detail='+encodeURIComponent(activeId):''}`,'GET',undefined,controller.signal);
         if (!Array.isArray(data.tasks)) throw new ApiError('invalid_response',502);
-        const next=data.tasks.map(checkedTask).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+        const received=data.tasks.map(checkedTask);
+        if(!partial)nextFull=Date.now()+15000;
+        const next=(partial?[...received,...tasksRef.current.filter(task=>!running.includes(task.id)&&!received.some(item=>item.id===task.id))]:received).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
         if (stopped) return;
+        if (!partial) {
+          setHistory(data.history);
+          if (data.history && data.history.page !== taskPage) setTaskPage(data.history.page);
+        } else if (received.some(task=>!working(task))) nextFull=0;
         storeTasks(next);setLoading(false);setLoadError('');failures=0;
         const submission=pendingRef.current,existing=submission?.attempted?next.find(task=>task.requestId===submission.body.requestId):undefined;
         if (submission&&existing) {
@@ -159,7 +204,7 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
     }
     void poll();
     return()=>{stopped=true;clearTimeout(timer);controller?.abort();};
-  },[refresh,activeId,isVisible]);
+  },[refresh,activeId,isVisible,filter,taskPage]);
   useEffect(()=>{const open=()=>setView('schedule');window.addEventListener('lingji:git-configure',open);return()=>window.removeEventListener('lingji:git-configure',open);},[]);
   function changeTaskPage(page:number){setTaskPage(page);const node=runTable.current,root=node?.closest<HTMLElement>('.workspace-scroll');if(node&&root)root.scrollTop+=node.getBoundingClientRect().top-root.getBoundingClientRect().top;node?.focus({preventScroll:true});}
   function navigate(next:View) { setView(next);setDrawer(null);setDetailError('');setFilter('all');setTaskPage(0);sectionRef.current?.closest<HTMLElement>('.workspace-scroll')?.scrollTo({top:0,behavior:'instant'}); }
@@ -167,6 +212,7 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
   async function showTask(id:string) {
     detailRequest.current?.abort();const controller=new AbortController();detailRequest.current=controller;
     setActiveId(id);setDetailError('');setDrawer({kind:'task',id});
+    if(activeId!==id||tasksRef.current.some(item=>item.id===id&&item.result))return;
     try {const task=checkedTask(await api<Task>(`/agent/tasks/${encodeURIComponent(id)}`,'GET',undefined,controller.signal));if(mounted.current&&!controller.signal.aborted)upsert(task);}
     catch(error){if(mounted.current&&!controller.signal.aborted)setDetailError(safeError(error));}
   }
@@ -200,8 +246,9 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
     catch(error){if(mounted.current)setDetailError(safeError(error));}
     finally{if(mounted.current)setCancelling('');}
   }
-  const visible=tasks.filter(task=>filter==='all'||(filter==='active'?working(task):filter==='attention'?['blocked','failed'].includes(task.status):task.status==='completed'));
-  const lastPage=Math.max(0,Math.ceil(visible.length/20)-1),currentPage=Math.min(taskPage,lastPage);
+  const visible=history?tasks.filter(task=>history.ids.includes(task.id)):tasks.filter(task=>filter==='all'||(filter==='active'?working(task):filter==='attention'?['blocked','failed'].includes(task.status):task.status==='completed'));
+  const total=history?.counts[filter]??visible.length;
+  const lastPage=Math.max(0,Math.ceil(total/20)-1),currentPage=Math.min(history?.page??taskPage,lastPage);
   const drawerTitle=drawer?.kind==='skill'?'会议复盘':drawer?.kind==='plugin'?'会议资料':drawer?.kind==='sources'?'选择会议':drawer?.kind==='confirm'?'确认运行':'任务详情';
   const pendingTitles=pending?.body.recordIds.map(id=>({id,title:records.find(record=>record.id===id)?.title||'所选会议'}))||[];
   return <section ref={sectionRef} className="meeting-agent-center" aria-label="扩展中心">
@@ -214,12 +261,12 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
     {view==='plugins'&&<><div className="ma-toolbar"><h2>内置工具 <span>1</span></h2></div><article className="ma-capability"><div className="ma-icon"><FileText size={22}/></div><button type="button" className="ma-item-name" onClick={()=>setDrawer({kind:'plugin'})}><strong>会议资料</strong><span>只读本次选择的会议文字与来源引用。</span></button><span className="ma-muted">聆记</span><span className="ma-state">按任务授权</span><Button variant="ghost" aria-label="查看会议资料工具" onClick={()=>setDrawer({kind:'plugin'})}><CaretRight size={17}/></Button></article><div className="ma-permission"><ShieldCheck size={20}/><div><strong>运行前确认会议范围</strong><p>不读取其他会议，不修改纪要，不对外写入。</p></div></div><RemoteExtensions type="mcp" items={extensions.filter(item=>item.type==='mcp')} changed={()=>setExtensionRefresh(value=>value+1)}/></>}
     {view==='schedule'&&<MeetingAutomation active={isVisible&&view==='schedule'} extensions={extensions} footerTarget={footerTarget} tasksTarget={tasksTarget}/>}
     {view==='runs'&&<>
-      <div className="ma-run-summary">{[{name:'进行中',count:tasks.filter(working).length},{name:'等待处理',count:tasks.filter(task=>['blocked','failed'].includes(task.status)).length},{name:'已完成',count:tasks.filter(task=>task.status==='completed').length}].map(item=><div key={item.name}><span>{item.name}</span><strong>{loading?'—':item.count}</strong></div>)}</div>
-      <div className="ma-toolbar"><h2>全部任务 <span>{loading?'':tasks.length}</span></h2><div className="ma-tools"><Select menuMinWidth={168} label="筛选任务状态" value={filter} onChange={value=>{setFilter(value);setTaskPage(0);}} options={[{value:'all',label:'全部状态'},{value:'active',label:'进行中'},{value:'attention',label:'等待处理'},{value:'completed',label:'已完成'}]}/><Button variant="ghost" aria-label="刷新任务" onClick={()=>setRefresh(value=>value+1)}><ArrowClockwise size={16}/></Button></div></div>
+      <div className="ma-run-summary">{[{name:'进行中',count:history?.counts.active??tasks.filter(working).length},{name:'等待处理',count:history?.counts.attention??tasks.filter(task=>['blocked','failed'].includes(task.status)).length},{name:'已完成',count:history?.counts.completed??tasks.filter(task=>task.status==='completed').length}].map(item=><div key={item.name}><span>{item.name}</span><strong>{loading?'—':item.count}</strong></div>)}</div>
+      <div className="ma-toolbar"><h2>全部任务 <span>{loading?'':history?.counts.all??tasks.length}</span></h2><div className="ma-tools"><Select menuMinWidth={168} label="筛选任务状态" value={filter} onChange={value=>{setFilter(value);setTaskPage(0);}} options={[{value:'all',label:'全部状态'},{value:'active',label:'进行中'},{value:'attention',label:'等待处理'},{value:'completed',label:'已完成'}]}/><Button variant="ghost" aria-label="刷新任务" onClick={()=>setRefresh(value=>value+1)}><ArrowClockwise size={16}/></Button></div></div>
       {loadError&&<FeedbackNotice key={loadError} message={loadError} error action={{label:'重试',run:()=>setRefresh(value=>value+1)}}/>}
-      {loading?<div className="ma-empty" role="status">正在加载任务…</div>:!visible.length?<div className="ma-empty"><Stack size={30}/><h2>{tasks.length?'没有匹配的任务':loadError?'暂时无法读取任务':'还没有运行任务'}</h2><p>{loadError?'恢复连接后刷新列表。':'选择会议和整理目标，开始第一次复盘。'}</p>{!loadError&&<Button onClick={()=>navigate('assistant')}>新建任务<ArrowRight size={15}/></Button>}</div>:<div className="ma-run-table" ref={runTable} tabIndex={-1}><div className="ma-table-head"><span>任务</span><span>状态</span><span>会议范围</span><span>更新时间</span><span/></div>{visible.slice(currentPage*20,(currentPage+1)*20).map(task=><button type="button" className="ma-run-row" key={task.id} onClick={()=>void showTask(task.id)}><div><strong title={task.prompt}>{task.prompt}</strong><span>{task.skill.name||'会议复盘'}{task.stale?' · 来源已更新':''}</span></div><span className={`ma-state ${task.status}`}>{labels[task.status]}</span><span>{task.sources.length} 场会议</span><time dateTime={task.updatedAt}>{when(task.updatedAt)}</time><CaretRight size={16}/></button>)}</div>}
+      {loading?<div className="ma-empty" role="status">正在加载任务…</div>:!visible.length?<div className="ma-empty"><Stack size={30}/><h2>{(history?.counts.all??tasks.length)?'没有匹配的任务':loadError?'暂时无法读取任务':'还没有运行任务'}</h2><p>{loadError?'恢复连接后刷新列表。':'选择会议和整理目标，开始第一次复盘。'}</p>{!loadError&&<Button onClick={()=>navigate('assistant')}>新建任务<ArrowRight size={15}/></Button>}</div>:<div className="ma-run-table" ref={runTable} tabIndex={-1}><div className="ma-table-head"><span>任务</span><span>状态</span><span>会议范围</span><span>更新时间</span><span/></div>{(history?visible:visible.slice(currentPage*20,(currentPage+1)*20)).map(task=><button type="button" className="ma-run-row" key={task.id} onClick={()=>void showTask(task.id)}><div><strong title={task.prompt}>{task.prompt}</strong><span>{task.skill.name||'会议复盘'}{task.stale?' · 来源已更新':''}</span></div><span className={`ma-state ${task.status}`}>{labels[task.status]}</span><span>{task.sources.length} 场会议</span><time dateTime={task.updatedAt}>{when(task.updatedAt)}</time><CaretRight size={16}/></button>)}</div>}
     </>}
-    {view==='runs'&&visible.length>20&&<nav className="history-pagination" aria-label="运行任务分页"><Button variant="ghost" disabled={currentPage===0} onClick={()=>changeTaskPage(currentPage-1)}>上一页</Button><span aria-live="polite">第 {currentPage+1} / {lastPage+1} 页</span><Button variant="ghost" disabled={currentPage===lastPage} onClick={()=>changeTaskPage(currentPage+1)}>下一页</Button></nav>}
+    {view==='runs'&&total>20&&<nav className="history-pagination" aria-label="运行任务分页"><Button variant="ghost" disabled={currentPage===0} onClick={()=>changeTaskPage(currentPage-1)}>上一页</Button><span aria-live="polite">第 {currentPage+1} / {lastPage+1} 页</span><Button variant="ghost" disabled={currentPage===lastPage} onClick={()=>changeTaskPage(currentPage+1)}>下一页</Button></nav>}
     {view==='assistant'&&<div className="ma-assistant">
       <div className="ma-assistant-start"><div className="ma-assistant-mark"><Sparkle size={28}/></div><h2>从讨论到下一步</h2></div>
       <form className="ma-composer" onSubmit={event=>{event.preventDefault();prepare();}}><div className="ma-composer-tools"><Button type="button" disabled={Boolean(pending)} onClick={showSources}><FileText size={16}/>{chosen.length?`${chosen.length} 场会议`:'选择会议'}<CaretRight size={14}/></Button><Select label="使用 Skill" disabled={Boolean(pending)} value={skillId} onChange={setSkillId} options={[{value:'meeting-review',label:'会议复盘'},...extensions.filter(item=>item.type==='skill'&&item.enabled).map(item=>({value:item.id,label:item.name}))]}/></div><textarea aria-label="整理目标" maxLength={2000} placeholder="希望从这些会议中整理什么？" value={prompt} disabled={Boolean(pending)} onChange={event=>setPrompt(event.target.value)}/><div className="ma-composer-bottom"><span>{pending?'保留上次确认的会议与目标':`只读会议文字 · ${prompt.length}/2000`}</span><Button variant="primary" type="submit" disabled={posting||skillId==='meeting-review'&&builtin?.ready===false||(!pending&&(!chosen.length||chosen.length>32||!prompt.trim()))}>{pending?'继续确认':'确认运行'}<ArrowRight size={16}/></Button></div></form>
@@ -230,7 +277,7 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
       {!available.length&&<p className="ma-empty-inline">当前目录暂无可读取的会议文字。请先完成一场会议的转录。</p>}
       {!!chosen.length&&<div className="ma-selected-sources">{chosen.map(record=><button type="button" key={record.id} onClick={()=>openRecord(record.id)}><FileText size={13}/>{record.title}<ArrowUpRight size={12}/></button>)}</div>}
       {submitError&&!drawer&&<FeedbackNotice key={submitError} message={submitError} error/>}
-      {active&&<div className="ma-active-task"><div className="ma-result-heading"><h2>当前任务</h2><Button onClick={()=>{setSelected(active.sources.map(source=>source.recordId));setSkillId(active.skill.id);setIncludeNotes(Boolean(active.includeNotes));setPluginIds([]);setPrompt('');}}>沿用范围再提问</Button><Button variant="ghost" onClick={()=>void showTask(active.id)}>查看详情<CaretRight size={15}/></Button></div>{detailError&&<FeedbackNotice key={detailError} message={detailError} error/>}<TaskContent task={active} open={openRecord}/>{['queued','running','blocked'].includes(active.status)&&<div className="ma-task-actions"><Button disabled={Boolean(cancelling)} onClick={()=>void cancel(active)}><Stop size={14}/>{cancelling===active.id?'正在请求取消…':'取消任务'}</Button></div>}</div>}
+      {active&&<div className="ma-active-task"><div className="ma-result-heading"><h2>当前任务</h2><Button onClick={()=>{setSelected(active.sources.map(source=>source.recordId));setSkillId(active.skill.id);setIncludeNotes(Boolean(active.includeNotes));setPluginIds([]);setPrompt('');}}>用这些会议新提问</Button><Button variant="ghost" onClick={()=>void showTask(active.id)}>查看详情<CaretRight size={15}/></Button></div>{detailError&&<FeedbackNotice key={detailError} message={detailError} error/>}<TaskContent task={active} open={openRecord}/>{['queued','running','blocked'].includes(active.status)&&<div className="ma-task-actions"><Button disabled={Boolean(cancelling)} onClick={()=>void cancel(active)}><Stop size={14}/>{cancelling===active.id?'正在请求取消…':'取消任务'}</Button></div>}</div>}
     </div>}
     {isVisible&&drawer&&<div className="ma-layer"><Modal title={drawerTitle} explicitCloseOnly={posting} onClose={()=>{if(!posting)setDrawer(null);}}>
       <div className="ma-drawer-content" tabIndex={0} aria-label="任务详情滚动区">

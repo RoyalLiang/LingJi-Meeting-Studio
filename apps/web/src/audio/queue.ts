@@ -27,6 +27,7 @@ export async function ensureAudioCapacity() {
 }
 let permittedRecords = new Set<string>(), uploading = false;
 let draining: Promise<void> | undefined;
+let checkTail = false;
 let wakeDrain: (() => void) | undefined;
 const retryLanes = new Map<string, { recordId: string; attempts: number; nextAt: number; error: unknown }>();
 export function resetAudioUploadBackoff() { retryLanes.clear(); }
@@ -61,7 +62,25 @@ export async function localManifests(recordId:string):Promise<Manifest[]>{
 }
 export async function pendingCount(recordId?:string){
   const connection=await db(),store=connection.transaction('chunks').objectStore('chunks').index('recordId');
-  return (await Promise.all((recordId?[recordId]:[...permittedRecords]).map(id=>result(store.count(id))))).reduce((a,b)=>a+b,0);
+  if (recordId) return result(store.count(recordId));
+  if (!permittedRecords.size) return 0;
+  // Walk only populated record IDs. No audio payload or request per historical meeting.
+  const permitted = new Set(permittedRecords);
+  return new Promise<number>((resolve, reject) => {
+    let count = 0;
+    const cursor = store.openKeyCursor(null, 'nextunique');
+    cursor.onsuccess = () => {
+      const entry = cursor.result;
+      if (!entry) return;
+      if (permitted.has(String(entry.key))) {
+        const size = store.count(entry.key);
+        size.onsuccess = () => { count += size.result; };
+      }
+      entry.continue();
+    };
+    store.objectStore.transaction.oncomplete = () => resolve(count);
+    store.objectStore.transaction.onabort = () => reject(store.objectStore.transaction.error);
+  });
 }
 export async function queueStats(){
   const connection=await db();const total=await result(connection.transaction('stats').objectStore('stats').get('total'));
@@ -96,6 +115,9 @@ export async function enqueue(recordId:string,chunk:AudioChunk){
 }
 export async function persistNativeChunk(recordId:string,chunk:AudioChunk){
   if(!localBackend)return enqueue(recordId,chunk);
+  const prefix = [recordId, chunk.sourceId, chunk.epoch];
+  const lane = (await db()).transaction('chunks').objectStore('chunks').index('lane');
+  if (await result(lane.getKey(IDBKeyRange.bound(prefix, [...prefix, []]))) !== undefined) return enqueue(recordId,chunk);
   try{await uploadAudio(`/records/${recordId}/audio`,chunk,AbortSignal.timeout(2000));}catch{return enqueue(recordId,chunk);}
   // Rust retains its durable head until both the API receipt and this stop cursor persist.
   const connection=await db();
@@ -159,9 +181,12 @@ async function remove(entry:Pending){
 }
 export function drainQueue(onChange?:()=>void): Promise<void>{
   // Finishing capture must join the current upload, then check for its flushed tail.
-  if(draining){wakeDrain?.();return draining.then(()=>drainQueue(onChange));}
+  if(draining){checkTail=true;wakeDrain?.();return draining;}
   if(!canUpload())return Promise.resolve();uploading=true;
-  draining=run().finally(()=>{uploading=false;draining=undefined;wakeDrain=undefined;});
+  draining=(async()=>{
+    try { do { checkTail=false; await run(); } while(checkTail && canUpload()); }
+    finally { uploading=false;draining=undefined;wakeDrain=undefined; }
+  })();
   return draining;
   async function run(){
     const blocked=new Set<string>(),active=new Map<string,Promise<void>>();let failure:unknown,completed=0;
@@ -228,14 +253,15 @@ export async function clearRecordAudio(recordId:string){
 export async function downloadPendingAudio(recordId:string){
   const connection=await db();
   let count=0;
-  let blob=new Blob([JSON.stringify({format:'meeting-audio-backup/v1',recordId,manifests:await localManifests(recordId)}).slice(0,-1)+',"chunks":['],{type:'application/json'});
+  const parts: BlobPart[]=[JSON.stringify({format:'meeting-audio-backup/v1',recordId,manifests:await localManifests(recordId)}).slice(0,-1)+',"chunks":['];
   await new Promise<void>((resolve,reject)=>{
     const tx=connection.transaction('chunks'),request=tx.objectStore('chunks').index('recordId').openCursor(recordId);
-    request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;const chunk=cursor.value.chunk;blob=new Blob([blob,count++?',':'',JSON.stringify({...chunk,pcm:pcmBase64(chunk.pcm)})],{type:'application/json'});cursor.continue();};
+    request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;const chunk=cursor.value.chunk;parts.push(count++?',':'',JSON.stringify({...chunk,pcm:pcmBase64(chunk.pcm)}));cursor.continue();};
     tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
   });
   if(!count)return false;
-  blob=new Blob([blob,']}'],{type:'application/json'});
+  parts.push(']}');
+  const blob=new Blob(parts,{type:'application/json'});
   const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`pending-audio-${recordId}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   return true;
 }

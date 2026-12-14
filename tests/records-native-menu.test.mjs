@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 async function harness(pending=async()=>7) {
   const code = stripTypeScriptTypes(await readFile(new URL('../apps/web/src/useNativeMenuBar.ts', import.meta.url), 'utf8')).replace(/^import .*$/gm, '').replace(/export /g, '');
-  const refs = [], calls = [], actions = [], timers = [];
+  const refs = [], calls = [], actions = [], timers = [],delays=[];
   let handler, removed=false, refCursor=0, effectCursor=0;const effects=[];
   const document=new EventTarget();document.documentElement={dataset:{theme:undefined}};
   const sandbox = {
@@ -19,14 +19,14 @@ async function harness(pending=async()=>7) {
     pendingCount: pending,
     invoke: async (command, input) => calls.push({ command, input: structuredClone(input) }),
     listen: async (_name, listener) => { handler = listener; return () => { removed = true; }; },
-    window: { setInterval: callback => { timers.push(callback); return 1; } }, clearInterval() {}
+    window: { setInterval: (callback,delay) => { timers.push(callback);delays.push(delay); return 1; } }, clearInterval() {}
   };
   vm.runInNewContext(code + '\nexports.useNativeMenuBar=useNativeMenuBar;', sandbox);
   const state = { authenticated: true, recordTitle: '会议', capture: 'recording', recording: true, busy: false, connection: 'connected' };
   const callbacks = Object.fromEntries(['pause', 'resume', 'finish', 'settings', 'microphone'].map(name => [name, () => actions.push(name)]));
   const render=next=>{document.documentElement.dataset.theme=next.theme;refCursor=effectCursor=0;sandbox.exports.useNativeMenuBar(next,callbacks);document.dispatchEvent(new Event('meeting:theme'));};render(state);
   await new Promise(resolve => setImmediate(resolve));
-  return { calls, actions, refs, state, callbacks, timers, render, event: payload => handler({ payload }), cleanup: () => effects.forEach(e=>e.cleanup?.()), removed: () => removed };
+  return { calls, actions, refs, state, callbacks, timers,delays, render, event: payload => handler({ payload }), cleanup: () => effects.forEach(e=>e.cleanup?.()), removed: () => removed };
 }
 
 test('native menu reports account-wide queue count and uses current callbacks', async () => {
@@ -116,4 +116,16 @@ test('native appearance updates immediately and heartbeats do not reset it', asy
 test('pending audio storage cannot delay a theme change',async()=>{
  const h=await harness(()=>new Promise(()=>{}));h.render({...h.state,theme:'dark'});await new Promise(resolve=>setImmediate(resolve));
  assert.ok(h.calls.some(c=>c.command==='client_theme'&&c.input.theme==='dark'));h.cleanup();
+});
+
+test('idle menu reports slow down within the native freshness window and publish immediately on state changes',async()=>{
+ const h=await harness();
+ assert.equal(h.delays.at(-1),1000);
+ h.render({...h.state,capture:'idle',recording:false});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.delays.at(-1),3000);
+ assert.equal(h.calls.at(-1).input.report.capture,'idle');
+ h.render({...h.state,capture:'paused',recording:false});
+ assert.equal(h.delays.at(-1),1000);
+ h.cleanup();
 });

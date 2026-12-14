@@ -8,11 +8,16 @@ import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 export function Button({ children, variant = 'secondary', className = '', title, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger' }) {
   const button=useRef<HTMLButtonElement>(null),id=useId();
+  const tooltip=useRef<{enter:()=>void;focus:()=>void;hide:()=>void}|null>(null);
   const label=title || props['aria-label'];
   useEffect(()=>{
-    const anchor=button.current;if(!anchor||!label||typeof document==='undefined')return;
-    let timer:number|undefined,popup:HTMLSpanElement|null=null;
-    const hide=()=>{clearTimeout(timer);if(popup?.matches(':popover-open'))popup.hidePopover();removeEventListener('scroll',hide,true);removeEventListener('resize',hide);window.visualViewport?.removeEventListener('resize',hide);window.visualViewport?.removeEventListener('scroll',hide);document.removeEventListener('keydown',key,true);};
+    const anchor=button.current;if(!anchor||!label||typeof document==='undefined'||props.disabled)return;
+    if(typeof anchor.showPopover!=='function'||typeof anchor.hidePopover!=='function'){
+      anchor.title=label;
+      return ()=>{if(anchor.title===label)anchor.removeAttribute('title');};
+    }
+    let frame=0,timer:number|undefined,popup:HTMLSpanElement|null=null;
+    const hide=()=>{if(frame)cancelAnimationFrame(frame);clearTimeout(timer);if(popup?.matches(':popover-open'))popup.hidePopover();removeEventListener('scroll',hide,true);removeEventListener('resize',hide);window.visualViewport?.removeEventListener('resize',hide);window.visualViewport?.removeEventListener('scroll',hide);document.removeEventListener('keydown',key,true);};
     const ensurePopup=()=>{
       if(popup)return popup;
       popup=document.createElement('span');popup.id=id;popup.setAttribute('role','tooltip');popup.setAttribute('popover','manual');popup.className='button-tooltip';popup.textContent=label;
@@ -42,7 +47,13 @@ export function Button({ children, variant = 'secondary', className = '', title,
       const vLeft=vv?.offsetLeft??0,vTop=vv?.offsetTop??0,vWidth=vv?.width??innerWidth,vHeight=vv?.height??innerHeight;
       el.dataset.placement=a.top-vTop<56?'bottom':'top';
       el.style.left='0px';el.style.top='0px';
-      if(!el.matches(':popover-open'))el.showPopover();
+      if(!el.matches(':popover-open')){
+        el.style.visibility='hidden';
+        try{el.showPopover();}catch{el.remove();popup=null;return;}
+      }
+      if(frame)cancelAnimationFrame(frame);
+      const place=()=>{
+      if(!el.matches(':popover-open'))return;
       const p=el.getBoundingClientRect();
       const minLeft=vLeft+8,maxLeft=Math.max(minLeft,vLeft+vWidth-p.width-8);
       const minTop=vTop+8,maxTop=Math.max(minTop,vTop+vHeight-p.height-8);
@@ -51,16 +62,24 @@ export function Button({ children, variant = 'secondary', className = '', title,
       el.dataset.placement=placement;
       el.style.left=`${Math.max(minLeft,Math.min(maxLeft,a.left+(a.width-p.width)/2))}px`;
       el.style.top=`${Math.max(minTop,Math.min(maxTop,placement==='top'?above:a.bottom+8))}px`;
+      el.style.visibility='';
+      };
+      frame=requestAnimationFrame(place);
       addEventListener('scroll',hide,true);addEventListener('resize',hide);vv?.addEventListener('resize',hide);vv?.addEventListener('scroll',hide);document.addEventListener('keydown',key,true);
     };
     const enter=()=>{timer=window.setTimeout(show,300);},key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&popup?.matches(':popover-open')){hide();if(document.querySelector('dialog[open],.workbench-context.is-open,[popover]:popover-open:not([role=tooltip])'))return;e.preventDefault();e.stopPropagation();}};
     const focus=()=>{if(anchor.matches(':focus-visible'))show();};
     const toggled=()=>{if(popup&&!popup.matches(':popover-open'))hide();};
-    anchor.addEventListener('pointerenter',enter);anchor.addEventListener('pointerleave',hide);
-    anchor.addEventListener('focus',focus);anchor.addEventListener('blur',hide);anchor.addEventListener('click',hide);
-    return()=>{hide();if(popup){popup.removeEventListener('toggle',toggled);popup.remove();popup=null;}const described=anchor.getAttribute('aria-describedby')?.split(/\s+/).filter(token=>token&&token!==id)||[];if(described.length)anchor.setAttribute('aria-describedby',described.join(' '));else anchor.removeAttribute('aria-describedby');anchor.removeEventListener('pointerenter',enter);anchor.removeEventListener('pointerleave',hide);anchor.removeEventListener('focus',focus);anchor.removeEventListener('blur',hide);anchor.removeEventListener('click',hide);};
-  },[id,label,title]);
-  return <button className={`button ${variant} ${className}`} data-tooltip={label} title={props.disabled ? label : undefined} {...props} ref={button}>{children}</button>;
+    tooltip.current={enter,focus,hide};
+    return()=>{hide();if(popup){popup.removeEventListener('toggle',toggled);popup.remove();popup=null;}const described=anchor.getAttribute('aria-describedby')?.split(/\s+/).filter(token=>token&&token!==id)||[];if(described.length)anchor.setAttribute('aria-describedby',described.join(' '));else anchor.removeAttribute('aria-describedby');tooltip.current=null;};
+  },[id,label,title,props.disabled]);
+  return <button className={`button ${variant} ${className}`} data-tooltip={label} title={props.disabled ? label : undefined} {...props} ref={button}
+    onPointerEnter={event=>{tooltip.current?.enter();props.onPointerEnter?.(event);}}
+    onPointerLeave={event=>{tooltip.current?.hide();props.onPointerLeave?.(event);}}
+    onFocus={event=>{tooltip.current?.focus();props.onFocus?.(event);}}
+    onBlur={event=>{tooltip.current?.hide();props.onBlur?.(event);}}
+    onClick={event=>{tooltip.current?.hide();props.onClick?.(event);}}
+  >{children}</button>;
 }
 export function CloseButton({ label = '关闭', className = '', ...props }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { label?: string }) {
   return <Button type="button" variant="ghost" className={`close-button ${className}`} aria-label={label} title={label} {...props}>
@@ -99,9 +118,15 @@ export function Empty({ icon, title, children }: { icon: ReactNode; title: strin
   return <div className="empty"><div className="empty-icon">{icon}</div><h3>{title}</h3><p>{children}</p></div>;
 }
 export function Status({ children, tone = '' }: { children: ReactNode; tone?: string }) { return <span className={`status ${tone}`}>{children}</span>; }
+// The fallback belongs to the download, so closing a dialog does not truncate an active transfer.
+export function downloadBlob(blob:Blob,native:boolean){
+  const url=URL.createObjectURL(blob);
+  const timer=window.setTimeout(()=>URL.revokeObjectURL(url),native?180_000:60_000);
+  return {url,finish(){clearTimeout(timer);URL.revokeObjectURL(url);}};
+}
 export function Download({ href, children, iconLabel, disabled = false }: { href: string; children: ReactNode; iconLabel?: string; disabled?: boolean }) {
   const [busy,setBusy] = useState(false), [error,setError] = useState(''), [notice,setNotice] = useState('');
-  const [prepared,setPrepared] = useState<{url:string;filename:string}|null>(null), request = useRef<AbortController|null>(null);
+  const prepared=useRef<ReturnType<typeof downloadBlob>|null>(null), request = useRef<AbortController|null>(null);
   const dismiss = useCallback(() => { setNotice(''); setError(''); }, []);
   const native = isTauri(), [downloadReady, setDownloadReady] = useState(!native);
   const downloadUrl = useRef(''), timer = useRef<number | undefined>(undefined);
@@ -110,6 +135,7 @@ export function Download({ href, children, iconLabel, disabled = false }: { href
     let active = true, stop: (() => void) | undefined;
     void listen<{url:string;success:boolean}>('client-download-finished', event => {
       if (!active || event.payload.url !== downloadUrl.current) return;
+      if(prepared.current?.url===event.payload.url){prepared.current.finish();prepared.current=null;}
       downloadUrl.current = ''; clearTimeout(timer.current); setBusy(false);
       if (event.payload.success) setNotice('文件已保存至下载文件夹。');
       else setError('下载未完成，请再次点击下载。');
@@ -117,19 +143,28 @@ export function Download({ href, children, iconLabel, disabled = false }: { href
       .catch(() => { if (active) setError('无法接收下载结果，请重新打开导出窗口。'); });
     return () => { active = false; stop?.(); clearTimeout(timer.current); };
   }, [native]);
-  useEffect(() => { setPrepared(null); setError(''); setNotice(''); setBusy(false); return () => { request.current?.abort(); request.current=null; downloadUrl.current=''; clearTimeout(timer.current); }; }, [href]);
-  useEffect(() => () => { if (prepared) URL.revokeObjectURL(prepared.url); }, [prepared]);
+  useEffect(() => { setError(''); setNotice(''); setBusy(false); return () => { request.current?.abort(); request.current=null; downloadUrl.current=''; clearTimeout(timer.current); }; }, [href]);
   function beginSave(url: string) {
     if (!native) return;
     downloadUrl.current = url; setBusy(true); setError(''); setNotice(''); clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => { downloadUrl.current = ''; setBusy(false); setError('未收到保存结果，请再次点击下载。'); }, 30000);
+    timer.current = window.setTimeout(() => { downloadUrl.current = ''; setBusy(false); setError('未收到保存结果，请再次点击下载。'); }, 180_000);
   }
   async function download() {
     if (request.current || downloadUrl.current) return;
-    const controller = new AbortController(); request.current = controller; setBusy(true); setPrepared(null); setError(''); setNotice('');
+    // Native and browser download managers stream same-origin WAVs with the session cookie.
+    if (/^\/api\/records\/[^/]+\/audio\/[^/?]+\?download=1$/.test(href)) {
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = '';
+      beginSave(link.href);
+      document.body.append(link); link.click(); link.remove();
+      if (!native) setNotice('录音已交给浏览器下载。');
+      return;
+    }
+    const controller = new AbortController(); request.current = controller; setBusy(true); setError(''); setNotice('');
     try {
       const file = await fetchDownload(href, controller.signal); if (controller.signal.aborted) return;
-      const url = URL.createObjectURL(file.blob); setPrepared({url,filename:file.filename});
+      const {url} = prepared.current=downloadBlob(file.blob,native);
       beginSave(url);
       const link = document.createElement('a'); link.href=url; link.download=file.filename; document.body.append(link); link.click(); link.remove();
       if (!native) setNotice('文件已准备。若未保存，请再次点击下载。');

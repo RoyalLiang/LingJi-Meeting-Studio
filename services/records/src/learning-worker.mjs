@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, writeFile, appendFile } from "node:fs/promises";
+import { mkdir, writeFile, open, rm, readdir, lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID, createHash } from "node:crypto";
@@ -11,6 +11,8 @@ import {
 import { emit, requireThat } from "../../../packages/records/src/record.mjs";
 import {
   loadReviewRound,
+  forgetReviewRecord,
+  forgetLearningScratch,
   trainingPlan,
   readJson,
   readLines,
@@ -52,6 +54,58 @@ async function writeLines(path, rows) {
     { mode: 0o600 },
   );
 }
+export async function purgeLearningRecord(repo,record) {
+  if(!repo.root||!record.owner)return;
+  const latest=await repo.get(record.id);
+  if(!latest || latest.kind!=='record' || latest.owner!==record.owner ||
+    (!latest.deleted && !(Date.parse(latest.deleteAt)<=Date.now())))return;
+  const id=trainingStateId(record.owner),state=await repo.get(id);
+  const workspace=trainingWorkspace(repo,record.owner);
+  const canPurgeTraining=state?.owner===record.owner&&state.kind==="learning-training";
+  const affected=row=>row?.records?.some(source=>source.id===record.id);
+  // Revoke an affected approval before any fallible filesystem work.
+  if(canPurgeTraining&&(affected(state)||state.history?.some(affected)))
+    await repo.change(id,current=>{
+      if(affected(current)||current.history?.some(item=>affected(item)&&item.round===current.parent)){
+        if(["running","queued"].includes(current.status)){
+          current.status="stale";delete current.fence;delete current.lease;
+        }
+        current.records=(current.records||[]).filter(source=>source.id!==record.id);
+      }
+      for(const item of current.history||[])if(affected(item)){
+        item.records=item.records.filter(source=>source.id!==record.id);
+        delete current.lastTrainedRound;
+      }
+    });
+  const safeDir=async path=>{
+    try{
+      const info=await lstat(path);
+      requireThat(info.isDirectory()&&!info.isSymbolicLink(),'learning_unsafe_workspace',409);
+      return true;
+    }catch(error){if(error.code==='ENOENT')return false;throw error;}
+  };
+  const local=learningWorkspace(repo,record.id);
+  if(await safeDir(join(repo.root,"learning"))&&await safeDir(local)){
+    // Only the generated single-meeting preparation workspace may be discarded.
+    // Retain any checkpoint or unrecognized nested folder for manual review.
+    const removePrepared=async dir=>{
+      for(const entry of await readdir(dir,{withFileTypes:true})){
+        const path=join(dir,entry.name);
+        if(entry.isDirectory()&&/^(?:rounds|r\d{3,6}|intake-r\d{3,6}|asr-r\d{3,6}|prelabel|dataset)$/.test(entry.name))await removePrepared(path);
+        else if(entry.isFile()&&/^(?:(?:manifest|records|registry|round-report|round|runtime-manifest|split-map)\.json|(?:adapter-predictions|annotation-results|asr-candidates|base-predictions|candidates|review-history|reviews-input|reviews|teacher|cases|train|dev|test|weak-test|review|label-audit|effective-reviews|asr-supervision)\.jsonl|bridge\.log)$/.test(entry.name))await rm(path,{force:true});
+      }
+    };
+    await removePrepared(local);
+  }
+  if(!canPurgeTraining||!await safeDir(join(repo.root,"learning-training"))||!await safeDir(workspace))return;
+  if(await safeDir(join(workspace,"rounds"))){
+    for(const entry of await readdir(join(workspace,"rounds"),{withFileTypes:true})){
+      if(!entry.isDirectory()||!/^r\d{3,6}$/.test(entry.name))continue;
+      await forgetReviewRecord(workspace,entry.name,record.id);
+    }
+  }
+  await forgetLearningScratch(workspace,record.id);
+}
 export async function learningBridge(options) {
   const {
     workspace,
@@ -82,28 +136,45 @@ export async function learningBridge(options) {
   if (sourceRoot) args.push("--source-root", sourceRoot);
   if (splitsFile) args.push("--splits-file", splitsFile);
   if (prepareOnly) args.push("--prepare-only");
-  const child = spawn(process.execPath, args, {
-    cwd: repoRoot,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const log = join(workspace, "worker-bridge.log");
-  for (const stream of [child.stdout, child.stderr])
-    stream.on("data", (bytes) =>
-      appendFile(log, bytes, { mode: 0o600 }).catch(() => {}),
-    );
-  await new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code) =>
-      code === 0
-        ? resolve()
-        : reject(
-            Object.assign(Error("learning_bridge_failed"), {
-              code: "learning_bridge_failed",
-            }),
-          ),
-    );
-  });
+  const log = await open(join(workspace, "worker-bridge.log"), "a", 0o600);
+  const detached = process.platform !== "win32";
+  let timer, force;
+  try {
+    const child = spawn(process.execPath, args, {
+      cwd: repoRoot, detached, stdio: ["ignore", log.fd, log.fd, "ipc"],
+    });
+    const stop = signal => {
+      if(!child.pid)return;
+      try { if(detached)process.kill(-child.pid,signal);else child.kill(signal); }
+      catch(error){ if(error.code!=="ESRCH")child.kill(signal); }
+    };
+    await new Promise((resolve, reject) => {
+      let timedOut = false;
+      timer = setTimeout(() => {
+        timedOut = true; stop("SIGTERM");
+        force = setTimeout(() => stop("SIGKILL"), 5000);
+      }, Math.min(options.timeoutMs || 5 * 3600000, 5 * 3600000));
+      child.once("error", reject);
+      child.once("exit", code => {
+        if(timedOut && detached)stop("SIGKILL");
+        if(code===0 && !timedOut)return resolve();
+        const reason=timedOut?"learning_bridge_timeout":"learning_bridge_failed";
+        reject(Object.assign(Error(reason), {code:reason}));
+      });
+    });
+  } finally {
+    clearTimeout(timer);clearTimeout(force);await log.close();
+  }
   return loadReviewRound(workspace, round);
+}
+function expireFinalLease(value) {
+  if(value?.status!=="running"||(value.lease||0)>Date.now()||(value.attempts||0)<3)return false;
+  value.status="failed";
+  value.error="learning_lease_expired";
+  delete value.fence;
+  delete value.lease;
+  delete value.retryAt;
+  return true;
 }
 export async function processLearningRecord(repo, id, providers = {}) {
   let claim;
@@ -111,6 +182,7 @@ export async function processLearningRecord(repo, id, providers = {}) {
     if (record.learning?.enabled === false) return;
     if (queueLearningReview(record, true)) emit(record, "learning.queued");
     const value = record.learning;
+    if (expireFinalLease(value)) { emit(record,"learning.failed"); return; }
     if (
       !current(record, value?.fingerprint) ||
       !["queued", "running", "failed"].includes(value.status) ||
@@ -193,6 +265,10 @@ export async function processLearningRecord(repo, id, providers = {}) {
       emit(record, "learning.failed");
     });
     return false;
+  } finally {
+    const latest=await repo.get(id);
+    if(!latest||latest.deleted||Date.parse(latest.deleteAt)<=Date.now())
+      await purgeLearningRecord(repo,{id,owner:claim.owner});
   }
 }
 export async function reviewLocation(repo, record, name) {
@@ -257,7 +333,7 @@ export async function trainingCorpus(repo, owner) {
       cache.set(key, await loadReviewRound(workspace, round));
     return cache.get(key);
   };
-  for (const record of await repo.list()) {
+  for (const record of await repo.list('record',owner)) {
     if (
       record.owner !== owner ||
       record.learning?.status !== "ready" ||
@@ -343,6 +419,7 @@ export async function trainingCorpus(repo, owner) {
             }
           : row;
       });
+    if (!selected.some(row=>row.reviewer && row.target && !["abstain","skip"].includes(row.target))) continue;
     cases.push(...selected);
     records.push(original);
     asr.push(...candidates.filter((row) => row.recordId === record.id));
@@ -352,8 +429,8 @@ export async function trainingCorpus(repo, owner) {
     };
     for (const row of selected)
       if (row.reviewer && row.target)
-        reviews.push(
-          Object.fromEntries(
+        reviews.push({recordId:record.id,
+          ...Object.fromEntries(
             [
               "sample_id",
               "input_hash",
@@ -363,13 +440,14 @@ export async function trainingCorpus(repo, owner) {
               "blindReview",
               "correctedText",
               "note",
+              "reviewedAt",
             ].map((key) => [
               key,
               row[key] ??
-                (key === "correctedText" || key === "note" ? "" : false),
+                (key === "correctedText" || key === "note" || key === "reviewedAt" ? "" : false),
             ]),
           ),
-        );
+        });
     sources.push({
       id: record.id,
       fingerprint: record.learning.fingerprint,
@@ -381,6 +459,7 @@ export async function trainingCorpus(repo, owner) {
     labels: plan.labels,
     sources,
     policy: "alpha-human-only-v1",
+    parent:state?.lastTrainedRound || null,
   });
   return {
     plan,
@@ -441,7 +520,10 @@ export async function processLearningTraining(repo, owner, providers = {}) {
       (state.status === "running" && (state.lease || 0) > Date.now())
     )
       return;
-    if ((state.attempts || 0) >= 3) return;
+    if (expireFinalLease(state)) return;
+    if ((state.attempts || 0) >= 3) {
+      state.status="failed"; state.error="learning_attempts_exhausted"; return;
+    }
     if (state.status === "running") {
       state.sequence++;
       state.round = "r" + String(state.sequence).padStart(3, "0");
@@ -453,15 +535,19 @@ export async function processLearningTraining(repo, owner, providers = {}) {
     claim = structuredClone(state);
   });
   if (!claim) return;
+  let inputBundle;
   try {
     const corpus = await trainingCorpus(repo, owner);
     requireThat(
       corpus.plan.planHash === claim.planHash,
       "learning_approval_changed",
     );
-    const workspace = trainingWorkspace(repo, owner),
-      inputBundle = join(workspace, "inputs", claim.round + "-" + claim.fence);
-    await mkdir(inputBundle, { recursive: true, mode: 0o700 });
+    const workspace = trainingWorkspace(repo, owner);
+    requireThat(/^r\d{3,6}$/.test(claim.round),"invalid_round",409);
+    await mkdir(join(workspace,"inputs"),{recursive:true,mode:0o700});
+    const fresh=join(workspace,"inputs",claim.round+"-"+claim.fence);
+    await mkdir(fresh,{mode:0o700});
+    inputBundle=fresh;
     await writeJson(join(inputBundle, "records.json"), {
       records: corpus.records,
     });
@@ -478,6 +564,9 @@ export async function processLearningTraining(repo, owner, providers = {}) {
     );
     await writeLines(join(inputBundle, "asr-candidates.jsonl"), corpus.asr);
     await writeLines(join(inputBundle, "reviews.jsonl"), corpus.reviews);
+    const active=await repo.get(id);
+    requireThat(active?.fence===claim.fence&&active.status==="running"&&
+      (active.lastTrainedRound||null)===(claim.parent||null),"learning_approval_changed",409);
     const result = await (providers.learningTraining || learningBridge)({
       ...learningServiceTarget(await readConfig(repo.root)),
       workspace,
@@ -501,10 +590,9 @@ export async function processLearningTraining(repo, owner, providers = {}) {
             planHash: claim.planHash,
             trained: result.report?.trained === true,
             completedAt: Date.now(),
-            completedAt: Date.now(),
           },
         ].slice(-20);
-        if (result.report?.trained) state.lastTrainedRound = claim.round;
+        if (result.report?.trained && result.report?.promotionAllowed === true) state.lastTrainedRound = claim.round;
       }
       delete state.fence;
       delete state.lease;
@@ -517,13 +605,26 @@ export async function processLearningTraining(repo, owner, providers = {}) {
       delete state.fence;
       delete state.lease;
     });
+  } finally {
+    if(inputBundle)await rm(inputBundle,{recursive:true,force:true});
+    for(const source of claim.records||[]){
+      const latest=await repo.get(source.id);
+      if(!latest||latest.deleted||Date.parse(latest.deleteAt)<=Date.now())
+        await purgeLearningRecord(repo,{id:source.id,owner});
+    }
   }
 }
 export async function runLearningCycle(repo, providers = {}) {
   if(repo.backend!=='sqlite' && !providers.learningPreparation)return;
   if (!providers.learningPreparation && !(await learningServiceFor(repo).check()).available) {
+    for(const job of await repo.listDueJobs("learning-training")){
+      if(job.status==="running" && job.attempts>=3)
+        await repo.change(job.id,state=>{expireFinalLease(state);});
+    }
     for(const metadata of await repo.listWork({lane:'learning',metadataOnly:true})){
       const candidate=await repo.get(metadata.id);if(!candidate)continue;
+      if(!candidate.deleted && candidate.learning?.status==='running' && candidate.learning.attempts>=3)
+        await repo.change(candidate.id,record=>{if(expireFinalLease(record.learning))emit(record,"learning.failed");});
       if(!candidate.deleted && ['queued','failed'].includes(candidate.learning?.status) && (candidate.learning.retryAt||0)<=Date.now())
         await repo.change(candidate.id,record=>{if(!record.deleted && ['queued','failed'].includes(record.learning?.status) && (record.learning.retryAt||0)<=Date.now())record.learning.retryAt=Date.now()+30000;});
     }

@@ -84,8 +84,15 @@ for (const protocol of ['chat-completions','responses']) {
     await request(path+'/screenshots','POST',{...frame,surface:'monitor'},400);
     await request(path+'/screenshots','POST',{...frame,sessionId:randomUUID()},409);
     await request(path+'/screenshots','POST',{...frame,jpeg:'invalid'},400);
+    const raw = Buffer.from(jpeg, 'base64');
+    const withoutScan = Buffer.concat([raw.subarray(0, raw.indexOf(Buffer.from([0xff,0xda]))), Buffer.from([0xff,0xd9])]);
+    await request(path+'/screenshots','POST',{...frame,jpeg:withoutScan.toString('base64')},400);
     const saves = await Promise.all([request(path+'/screenshots','POST',frame),request(path+'/screenshots','POST',frame)]);
-    assert.deepEqual(saves,[{count:1,full:false},{count:1,full:false}]);
+    assert.deepEqual(saves,[{count:1,full:false,accepted:true},{count:1,full:false,accepted:true}]);
+    const changed = Buffer.from(raw);
+    changed[changed.length - 5] ^= 1;
+    assert.deepEqual(await request(path+'/screenshots','POST',{...frame,jpeg:changed.toString('base64')}),
+      {count:1,full:false,accepted:false});
     const pcm = Buffer.alloc(32000,4);
     await request(path+'/audio','POST',{sessionId:source.sessionId,sourceId:source.id,epoch:source.epoch,
       sequence:0,sampleOffset:0,sampleCount:16000,sampleRate:16000,digest:digest(pcm),pcm:pcm.toString('base64')});
@@ -115,7 +122,7 @@ for (const protocol of ['chat-completions','responses']) {
     assert.equal((await app.repo.get(imageId)).jpeg,jpeg);
     await request(path,'DELETE');
     await runCycle(app.repo);
-    assert.deepEqual((await app.repo.get('meeting-screenshots:'+meeting.id)).frames,[]);
-      assert.equal((await app.repo.get(imageId)).jpeg,undefined);
+    assert.equal(await app.repo.get('meeting-screenshots:'+meeting.id),null);
+    assert.equal(await app.repo.get(imageId),null);
   });
 }

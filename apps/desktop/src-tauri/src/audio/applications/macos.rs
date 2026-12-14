@@ -15,6 +15,12 @@ fn info(pid:u32)->Option<libc::proc_bsdinfo>{
 fn target(pid:u32)->Option<Target>{let value=info(pid)?;if value.pbi_uid!=unsafe{libc::geteuid()}{return None;}Some(Target{pid,started:format!("{}{:06}",value.pbi_start_tvsec,value.pbi_start_tvusec)})}
 fn alive(selected:&Target)->Result<(),String>{if target(selected.pid).as_ref()!=Some(selected){return Err("所选应用已退出或重新启动，请重新选择应用。".into());}Ok(())}
 pub fn list()->Result<Applications,String>{
+ if !objc2::available!(macos = 14.2) {
+  return Ok(Applications { supported:false, applications:Vec::new(), reason:Some("按应用录音需要 macOS 14.2 或更高版本。".into()) });
+ }
+ objc2::rc::autoreleasepool(|_| list_supported())
+}
+fn list_supported()->Result<Applications,String>{
  let mut apps=BTreeMap::new();
  for app in NSWorkspace::sharedWorkspace().runningApplications().iter(){
   let pid=app.processIdentifier();if pid<=0||pid as u32==std::process::id()||app.activationPolicy()!=NSApplicationActivationPolicy::Regular {continue;}
@@ -48,6 +54,10 @@ fn numbers(ids:&[AudioObjectID])->Retained<NSArray<NSNumber>>{NSArray::from_reta
 pub struct Tap {selected:Target,description:Retained<CATapDescription>,tap:AudioObjectID,aggregate:AudioObjectID,ids:Vec<AudioObjectID>,checked:Instant}
 impl Tap {
  pub fn open(host:&cpal::Host,selected:Target)->Result<(cpal::Device,Self,String),String>{
+  if !objc2::available!(macos = 14.2) { return Err("按应用录音需要 macOS 14.2 或更高版本。".into()); }
+  objc2::rc::autoreleasepool(|_| Self::open_supported(host, selected))
+ }
+ fn open_supported(host:&cpal::Host,selected:Target)->Result<(cpal::Device,Self,String),String>{
   alive(&selected)?;let ids=descendants(&selected)?;
   let description=unsafe{CATapDescription::initStereoMixdownOfProcesses(CATapDescription::alloc(),&numbers(&ids))};
   unsafe{description.setPrivate(true);description.setExclusive(false);description.setMuteBehavior(CATapMuteBehavior::Unmuted);description.setName(&NSString::from_str("Lingji selected application"));}
@@ -56,13 +66,22 @@ impl Tap {
   let uid=format!("com.lingji.application.{}.{}",std::process::id(),guard.tap);
   let properties=create_audio_aggregate_device_properties(unsafe{guard.description.UUID().UUIDString()},&uid,"Lingji selected application");
   check(unsafe{AudioHardwareCreateAggregateDevice(&properties,NonNull::from(&mut guard.aggregate))})?;
-  let device=host.device_by_id(&cpal::DeviceId::new(cpal::HostId::CoreAudio,uid)).ok_or("无法打开所选应用音源，请播放应用声音后重试。")?;
-  let _=device.default_input_config().map_err(|_|"所选应用音频格式不可用，请播放声音后重试。")?;
+  let device_id = cpal::DeviceId::new(cpal::HostId::CoreAudio,uid);
+  let deadline = Instant::now() + Duration::from_millis(700);
+  let device = loop {
+   if let Some(device) = host.device_by_id(&device_id).filter(|device| device.default_input_config().is_ok()) { break device; }
+   if Instant::now() >= deadline { return Err("无法打开所选应用音源，请播放应用声音后重试。".into()); }
+   std::thread::sleep(Duration::from_millis(50));
+   alive(&guard.selected)?;
+  };
   let label=list()?.applications.into_iter().find(|app|app.id==guard.selected.id()).map(|app|app.label).unwrap_or_else(||"所选应用".into());
   Ok((device,guard,format!("应用声音 · {label}")))
  }
  pub fn refresh(&mut self)->Result<(),String>{
   if self.checked.elapsed()<Duration::from_secs(1){return Ok(());}self.checked=Instant::now();
+  objc2::rc::autoreleasepool(|_| self.refresh_processes())
+ }
+ fn refresh_processes(&mut self)->Result<(),String>{
   let ids=descendants(&self.selected)?;if ids==self.ids{return Ok(());}
   unsafe{self.description.setProcesses(&numbers(&ids));self.description.setExclusive(false);}
   let description=&*self.description as *const CATapDescription;

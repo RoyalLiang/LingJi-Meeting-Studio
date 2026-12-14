@@ -126,3 +126,15 @@ test('a lower observed context limit clamps the next actual native and JSON requ
   if(nativeTools){facts.contextLimit=4096;await bridge.models.completeSimple(bridge.model,{messages:[]});assert.equal(bodies[2][protocol==='responses'?'max_output_tokens':'max_completion_tokens'],2048);}
  }
 });
+
+test('independent model fact writers merge observations without stale reads',async t=>{
+ const {mkdtemp,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const {execFile}=await import('node:child_process'),{promisify}=await import('node:util');
+ const {readModelFacts,observeModelFacts}=await import('../services/records/src/model-facts.mjs');
+ const root=await mkdtemp(join(tmpdir(),'lingji-facts-lock-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const config={LLM_MODEL:'test'};await observeModelFacts(root,config,{contextLimit:64000});
+ const module=new URL('../services/records/src/model-facts.mjs',import.meta.url);
+ const script='import {observeModelFacts} from '+JSON.stringify(module.href)+';await observeModelFacts(process.argv[1],{LLM_MODEL:"test"},JSON.parse(process.argv[2]));';
+ await Promise.all([{contextLimit:16000},{contextLimit:32000},{reasoningUnsupported:true}].map(value=>promisify(execFile)(process.execPath,['--input-type=module','-e',script,root,JSON.stringify(value)])));
+ const facts=await readModelFacts(root,config);assert.equal(facts.contextLimit,16000);assert.equal(facts.reasoningUnsupported,true);
+});

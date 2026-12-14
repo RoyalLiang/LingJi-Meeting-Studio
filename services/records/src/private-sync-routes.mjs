@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
 import { DomainError, requireThat } from '../../../packages/records/src/record.mjs';
-import { SYNC_PAGE_BYTES } from './private-sync-store.mjs';
+import { SYNC_PAGE_BYTES, LARGE_SYNC_BYTES } from './private-sync-store.mjs';
 import { billingCatalog, billingQuote } from './account-billing.mjs';
 import { validAccountEnvelope } from './auth.mjs';
 
@@ -10,6 +10,16 @@ const validId = value => typeof value === 'string' && idPattern.test(value);
 const base64url = (value, min, max = min) => typeof value === 'string' && value.length >= min && value.length <= max && /^[\w-]+$/.test(value);
 const directFrameLimit = 24_000;
 const proofDigest = proof => createHash('sha256').update(proof).digest('hex');
+
+// Untrusted client data only selects a stored challenge. WebAuthn still verifies the signed response.
+function challengeSelector(response) {
+  const data = response?.response?.clientDataJSON;
+  if (!base64url(data, 1, 16384)) return null;
+  try {
+    const { challenge } = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+    return base64url(challenge, 1, 1024) ? challenge : null;
+  } catch { return null; }
+}
 
 function directIceConfig(env) {
   const urls = (value, stun) => {
@@ -75,6 +85,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
     else if (route.startsWith('pair/') || route === 'direct/ice') limit('private-sync-pair:' + user.id, 160, 'request_rate_limited');
     else limit('private-sync:' + user.id, 160);
     const audioStream = route === 'audio' || liveStream;
+    const large = route === 'delta-large';
     if (route.startsWith('passkey/')) limit('sync-passkey:' + owner, 24);
     if (route === 'mobile-session' && (method === 'GET' || method === 'POST')) {
       let expiresAt = auth.sessionExpiry(req);
@@ -135,19 +146,25 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       const account = user.accountEnvelope?.vault === vault?.id ? user.accountEnvelope : vault?.account;
       const hasPasskey = vault && (await store.credentials(owner)).length > 0;
       const emptyUpgrade = !user.opaqueRecord && vault && await store.emptyUpgradeAvailable(owner);
-      send(res, 200, { vault, account, legacy: !user.opaqueRecord, ...(hasPasskey ? { hasPasskey } : {}), ...(emptyUpgrade ? { emptyUpgrade } : {}), liveAudio: true, liveAudioV2: true });
+      send(res, 200, { vault, account, legacy: !user.opaqueRecord, ...(hasPasskey ? { hasPasskey } : {}), ...(emptyUpgrade ? { emptyUpgrade } : {}), liveAudio: true, liveAudioV2: true,
+        ...(url.searchParams.get('claims') === '1' ? {importClaims: true} : {}) });
+    } else if (route === 'import-claim' && method === 'POST') {
+      const { vault, item, finish = false, inspect = false } = await readBody(req, 512);
+      const device = req.headers['x-lingji-device-id'];
+      requireThat(validId(device) && validId(vault) && base64url(item, 43) && typeof finish === 'boolean' && typeof inspect === 'boolean' && !(inspect && finish), 'sync_invalid_recording', 400);
+      send(res, 200, await store.claimImport(owner, vault, item, device, finish, time(), inspect));
     } else if (route === 'vault' && method === 'PUT') {
       requireThat(!user.replacementVault, 'sync_vault_exists', 409);
       const { account, ...descriptor } = await readBody(req, 1024);
       requireThat(user.opaqueRecord ? validAccountEnvelope(account) : account === undefined, 'sync_invalid_envelope', 400);
       send(res, 201, { vault: await store.initialize(owner, { ...parseVault(descriptor), ...(account ? { account: keyEnvelope(account) } : {}) }) });
-    } else if ((route === 'delta' || audioStream) && method === 'GET') {
+    } else if ((route === 'delta' || audioStream || large) && method === 'GET') {
       const after = url.searchParams.get('after') ?? '0';
       const id = url.searchParams.get('vault');
       requireThat(validId(id) && /^\d{1,15}$/.test(after), 'sync_invalid_cursor', 400);
-      const result = audioStream
+      const result = audioStream || large
         ? await store.pullSubstream(owner, owner + ':' + route, id, Number(after))
-        : await store.pull(owner, id, Number(after));
+        : await store.pull(owner, id, Number(after), url.searchParams.get('extended') === '1');
       send(res, 200, audioStream && route !== 'live-receipts' && url.searchParams.get('sparse') === '1'
         ? { ...result, sparse: true } : result);
     } else if (audioStream && route !== 'live-receipts' && method === 'DELETE') {
@@ -157,15 +174,15 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       const id = url.searchParams.get('vault');
       requireThat(validId(id) && /^\d{1,15}$/.test(before) && (Number(before) > 0 || ops.length > 0), 'sync_invalid_cursor', 400);
       send(res, 200, await store.acknowledgeAudio(owner + ':' + route, id, Number(before), owner, ops));
-    } else if ((route === 'delta' || audioStream) && method === 'POST') {
-      const { vault, operations } = await readBody(req, SYNC_PAGE_BYTES);
-      requireThat(validId(vault) && Array.isArray(operations) && operations.length >= 1 && operations.length <= 64, 'sync_invalid_operations', 400);
+    } else if ((route === 'delta' || audioStream || large) && method === 'POST') {
+      const { vault, operations } = await readBody(req, large ? LARGE_SYNC_BYTES : SYNC_PAGE_BYTES);
+      requireThat(validId(vault) && Array.isArray(operations) && operations.length >= 1 && operations.length <= (large ? 1 : 64), 'sync_invalid_operations', 400);
       const batch = operations.map(operation => {
-        requireThat(validId(operation?.id) && base64url(operation?.nonce, 16) && base64url(operation?.body, 22, 256 * 1024), 'sync_invalid_operation', 400);
+        requireThat(validId(operation?.id) && base64url(operation?.nonce, 16) && base64url(operation?.body, 22, large ? LARGE_SYNC_BYTES - 1024 : 256 * 1024), 'sync_invalid_operation', 400);
         return { id: operation.id, nonce: operation.nonce, body: operation.body };
       });
       let stream = owner;
-      if (audioStream) {
+      if (audioStream || large) {
         const descriptor = await store.vault(owner);
         requireThat(descriptor?.id === vault, 'sync_vault_unavailable', 404);
         stream += ':' + route;
@@ -174,7 +191,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
           catch (error) { if (error?.code !== 'sync_vault_exists') throw error; }
         }
       }
-      send(res, 200, await store.push(stream, vault, batch, audioStream ? owner : undefined));
+      send(res, 200, await store.push(stream, vault, batch, audioStream || large ? owner : undefined));
     } else if (route === 'pair/start' && method === 'POST') {
       const { id, proof, direct = false } = await readBody(req, 1024);
       requireThat(validId(id) && base64url(proof, 43) && typeof direct === 'boolean', 'sync_invalid_pair', 400);
@@ -210,7 +227,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
     } else if (route === 'passkey/register/finish' && method === 'POST') {
       const { response, envelope } = await readBody(req, 64 * 1024);
       const sealed = keyEnvelope(envelope);
-      const challenge = await store.takeChallenge(owner, 'register', time());
+      const challenge = await store.takeChallenge(owner, 'register', time(), challengeSelector(response));
       requireThat(challenge, 'sync_challenge_expired', 409);
       const { verifyRegistrationResponse } = await webauthn();
       const result = await verify(() => verifyRegistrationResponse({
@@ -231,7 +248,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       send(res, 200, options);
     } else if (route === 'passkey/unlock/finish' && method === 'POST') {
       const { response } = await readBody(req, 32 * 1024);
-      const challenge = await store.takeChallenge(owner, 'unlock', time());
+      const challenge = await store.takeChallenge(owner, 'unlock', time(), challengeSelector(response));
       requireThat(challenge, 'sync_challenge_expired', 409);
       const credential = (await store.credentials(owner)).find(item => item.id === response?.id);
       requireThat(credential, 'sync_webauthn_verification_failed', 400);

@@ -13,6 +13,17 @@ function harness(indexedDB=new IDBFactory(),api=async()=>{},sessionStorage){
 }
 const chunk=(sourceId='mic',sequence=0,extra={})=>({sessionId:'s',sourceId,epoch:'e',sequence,sampleOffset:sequence*1600,sampleCount:1600,sampleRate:16000,digest:'a'.repeat(64),pcm:'AA==',...extra});
 async function legacy(indexedDB){await new Promise((resolve,reject)=>{const open=indexedDB.open('meeting-studio-audio',1);open.onupgradeneeded=()=>{open.result.createObjectStore('chunks',{keyPath:'key'});open.result.createObjectStore('manifests',{keyPath:'key'});};open.onsuccess=()=>{const db=open.result,tx=db.transaction(['chunks','manifests'],'readwrite');tx.objectStore('chunks').put({key:'r:mic:e:0',recordId:'r',chunk:chunk(),bytes:3200,createdAt:1});tx.objectStore('manifests').put({key:'r:mic',recordId:'r',sourceId:'mic',epoch:'e',lastSequence:0});tx.oncomplete=()=>{db.close();resolve();};};open.onerror=()=>reject(open.error);});}
+test('a pending native chunk prevents a later direct upload from overtaking it', async () => {
+  const sent=[];
+  const h=harness(new IDBFactory(),async (_path,_method,item)=>sent.push(item.sequence));
+  h.setLocalQueueBackend(true);h.setQueueRecords(['r']);
+  await h.enqueue('r',chunk('mic',0));
+  await h.persistNativeChunk('r',chunk('mic',1));
+  assert.deepEqual(sent,[]);
+  await Promise.all(Array.from({length:50},()=>h.drainQueue()));
+  assert.deepEqual(sent,[0,1]);
+  assert.equal(await h.pendingCount(),0);
+});
 test('v1 migration preserves pending payloads, recovery, exact byte cap and duplicate accounting',async()=>{
   const indexedDB=new IDBFactory();await legacy(indexedDB);const h=harness(indexedDB);h.setQueueRecords(['r']);
   assert.equal(await h.pendingCount(),1);assert.equal((await h.queueStats()).bytes,3200);assert.equal((await h.localManifests('r'))[0].lastSequence,0);

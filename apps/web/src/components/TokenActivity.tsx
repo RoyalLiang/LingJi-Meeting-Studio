@@ -1,4 +1,4 @@
-import {memo,useId,useMemo,useState,type CSSProperties} from 'react';
+import {memo,useMemo,useState,type CSSProperties} from 'react';
 import './TokenActivity.css';
 
 type Day={day:string;minutesTokens:number|null;usageIncomplete:boolean};
@@ -6,7 +6,7 @@ const compact=new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigi
 const value=(day:Day)=>day.minutesTokens===null||day.usageIncomplete&&!day.minutesTokens?'— Tokens':`${compact.format(day.minutesTokens)}${day.usageIncomplete?'+':''} Tokens`;
 
 export const TokenActivity=memo(function TokenActivity({days}:{days:Day[];defaultExpanded?:boolean}){
-  const [selected,setSelected]=useState(''),[hovered,setHovered]=useState(''),id=useId();
+  const [selected,setSelected]=useState(''),[hovered,setHovered]=useState('');
 
   const visibleDays=days;
   const {offset,columns,levels,monthPositions}=useMemo(()=>{
@@ -31,21 +31,9 @@ export const TokenActivity=memo(function TokenActivity({days}:{days:Day[];defaul
     return {offset,columns,levels,monthPositions};
   },[visibleDays]);
 
-  if(!visibleDays.length)return null;
   const latestDay=visibleDays[visibleDays.length-1];
   const selectedDay=visibleDays.find(day=>day.day===selected)||latestDay;
-  const hoveredDay=hovered?visibleDays.find(day=>day.day===hovered):undefined;
-  const current=hoveredDay||selectedDay;
-
-  return <section className="token-activity" data-range="year" data-mode="year" aria-label="近一年 Token 活动">
-    <header>
-      <h2>Token 活动</h2>
-      <output id={id} className="token-activity-readout" aria-live="polite" aria-atomic="true">
-        <time dateTime={current.day}>{current.day}</time>
-        <strong>{value(current)}</strong>
-      </output>
-    </header>
-
+  const matrix=useMemo(()=>(
     <div className="token-activity-bento" data-mode="year">
       <div className="token-activity-matrix-col">
         <div className="token-activity-shell">
@@ -62,7 +50,6 @@ export const TokenActivity=memo(function TokenActivity({days}:{days:Day[];defaul
                 data-level={day.minutesTokens===null||day.usageIncomplete&&!day.minutesTokens?'unknown':day.minutesTokens===0?0:levels.get(day.minutesTokens)}
                 data-selected={selectedDay.day===day.day}
                 aria-label={`${day.day}，${value(day)}`}
-                aria-describedby={id}
                 tabIndex={selectedDay.day===day.day?0:-1}
                 onPointerEnter={()=>setHovered(day.day)}
                 onClick={()=>setSelected(day.day)}
@@ -84,5 +71,20 @@ export const TokenActivity=memo(function TokenActivity({days}:{days:Day[];defaul
         </div>
       </div>
     </div>
+  ),[columns,monthPositions,offset,levels,visibleDays,selectedDay]);
+  if(!visibleDays.length)return null;
+  const hoveredDay=hovered?visibleDays.find(day=>day.day===hovered):undefined;
+  const current=hoveredDay||selectedDay;
+
+  return <section className="token-activity" data-range="year" data-mode="year" aria-label="近一年 Token 活动">
+    <header>
+      <h2>Token 活动</h2>
+      <span className="token-activity-readout" aria-hidden="true">
+        <time dateTime={current.day}>{current.day}</time>
+        <strong>{value(current)}</strong>
+      </span>
+    </header>
+
+    {matrix}
   </section>;
 });

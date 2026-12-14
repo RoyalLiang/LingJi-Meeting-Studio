@@ -43,7 +43,7 @@ export class DirectUnavailableError extends Error {}
 export function isDirectUnavailable(failure: unknown) {
   return failure instanceof DirectUnavailableError
     || failure instanceof DOMException && failure.name === 'TimeoutError'
-    || failure instanceof ApiError && (failure.status === 0 || failure.code === 'sync_pair_unavailable');
+    || failure instanceof ApiError && ([0, 502, 503, 504].includes(failure.status) || failure.code === 'sync_pair_unavailable');
 }
 
 function pending<T>(source: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -116,7 +116,7 @@ async function postSdp(room: Room, vault: Vault, root: Uint8Array<ArrayBuffer>, 
   try { await exchange(room, signal, { step, data }); }
   catch (failure) {
     signal.throwIfAborted();
-    if (!(failure instanceof ApiError) || failure.status !== 0) throw failure;
+    if (!(failure instanceof ApiError) || ![0, 502, 503, 504].includes(failure.status)) throw failure;
     await exchange(room, signal, { step, data });
   }
 }
@@ -132,7 +132,7 @@ async function waitSdp(room: Room, vault: Vault, root: Uint8Array<ArrayBuffer>, 
         finally { bytes.fill(0); }
       }
     } catch (failure) {
-      if (!(failure instanceof ApiError) || failure.status !== 0) throw failure;
+      if (!(failure instanceof ApiError) || ![0, 502, 503, 504].includes(failure.status)) throw failure;
     }
     const delay = attempt < 6 ? 350 : attempt < 14 ? 700 : 1250;
     await pending(new Promise(resolve => setTimeout(resolve, delay)), signal);
@@ -195,7 +195,7 @@ async function gather(peer: RTCPeerConnection, description: RTCSessionDescriptio
         clearTimeout(settleTimer);
         if (peer.iceGatheringState === 'complete') { resolve(); return; }
         const delay = usesIceServers
-          ? (hasPublic ? 260 : hasAny ? Math.max(260, 350 - (Date.now() - startedAt)) : null)
+          ? (hasPublic ? 260 : hasAny ? Math.max(260, 3500 - (Date.now() - startedAt)) : null)
           : (hasHost ? 260 : null);
         if (delay !== null) settleTimer = setTimeout(resolve, delay);
       };
@@ -292,7 +292,7 @@ async function connect(room: Room, signal: AbortSignal) {
   const { iceServers } = await api<{ iceServers: RTCIceServer[] }>('/private-sync/direct/ice', 'POST', room, timeout(signal, 5000))
     .catch(failure => {
       signal.throwIfAborted();
-      if (failure instanceof ApiError && (failure.status === 0 || failure.code === 'not_found')) return { iceServers: [] };
+      if (failure instanceof ApiError && ([0, 502, 503, 504].includes(failure.status) || failure.code === 'not_found')) return { iceServers: [] };
       throw failure;
     });
   signal.throwIfAborted();
@@ -409,8 +409,19 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
   }
 }
 
+// A failed ICE exchange must be retryable by the same guest without unlocking the room to another browser.
+const guestProofs = new Map<string, { proof: string; expires: number }>();
+function guestRoom(id: string): Room {
+  const now = Date.now();
+  for (const [key, entry] of guestProofs) if (entry.expires <= now) guestProofs.delete(key);
+  const proof = guestProofs.get(id)?.proof ?? newPairSecret();
+  guestProofs.set(id, { proof, expires: now + 5 * 60_000 });
+  if (guestProofs.size > 8) guestProofs.delete(guestProofs.keys().next().value!);
+  return { id, proof };
+}
+
 export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, code: string, signal: AbortSignal, progress: Progress) {
-  const room = {id: await roomId(vault, root, code), proof: newPairSecret()};
+  const room = guestRoom(await roomId(vault, root, code));
   let next = 0;
   for (let step = 1; step <= 7; step += 2) {
     const link = await connect(room, signal);
