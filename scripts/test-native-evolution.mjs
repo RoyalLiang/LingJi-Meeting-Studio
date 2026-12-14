@@ -48,6 +48,7 @@ try {
   assert.ok(record.sources.slice(2).every(source=>source.timelineOffsetMs>=Math.floor(firstEnd)),'resumed sources must follow the produced native tail');
   const receipt={...result,scope:'isolated compiled Tauri + bundled Node + real file/SQLite transport; synthetic OS source; no physical device',platform:process.platform,totalSamples,exactStoredChunkDigests:true,contiguousFences:true,resumeTimelinePreserved:true};
   if (process.argv[2]) { const target=resolve(process.argv[2]);await mkdir(dirname(target),{recursive:true});await writeFile(target,JSON.stringify(receipt,null,2)+'\n'); }
+  if (process.env.TTS_NATIVE_EVOLUTION_TRACE === '1') console.error(log);
   console.log(JSON.stringify(receipt));
 } catch (error) {
   failure = error;

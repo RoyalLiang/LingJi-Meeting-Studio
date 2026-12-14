@@ -290,6 +290,10 @@ fn client_status(
     theme: Option<String>,
 ) -> Result<(), String> {
     authorize(&window, &state)?;
+    #[cfg(feature = "smoke-test")]
+    if recording_trace() {
+        eprintln!("[renderer-status] auth={} capture={} busy={} recording={}", report.authenticated, report.capture, report.busy, report.recording);
+    }
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     let authenticated = report.authenticated; state.resident.authenticated(authenticated);
     let controls_ready = !report.busy && ((report.capture == "recording" && report.recording) || (report.capture == "paused" && !report.recording));
@@ -319,6 +323,8 @@ fn menu_has_pending(state: &Client) -> bool {
 async fn client_ready(window: WebviewWindow, state: State<'_, Client>) -> Result<(), String> {
     authorize(&window, &state)?;
     state.resident.ready();
+    #[cfg(feature = "smoke-test")]
+    if recording_trace() { eprintln!("[renderer-ready]"); }
     #[cfg(target_os="macos")]
     if !cfg!(feature = "app-store") { preview_updates::finish_handoff(window.app_handle()); }
     // A failed prewarm is retried before a recording can hide the main window.
@@ -334,6 +340,12 @@ async fn client_probe(
     result: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     authorize(&window, &state)?;
+    if recording_trace() {
+        if let Some(message) = result.get("rendererTrace").and_then(|value| value.as_str()) {
+            eprintln!("[renderer-js] {}", message.chars().filter(|ch| !ch.is_control()).take(180).collect::<String>());
+            return Ok(serde_json::Value::Null);
+        }
+    }
     if let Some(action) = result.get("residentAction").and_then(|value| value.as_str()) {
         match action {
             "close" => window.close().map_err(|e| e.to_string())?,
@@ -646,6 +658,11 @@ fn main() {
         });
 }
 
+#[cfg(feature = "smoke-test")]
+fn recording_trace() -> bool {
+    std::env::var("TTS_NATIVE_EVOLUTION_PROBE").as_deref() == Ok("1")
+}
+
 fn create_main_window(app: &tauri::AppHandle) -> Result<WebviewWindow, String> {
     let state = app.state::<Client>();
     let origin = state.origin.clone();
@@ -661,7 +678,17 @@ fn create_main_window(app: &tauri::AppHandle) -> Result<WebviewWindow, String> {
             let builder = tauri::WebviewWindowBuilder::new(app, "main", WebviewUrl::External(startup_url.parse().map_err(|error: url::ParseError| error.to_string())?))
                 .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
                 .title("聆记 · Meeting Studio").inner_size(1280.0, 900.0).min_inner_size(760.0, 600.0)
-                .on_navigation(move |url| proxy::allow_main_navigation(url, &client_origin, page_loaded.load(std::sync::atomic::Ordering::Acquire), nav_handle.state::<Client>().captures.active() || nav_handle.state::<Client>().updates.gate.installing()))
+                .on_navigation(move |url| {
+                    let loaded = page_loaded.load(std::sync::atomic::Ordering::Acquire);
+                    let state = nav_handle.state::<Client>();
+                    let locked = state.captures.active() || state.updates.gate.installing();
+                    let allowed = proxy::allow_main_navigation(url, &client_origin, loaded, locked);
+                    #[cfg(feature = "smoke-test")]
+                    if recording_trace() {
+                        eprintln!("[renderer-nav] allowed={allowed} loaded={loaded} locked={locked} root={} query={}", url.path() == "/", url.query().is_some());
+                    }
+                    allowed
+                })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .on_download(|window, event| {
                     let state = window.state::<Client>();
@@ -685,7 +712,24 @@ fn create_main_window(app: &tauri::AppHandle) -> Result<WebviewWindow, String> {
                         _ => false,
                     }
                 });
+            #[cfg(feature = "smoke-test")]
+            let builder = if recording_trace() {
+                builder.initialization_script(r#"
+                    (() => {
+                      const send = message => window.__TAURI_INTERNALS__?.invoke('client_probe', {
+                        result: { rendererTrace: String(message).replace(/https?:\/\/\S+|[0-9a-f]{24,}/ig, '[redacted]').slice(0, 180) }
+                      }).catch(() => {});
+                      addEventListener('error', event => send(event.error || event.message || 'resource load error'));
+                      addEventListener('unhandledrejection', event => send(event.reason));
+                    })();
+                "#)
+            } else { builder };
             let builder = builder.on_page_load(move |window, payload| {
+                #[cfg(feature = "smoke-test")]
+                if recording_trace() {
+                    let finished = payload.event() == tauri::webview::PageLoadEvent::Finished;
+                    eprintln!("[renderer-load] finished={finished} root={} query={}", payload.url().path() == "/", payload.url().query().is_some());
+                }
                 if payload.event() == tauri::webview::PageLoadEvent::Finished && payload.url().origin().ascii_serialization() == loaded_origin {
                     navigation_loaded.store(true, std::sync::atomic::Ordering::Release);
                 }

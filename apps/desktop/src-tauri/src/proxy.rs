@@ -216,12 +216,17 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
             return error(StatusCode::FORBIDDEN, "invalid_origin");
         }
     }
+    #[cfg(feature = "smoke-test")]
+    let trace = crate::recording_trace();
     if request.method() == "GET"
         && request.uri().path() == "/"
         && request.uri().query().is_some_and(|query| query.starts_with("clientKey="))
     {
         let ticket = request.uri().query().and_then(|query| query.strip_prefix("clientKey=")).unwrap_or("");
-        if !proxy.redeem(ticket) { return error(StatusCode::FORBIDDEN, "invalid_ticket"); }
+        let accepted = proxy.redeem(ticket);
+        #[cfg(feature = "smoke-test")]
+        if trace { eprintln!("[renderer-proxy] ticket accepted={accepted}"); }
+        if !accepted { return error(StatusCode::FORBIDDEN, "invalid_ticket"); }
         return Response::builder()
             .status(StatusCode::SEE_OTHER)
             .header(header::LOCATION, "/")
@@ -249,6 +254,11 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
                 .find_map(|cookie| cookie.strip_prefix(&prefix))
         })
         .is_some_and(|value| bool::from(value.as_bytes().ct_eq(proxy.secret.as_bytes())));
+    #[cfg(feature = "smoke-test")]
+    if trace && (request.uri().path() == "/" || request.uri().path() == "/api/bootstrap" || !authenticated) {
+        eprintln!("[renderer-proxy] root={} bootstrap={} cookie-present={} authenticated={authenticated}",
+            request.uri().path() == "/", request.uri().path() == "/api/bootstrap", request.headers().contains_key(header::COOKIE));
+    }
     if !authenticated {
         return error(StatusCode::FORBIDDEN, "client_session_required");
     }
@@ -278,6 +288,8 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
             Ok(r) => r,
             Err(_) => return error(StatusCode::BAD_GATEWAY, "service_unavailable"),
         };
+        #[cfg(feature = "smoke-test")]
+        if trace && parts.uri.path() == "/api/bootstrap" { eprintln!("[renderer-bootstrap] {}", upstream.status().as_u16()); }
         if upstream.status().is_redirection() {
             return error(StatusCode::BAD_GATEWAY, "upstream_redirect_rejected");
         }
