@@ -16,8 +16,8 @@ const checksum = (owner, key, data) => createHash('sha256').update(owner).update
 // A phone durably assigns counters to a single upload page before sending.
 // A later counter is proof that an earlier response was saved locally. Keep
 // the last full page for retries (including split batches), reject older
-// counters instead of treating them as fresh audio. Legacy clients have no
-// such proof and keep the exact historical receipt path.
+// counters instead of treating them as fresh audio. The window is separate
+// from exact UUID receipts, which also cover older pages and restored queues.
 export async function orderedAudioUpload(run, conn, owner, { sender, first }, operations) {
   requireThat(uuid.test(sender) && Number.isSafeInteger(first) && first > 0 &&
     Number.isSafeInteger(first + operations.length) && operations.length > 0 && operations.length <= 64,

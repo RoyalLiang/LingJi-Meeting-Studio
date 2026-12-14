@@ -120,6 +120,15 @@ export class ClientUpdates {
     await this.dependencies.invoke('update_activity', { activity, autoDownload: this.dependencies.preferences().autoDownload });
     return updateBlockReason(activity);
   }
+  nextTickDelay(now: number): number | null {
+    const preferences = this.dependencies.preferences();
+    if (this.status.phase === 'disabled' || !preferences.autoCheck) return null;
+    const deadline = preferences.autoDownload && this.status.phase === 'available'
+      ? Math.min(this.nextCheck, this.nextDownload) : this.nextCheck;
+    // Preserve the startup grace period. Never spin on a busy operation
+    // and bound a delay even if the system clock has moved backwards.
+    return Math.min(6 * 60 * 60 * 1000, Math.max(10_000, deadline - now));
+  }
   async tick(now: number) {
     if (this.operating || this.status.phase === 'disabled') return;
     const preferences = this.dependencies.preferences();
@@ -127,7 +136,7 @@ export class ClientUpdates {
       this.nextCheck = now + 6 * 60 * 60 * 1000; await this.check();
       if (this.status.error) this.nextCheck = now + 15 * 60 * 1000;
     }
-    if (preferences.autoDownload && this.status.phase === 'available' && now >= this.nextDownload) {
+    if (this.dependencies.preferences().autoDownload && this.status.phase === 'available' && now >= this.nextDownload) {
       this.nextDownload = now + 15 * 60 * 1000;
       await this.download();
     }

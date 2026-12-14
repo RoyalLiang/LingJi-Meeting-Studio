@@ -12,6 +12,10 @@ import android.media.MediaRecorder;
 import android.media.audiofx.NoiseSuppressor;
 import android.os.PowerManager;
 import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Base64;
 
 import java.io.File;
@@ -34,6 +38,7 @@ final class NativeMicrophone {
     private final Object pauseMonitor = new Object();
     private volatile boolean retired;
     private volatile boolean ownsFile;
+    private StructStat identity;
     private volatile long available;
     private volatile double level;
     private volatile boolean failed, silenced;
@@ -64,8 +69,13 @@ final class NativeMicrophone {
         for (File candidate : files) {
             // Only this process creates these names. This runs before the
             // first allocation, so no current staging file is a candidate.
-            if (candidate.getName().matches("[.]meeting-[0-9]+[.]pending") && candidate.isFile()
-                    && candidate.length() <= MeetingCipher.HEADER) candidate.delete();
+            if (!candidate.getName().matches("[.]meeting-[0-9]+[.]pending")) continue;
+            // File.length() also returns zero when stat fails. Never treat an
+            // unreadable file or a symbolic link as a known empty header.
+            try {
+                StructStat stat = Os.lstat(candidate.getPath());
+                if (OsConstants.S_ISREG(stat.st_mode) && stat.st_size <= MeetingCipher.HEADER) candidate.delete();
+            } catch (ErrnoException ignored) { /* Preserve unverified files. */ }
         }
     }
 
@@ -152,9 +162,11 @@ final class NativeMicrophone {
     }
 
     String restore() {
-        long length = MeetingCipher.length(file);
         if (Files.notExists(file.toPath()) || MeetingCipher.incompleteHeader(file)) return "missing";
-        if (!file.isFile() || !file.canRead()) return "error";
+        try { identity = Os.lstat(file.getPath()); }
+        catch (ErrnoException failure) { return "error"; }
+        if (!OsConstants.S_ISREG(identity.st_mode) || !file.canRead()) return "error";
+        long length = MeetingCipher.length(file);
         boolean isManual = file.getName().endsWith(ManualSpool.EXTENSION);
         if (isManual || file.getName().endsWith(MeetingCipher.EXTENSION)) {
             try {
@@ -167,7 +179,7 @@ final class NativeMicrophone {
             } catch (MeetingCipher.InvalidHeader failure) { return "damaged"; }
             catch (IOException failure) { return "locked"; }
         }
-        if (length > WAV_LIMIT + 1) return "error";
+        if (length > WAV_LIMIT + 1 || !samePath()) return "error";
         available = length & ~1L; // A torn last sample does not invalidate the whole recording.
         ownsFile = done = ready = true;
         return status();
@@ -245,6 +257,8 @@ final class NativeMicrophone {
         try {
             opened = new FileOutputStream(stagedHeader, true);
             if (opened.getChannel().size() != cipher.header.length) throw new IOException("Incomplete meeting header");
+            try { identity = Os.fstat(opened.getFD()); }
+            catch (ErrnoException failure) { throw new IOException("Recording identity unavailable", failure); }
             // A same-directory move uses rename on Android. Serialize the
             // no-replace check across all writers in this app process.
             synchronized (NativeMicrophone.class) {
@@ -422,7 +436,14 @@ final class NativeMicrophone {
         }
         byte[] bytes = new byte[size];
         try {
-            if (reader == null) reader = new RandomAccessFile(file, "r");
+            if (reader == null) {
+                RandomAccessFile opened = new RandomAccessFile(file, "r");
+                try {
+                    if (!sameFile(Os.fstat(opened.getFD()))) return "error";
+                    reader = opened;
+                } catch (ErrnoException failure) { return "error"; }
+                finally { if (reader == null) opened.close(); }
+            }
             if (manual != null) manual.read(reader, offset, bytes);
             else if (cipher != null) cipher.read(reader, offset, bytes);
             else {
@@ -459,7 +480,7 @@ final class NativeMicrophone {
     }
 
     synchronized boolean releaseMeeting(long bytes) {
-        if (owner == null || !done || !readToEnd || bytes != available || bytes != (MeetingCipher.length(file) & ~1L)) return false;
+        if (owner == null || !done || !readToEnd || retired || bytes != available || bytes != (MeetingCipher.length(file) & ~1L)) return false;
         return release();
     }
 
@@ -469,12 +490,26 @@ final class NativeMicrophone {
         return release();
     }
 
+    // A late receipt must never unlink a different recording, even if its
+    // name and byte count match and the old descriptor still reads to EOF.
+    private boolean sameFile(StructStat current) {
+        return identity != null && OsConstants.S_ISREG(current.st_mode)
+            && identity.st_dev == current.st_dev && identity.st_ino == current.st_ino;
+    }
+
+    private boolean samePath() {
+        try { return sameFile(Os.lstat(file.getPath())); }
+        catch (ErrnoException failure) { return false; }
+    }
+
     synchronized boolean release() {
         if (!done) return false;
         if (!ownsFile) return Files.notExists(file.toPath());
         // Android permits unlinking an open file. If cleanup fails the user
         // must still be able to reattach and read it in this process.
-        if (!Files.notExists(file.toPath()) && (!file.isFile() || !file.delete())) return false;
+        synchronized (NativeMicrophone.class) {
+            if (!Files.notExists(file.toPath()) && (!samePath() || !file.delete())) return false;
+        }
         closeReader();
         return true;
     }

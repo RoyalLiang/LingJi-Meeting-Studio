@@ -156,7 +156,7 @@ impl Updates {
         let mut state = self.state.lock().unwrap();
         std::mem::replace(&mut state.auto_download, enabled) != enabled
     }
-    pub fn menu(&self, native_active: bool) -> crate::menu_status::UpdatePresentation {
+    pub fn menu(&self, native_active: bool, renderer_fresh: bool) -> crate::menu_status::UpdatePresentation {
         let state = self.state.lock().unwrap();
         let prepared = prepared_download(
             &state.status,
@@ -179,7 +179,9 @@ impl Updates {
             &state.status.phase,
             self.preview_channel || (self.endpoint.is_some() && self.pubkey.is_some()),
             state.operating,
-            self.gate.fresh(),
+            // Normal renderer reports suffice for checking/download preferences.
+            // Installation always requires the independent 4 s queue report.
+            self.gate.fresh() || (state.status.phase != "ready" && renderer_fresh),
             state.auto_download,
             prepared,
             self.gate.reason(native_active),
@@ -535,13 +537,24 @@ impl Updates {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn ordinary_renderer_heartbeat_never_refreshes_install_permission() {
+        let updates = super::Updates::for_package("0.3.30".into(), std::env::temp_dir(), true, Ok(false));
+        assert!(!updates.menu(false, false).check);
+        let idle = updates.menu(false, true);
+        assert!(idle.check && idle.background && !idle.install);
+        updates.state.lock().unwrap().status.phase = "ready".into();
+        let stale = updates.menu(false, true);
+        assert!(!stale.check && !stale.install);
+        assert!(updates.gate.install(false).is_err());
+    }
+    #[test]
     fn unknown_package_identity_cannot_enable_an_external_installer() {
         let updates = super::Updates::for_package("0.3.30".into(), std::env::temp_dir(), true, Err(5));
         assert_eq!(updates.status().phase, "disabled");
         assert_eq!(updates.status().channel, "unknown");
         assert!(updates.status().error.unwrap().contains("5"));
         assert!(updates.operation().is_err());
-        assert!(!updates.menu(false).check);
+        assert!(!updates.menu(false, true).check);
     }
     #[test]
     fn packaged_apps_reject_installer_updates_even_for_preview_builds() {
@@ -549,7 +562,7 @@ mod tests {
         assert_eq!(updates.status().phase, "disabled");
         assert_eq!(updates.status().channel, if cfg!(all(target_os = "macos", feature = "app-store")) { "app-store" } else { "msix" });
         assert!(updates.operation().is_err());
-        let menu = updates.menu(false);
+        let menu = updates.menu(false, true);
         assert!(!menu.check && !menu.background && !menu.install);
         assert_eq!(menu.check_label, "通过安装渠道更新");
     }

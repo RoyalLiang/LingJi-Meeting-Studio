@@ -112,3 +112,66 @@ test('deferring a damaged meeting preserves the verified saved prefix and does n
   assert.equal(deferNativeMeeting(key, saved.id), false);
   assert.ok(items.has(key));
 });
+
+test('a finalized manual receipt survives a lost release, and a conflicting finalization rolls back playback metadata', async () => {
+  await import('fake-indexeddb/auto');
+  const {outputFiles} = await build({stdin: {
+    contents: ['mobile-library', 'vault'].map(file => 'export * from "./apps/web/src/sync/'+file+'";').join('\n'),
+    resolveDir: process.cwd(), loader: 'ts',
+  }, write:false, bundle:true, format:'esm'});
+  const lib = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64'));
+  const {vault, root} = await lib.createVault();
+  const manual = {id: crypto.randomUUID(), at: 150, delivery:'held'};
+  const entry = {...manual, seconds: 1, title: 'final', marks: [1]};
+  const frames = [32000, 34].map(length => ({codec:'pcm', length, bytes: new Uint8Array(length).fill(35)}));
+  await lib.updateManualHandle(vault.id, manual);
+  await lib.appendRecordingFrames(vault, root, entry, 0, frames, 0);
+  assert.equal((await lib.manualRecordingHandle(vault.id)).offset, 0);
+  assert.equal(await lib.completedManualSamples(vault, root, entry.id), 0);
+  await lib.finishMobileRecording(vault, root, entry, 16017);
+  await lib.updateManualHandle(vault.id, manual);
+  const completed = {...manual, sequence: 2, offset: 16017, marks: []};
+  assert.deepEqual(await lib.manualRecordingHandle(vault.id), completed);
+  assert.equal(await lib.verifyMobilePrefix(vault, root, entry.id, 2, 16017), true);
+  await assert.rejects(lib.verifyMobilePrefix(vault, new Uint8Array(32), entry.id, 2, 16017), /资料库/);
+  await assert.rejects(lib.verifyMobilePrefix(vault, new Uint8Array(32), entry.id, 0, 0), /资料库/);
+  for (const samples of [-1, 0, 1.5, Number.NaN, 16000, 0x80000000]) {
+    await assert.rejects(lib.finishMobileRecording(vault, root, {...entry, title:'wrong length'}, samples));
+  }
+  await assert.rejects(lib.finishMobileRecording(vault, root, {...entry, id: crypto.randomUUID()}, 16017));
+  assert.deepEqual(await lib.manualRecordingHandle(vault.id), completed);
+  const entries = await lib.mobileRecordings(vault, root);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].title, entry.title);
+  assert.deepEqual(entries[0].marks, [1]);
+  await lib.updateManualHandle(vault.id, manual, true);
+  assert.equal(await lib.manualRecordingHandle(vault.id), null);
+  assert.equal(await lib.completedManualSamples(vault, root, entry.id), 16017);
+  await assert.rejects(lib.completedManualSamples(vault, new Uint8Array(32), entry.id), /资料库/);
+  assert.equal(await lib.completedManualSamples((await lib.createVault()).vault, root, entry.id), 0);
+  assert.equal((await lib.mobilePlayback(vault, root, entry.id)).size, 32034 + 44);
+  await lib.deleteMobileRecording(vault, entry.id);
+  assert.equal(await lib.completedManualSamples(vault, root, entry.id), 0);
+  await lib.finishMobileRecording(vault, root, entry);
+  assert.equal(await lib.completedManualSamples(vault, root, entry.id), 0);
+});
+
+test('native discovery is bound to both the unlocked key and vault, with no adoption of unclaimed files', async () => {
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL('../apps/web/src/sync/native-recording-checkpoint.ts', import.meta.url))],
+    write: false, bundle: true, format: 'esm',
+  });
+  const { nativeRecordingOwner, discoveredManual } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64'));
+  const id = crypto.randomUUID(), root = crypto.getRandomValues(new Uint8Array(32));
+  const token = await nativeRecordingOwner('a', root);
+  assert.equal(await nativeRecordingOwner('a', root.slice()), token);
+  await assert.rejects(nativeRecordingOwner('a', new Uint8Array(0)), /解锁/);
+  const reply = 'native-found:' + token + ':' + id + ':150:held-legacy';
+  assert.deepEqual(discoveredManual(token, reply), {id, at:150, delivery:'held-legacy', sequence:0, offset:0, marks:[]});
+  for (const other of ['', await nativeRecordingOwner('b', root), await nativeRecordingOwner('a', new Uint8Array(32))]) {
+    assert.equal(discoveredManual(other, reply), null);
+  }
+  for (const invalid of [reply+':', reply.replace(id, 'unclaimed'), reply.replace('held-legacy','bogus'), reply.replace(':150:',':-1:')]) {
+    assert.equal(discoveredManual(token, invalid), null);
+  }
+});

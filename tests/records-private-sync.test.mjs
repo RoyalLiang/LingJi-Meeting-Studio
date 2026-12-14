@@ -2041,7 +2041,7 @@ test('gather waits for a delayed TURN relay after an early STUN candidate',async
   finally{clearTimeout(timer);}
 });
 
-test('direct ICE credentials are room-scoped and stable across reconnects', async t => {
+test('direct ICE credentials retain their room and role across renewal', async t => {
   const secret = randomBytes(32).toString('hex');
   const stun = 'stun:stun.example.test:3478, stun:[2001:db8::1]:3478';
   const turn = 'turn:turn.example.test:3478?transport=udp, turns:turn.example.test:443?transport=tcp';
@@ -2066,6 +2066,10 @@ test('direct ICE credentials are room-scoped and stable across reconnects', asyn
   assert.equal((await ice(request, room)).status, 401);
   assert.equal((await ice(stranger, guest)).status, 404);
   assert.equal((await ice(owner, { ...guest, id: randomUUID() })).status, 404);
+  // Issuance rounds the expiry up to a whole second. Hold that second
+  // for the exact retry, then advance the clock for a real renewal.
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const issued = await ice(owner, guest);
   assert.equal(issued.status, 200);
   assert.deepEqual(await ice(owner, guest), issued);
@@ -2076,8 +2080,17 @@ test('direct ICE credentials are room-scoped and stable across reconnects', asyn
   assert.equal(credential.credential, createHmac('sha1', secret).update(credential.username).digest('base64'));
   const host = await ice(owner, room);
   assert.notEqual(host.data.iceServers[1].username, credential.username);
-  const expires = Number(credential.username.split(':')[0]);
+  const [expiration, identity] = credential.username.split(':');
+  const expires = Number(expiration);
   assert.ok(expires > Date.now() / 1000 + 890 && expires <= Date.now() / 1000 + 901);
+  now += 2000;
+  const renewed = await ice(owner, guest);
+  assert.equal(renewed.status, 200);
+  const [stunAgain, turnAgain] = renewed.data.iceServers;
+  assert.deepEqual(stunAgain, discovery);
+  assert.deepEqual(turnAgain.urls, credential.urls);
+  assert.equal(turnAgain.username, `${expires+2}:${identity}`);
+  assert.equal(turnAgain.credential, createHmac('sha1', secret).update(turnAgain.username).digest('base64'));
   assert.equal((await exchange(guest, 1, 'x'.repeat(12_000))).status, 200);
   assert.equal((await exchange(room, 2, 'y'.repeat(12_000))).status, 200);
   const reissued = Number((await ice(owner, guest)).data.iceServers[1].username.split(':')[0]);

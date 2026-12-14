@@ -51,7 +51,20 @@ public final class MeetingPublicationTest {
         File file = NativeMicrophone.meetingFile(context, owner, id);
         NativeMicrophone first = new NativeMicrophone(context, id, owner);
         NativeMicrophone second = new NativeMicrophone(context, id, owner);
-        first.prepareMeeting();
+        File directory = context.getNoBackupFilesDir();
+        File header = File.createTempFile(".meeting-", ".pending", directory);
+        File unknown = File.createTempFile(".meeting-", ".pending", directory);
+        File foreign = File.createTempFile(".unrelated-", ".pending", directory);
+        try {
+            Files.write(header.toPath(), new byte[MeetingCipher.HEADER]);
+            Files.write(unknown.toPath(), new byte[MeetingCipher.HEADER + 1]);
+            first.prepareMeeting();
+            check(!header.exists() && unknown.isFile() && foreign.isFile(), "sweep only unpublished, empty headers");
+        } finally {
+            Files.deleteIfExists(header.toPath());
+            Files.deleteIfExists(unknown.toPath());
+            Files.deleteIfExists(foreign.toPath());
+        }
         second.prepareMeeting();
         check(!file.exists() && NativeMicrophone.findMeeting(context, owner) == null, "unpublished headers");
         try (NativeMicrophone.MeetingWriter writer = first.new MeetingWriter()) {
@@ -69,7 +82,22 @@ public final class MeetingPublicationTest {
         NativeMicrophone recovered = new NativeMicrophone(context, id, owner);
         check(recovered.restore().startsWith("status:8000:"), "valid winner");
         check(android.util.Base64.decode(recovered.read(0), 0).length == MeetingCipher.FRAME, "decrypt winner");
-        check("end".equals(recovered.read(MeetingCipher.FRAME)) && recovered.releaseMeeting(MeetingCipher.FRAME), "release");
+        check("end".equals(recovered.read(MeetingCipher.FRAME)), "meeting EOF");
+        rejectReplacement(file, recovered, MeetingCipher.FRAME, true);
+        check(recovered.releaseMeeting(MeetingCipher.FRAME), "release");
+    }
+
+    private static void rejectReplacement(File file, NativeMicrophone capture, int bytes, boolean meeting) throws IOException {
+        File saved = new File(file.getParentFile(), file.getName() + ".test");
+        Files.move(file.toPath(), saved.toPath());
+        try {
+            Files.copy(saved.toPath(), file.toPath());
+            boolean released = meeting ? capture.releaseMeeting(bytes) : capture.releaseManual(bytes);
+            check(!released && file.isFile(), "late receipt must not unlink a replacement");
+        } finally {
+            Files.deleteIfExists(file.toPath());
+            Files.move(saved.toPath(), file.toPath());
+        }
     }
 
     // Exercise listener callbacks without granting notification access,
@@ -154,6 +182,7 @@ public final class MeetingPublicationTest {
         check(Arrays.equals(android.util.Base64.decode(restored.read(288000, true), 0), Arrays.copyOfRange(pcm, 288000, pcm.length)), "short tail");
         check(!restored.releaseManual(pcm.length) && file.isFile(), "manual reject before EOF");
         check("interrupted".equals(restored.read(pcm.length)), "torn record signalled");
+        rejectReplacement(file, restored, pcm.length, false);
         check(!restored.releaseManual(pcm.length - 2) && file.isFile(), "manual wrong end");
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(file, true)) { out.write(0); }
         check(!restored.releaseManual(pcm.length) && file.isFile(), "manual changed after EOF");

@@ -263,20 +263,49 @@ export async function queueLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>
   return queueLiveFrames(vault, root, id, title, [frame], legacy, hold);
 }
 
+const phoneFinish = (vault: Vault, lane: string, id: string) => [vault.id, 'phone-finish', lane, id];
+
 export async function queueLiveFrames(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, title: string,
   frames: MobileFrame[], legacy: boolean, hold: boolean, key?: CryptoKey, localReady?: Promise<void>) {
-  const lane = (hold ? 'held-' : '') + (legacy ? 'phone' : 'phone-v2');
+  const protocol = legacy ? 'phone' : 'phone-v2';
+  const lane = (hold ? 'held-' : '') + protocol;
   const operations = await Promise.all(frames.map(frame => encodeLiveFrame(vault, root, id, title, frame, legacy, key)));
   // Prepare envelopes alongside local encryption. Never expose an outbox
   // frame until the local playback transaction has durably committed.
   if (localReady) await localReady;
-  await change(['live-outbox'], tx => {
+  await change(['live-outbox', 'live-cursor'], tx => {
     const store = tx.objectStore('live-outbox');
-    frames.forEach((frame, i) => {
-      const index = [vault.id, lane, id, frame.sequence];
-      const prior = store.getKey(index);
-      prior.onsuccess = () => { if (prior.result === undefined) store.add(operations[i], index); };
-    });
+    // Once finish is durable, native cleanup can still be interrupted. Keep
+    // the end sequence across route changes and ACKs, never a second payload.
+    const receipts = tx.objectStore('live-cursor');
+    const marker = phoneFinish(vault, protocol, id);
+    const last = receipts.get(marker);
+    const append = () => {
+      frames.forEach((frame, i) => {
+        const index = [vault.id, lane, id, frame.sequence];
+        const prior = store.getKey(index);
+        prior.onsuccess = () => {
+          if (prior.result !== undefined) return;
+          store.add(operations[i], index);
+          if (frame.kind === 'finish') receipts.add(frame.sequence, marker);
+        };
+      });
+    };
+    last.onsuccess = () => {
+      const end = last.result;
+      if (end === undefined) { append(); return; }
+      if (!Number.isSafeInteger(end) || frames.some(frame =>
+        frame.kind === 'finish' ? frame.sequence !== end : frame.sequence >= end)) {
+        tx.abort();
+        return;
+      }
+      // An interrupted direct queue can still be repaired while its final
+      // packet is held. Once handed off, a retry must not recreate that lane.
+      if (hold && frames.some(frame => frame.kind === 'pcm')) {
+        const pending = store.getKey([vault.id, lane, id, end]);
+        pending.onsuccess = () => { if (pending.result !== undefined) append(); };
+      }
+    };
   });
 }
 
@@ -323,45 +352,125 @@ export function hasPendingPhoneAudio(vault: Vault, id: string) {
   return hasPhoneAudio(vault, id, ['held-phone', 'held-phone-v2', 'phone', 'phone-v2']);
 }
 
-export async function heldAudio(vault: Vault, id: string, sequence: number) {
+// Jump to the next recording, even for hour-long queues. A missing library
+// row is not proof of delivery, so this inventory is strictly read-only.
+export async function unmatchedPhoneAudio(vault: Vault, saved: ReadonlySet<string>) {
+  const db = await database();
+  const store = db.transaction('live-outbox').objectStore('live-outbox');
+  const ids = new Set<string>();
+  await Promise.all(['held-phone', 'held-phone-v2', 'phone', 'phone-v2'].map(lane => new Promise<void>((resolve, reject) => {
+    const prefix = [vault.id, lane];
+    const scan = store.openKeyCursor(IDBKeyRange.bound(prefix, [...prefix, []]));
+    scan.onerror = () => reject(scan.error);
+    scan.onsuccess = () => {
+      const row = scan.result;
+      if (!row) return resolve();
+      const [, , id, sequence] = row.key as IDBValidKey[];
+      if (typeof id !== 'string' || typeof sequence !== 'number') { row.continue(); return; }
+      if (!saved.has(id)) ids.add(id);
+      row.continue([...prefix, id, []]);
+    };
+  })));
+  return ids.size;
+}
+
+export async function heldAudio(vault: Vault, id: string, sequence: number, v2?: boolean) {
   const store = (await database()).transaction('live-outbox').objectStore('live-outbox');
   const [current, legacy] = await Promise.all([
-    request<EncryptedOperation | undefined>(store.get([vault.id, 'held-phone-v2', id, sequence])),
-    request<EncryptedOperation | undefined>(store.get([vault.id, 'held-phone', id, sequence])),
+    v2 === false ? undefined : request<EncryptedOperation | undefined>(store.get([vault.id, 'held-phone-v2', id, sequence])),
+    v2 === true ? undefined : request<EncryptedOperation | undefined>(store.get([vault.id, 'held-phone', id, sequence])),
   ]);
   return current ? { operation: current, v2: true } : legacy ? { operation: legacy, v2: false } : undefined;
 }
 
 export async function releaseHeldAudio(vault: Vault, id: string,
-  action: { fallback: true; v2: boolean } | { fallback: false; v2: boolean; sequence: number; operationId: string }) {
-  await change(['live-outbox'], tx => {
+  action: { fallback: true; v2: boolean; root?: Uint8Array<ArrayBuffer>; signal?: AbortSignal }
+    | { fallback: false; v2: boolean; sequence: number; operationId: string; operation?: EncryptedOperation }) {
+  const same = (a: EncryptedOperation, b: EncryptedOperation) =>
+    uuid.test(a?.id) && a.id === b.id && typeof a.nonce === 'string' && a.nonce === b.nonce &&
+      typeof a.body === 'string' && a.body === b.body;
+  const lane = action.v2 ? 'phone-v2' : 'phone';
+  const start = [vault.id, 'held-' + lane, id];
+  const range = IDBKeyRange.bound(start, [...start, []]);
+  let finish: { sequence: number; operation: EncryptedOperation } | undefined;
+  if (action.fallback && action.root) {
+    // Older installations have no end marker. Authenticate their last
+    // packet before switching routes, then recheck it in the transaction.
+    action.signal?.throwIfAborted();
+    const db = await database();
+    const last = await request(db.transaction('live-outbox').objectStore('live-outbox').openCursor(range, 'prev'));
+    if (!last) return false;
+    const frame = await openLiveAudio(vault, action.root, last.value, action.v2);
+    if (frame.kind === 'pcm') frame.pcm.bytes.fill(0);
+    if (frame.kind !== 'finish' || frame.id !== id || frame.sequence !== (last.key as IDBValidKey[])[3]) {
+      throw new Error('直传录音未完整保存，已保留手机上的片段');
+    }
+    finish = { sequence: frame.sequence, operation: last.value };
+    action.signal?.throwIfAborted();
+  }
+  let conflict = false;
+  await change(['live-outbox', 'live-cursor'], tx => {
     const store = tx.objectStore('live-outbox');
-    const lane = action.v2 ? 'phone-v2' : 'phone';
-    const start = [vault.id, 'held-' + lane, id];
-    const range = IDBKeyRange.bound(start, [...start, []]);
     if (!action.fallback) {
       // A late final receipt cannot release a replacement or another protocol.
       const last = store.openCursor(range, 'prev');
       last.onsuccess = () => {
         const row = last.result;
-        if (!row || (row.key as IDBValidKey[])[3] !== action.sequence || row.value.id !== action.operationId) {
+        if (!row || (row.key as IDBValidKey[])[3] !== action.sequence || row.value.id !== action.operationId ||
+            (action.operation && !same(row.value, action.operation))) {
           tx.abort();
           return;
         }
+        // A validated receipt can also close a pre-marker direct queue.
+        tx.objectStore('live-cursor').put(action.sequence, phoneFinish(vault, lane, id));
         store.delete(range);
       };
       return;
     }
+    let expected = 0;
+    const cloud = [vault.id, lane, id];
+    const prior = store.getKey(IDBKeyRange.bound(cloud, [...cloud, []]));
     const scan = store.openCursor(range);
     scan.onsuccess = () => {
+      if (action.signal?.aborted) { tx.abort(); return; }
       const row = scan.result;
-      if (!row) return;
-      const target = [vault.id, lane, id, (row.key as IDBValidKey[])[3]];
-      store.put(row.value, target);
-      row.delete();
-      row.continue();
+      if (!row) {
+        if (finish) {
+          if (expected !== finish.sequence + 1) { tx.abort(); return; }
+          tx.objectStore('live-cursor').put(finish.sequence, phoneFinish(vault, lane, id));
+        }
+        return;
+      }
+      const sequence = (row.key as IDBValidKey[])[3];
+      if (finish && (sequence !== expected++ || (sequence === finish.sequence && !same(row.value, finish.operation)))) {
+        tx.abort();
+        return;
+      }
+      const target = [...cloud, sequence];
+      const packet = row.value;
+      if (prior.result === undefined) {
+        store.add(packet, target);
+        row.delete();
+        row.continue();
+        return;
+      }
+      const existing = store.get(target);
+      existing.onsuccess = () => {
+        if (existing.result === undefined) store.add(packet, target);
+        else if (!same(existing.result, packet)) {
+          conflict = true;
+          tx.abort();
+          return;
+        }
+        row.delete();
+        row.continue();
+      };
     };
+  }).catch(error => {
+    if (conflict) throw new Error('加密同步队列中已有不同的录音片段，两份录音均已保留');
+    throw error;
   });
+  return true;
 }
 
 type UploadPage = { sender: string; first: number; keys: IDBValidKey[]; operations: EncryptedOperation[] };

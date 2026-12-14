@@ -77,7 +77,10 @@ fn activation(selected:&Target)->Result<IAudioClient,String>{
  let mut result=HRESULT(0);let mut interface=None;unsafe{operation.GetActivateResult(&mut result,&mut interface)}.map_err(|_|"应用音频初始化失败，请重试。")?;result.ok().map_err(|_|"无法接入所选应用声音，请检查应用是否仍在运行。")?;
  interface.ok_or("所选应用音频不可用，请重新选择应用。")?.cast().map_err(|_|"所选应用音频不可用，请重新选择应用。".into())
 }
-fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:Arc<AtomicBool>,armed:Arc<AtomicBool>,rebuild:&AtomicBool,cancel:&AtomicBool,mut wake:Option<Arc<AudioEvent>>,ready:SyncSender<Result<String,String>>)->Result<(),String>{
+fn recoverable_invalidation(code:HRESULT, active:bool, stopping:bool)->bool{
+ active && !stopping && matches!(code, AUDCLNT_E_DEVICE_INVALIDATED | AUDCLNT_E_RESOURCES_INVALIDATED)
+}
+fn run(selected:Target,sender:&InputSender,error:Arc<Mutex<Option<String>>>,stop:Arc<AtomicBool>,armed:Arc<AtomicBool>,rebuild:&AtomicBool,cancel:&AtomicBool,mut wake:Option<Arc<AudioEvent>>,ready:SyncSender<Result<String,String>>)->Result<(),String>{
  let _com=Com::open()?;let process=Process::open(selected.pid)?;
  if process.target(selected.pid)?!=selected||!process.active(){return Err("所选应用已退出或重新启动，请重新选择应用。".into());}
  let label=process.label().ok_or("无法确认所选应用，请重新选择。")?;if !selectable(&label){return Err("此进程承载多个应用，请选择具体会议应用或明确选择系统所有应用。".into());}
@@ -107,7 +110,11 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
  client.started = true;
  ready.send(Ok(format!("应用声音 · {label}"))).map_err(|_|"应用音频接入已取消。")?;
  let interrupted = |failure: windows::core::Error| {
-  if failure.code() == AUDCLNT_E_DEVICE_INVALIDATED && process.active() {
+  // Suspension and endpoint replacement can invalidate the session's
+  // resources without invalidating the physical device. Never reopen a
+  // cancelled client or hide a failed tail drain behind a rebuild.
+  if recoverable_invalidation(failure.code(), process.active(),
+    stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire)) {
    rebuild.store(true, Ordering::Release);
   }
   "应用声音读取中断，请重新接入此音源。"
@@ -145,7 +152,7 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
     let mut left = count as usize * 2;
     while left != 0 {
      let size = left.min(65_536);
-     super::super::enqueue_samples(&sender, std::iter::repeat_n(0.0, size), &error, &stop);
+     super::super::enqueue_samples(sender, std::iter::repeat_n(0.0, size), &error, &stop);
      left -= size;
     }
    } else {
@@ -153,7 +160,7 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
     let input = unsafe { std::slice::from_raw_parts(data, count as usize * 4) };
     for block in input.chunks(65_536 * 2) {
      let samples = block.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0);
-     super::super::enqueue_samples(&sender, samples, &error, &stop);
+     super::super::enqueue_samples(sender, samples, &error, &stop);
     }
    }
   }
@@ -198,7 +205,9 @@ pub(in crate::audio) fn open(selected:Target,error:Arc<Mutex<Option<String>>>,st
  let wake_worker = wake.clone();
  let worker=std::thread::Builder::new().name("lingji-application-audio".into()).spawn(move||{
   let _endpoint = endpoint;
-  let result = run(selected,sender,error.clone(),worker_stop.clone(),armed,&rebuild,&cancelled,wake_worker,ready.clone());
+  // Keep the sender alive until the specific failure or rebuild is
+  // published. Otherwise the consumer may race us and report only EOF.
+  let result = run(selected,&sender,error.clone(),worker_stop.clone(),armed,&rebuild,&cancelled,wake_worker,ready.clone());
   if let Err(message) = result {
    if rebuild.load(Ordering::Acquire) && !worker_stop.load(Ordering::Acquire) { return; }
    let _ = ready.try_send(Err(message.clone()));
@@ -214,6 +223,15 @@ pub(in crate::audio) fn open(selected:Target,error:Arc<Mutex<Option<String>>>,st
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test]
+ fn device_and_session_invalidation_require_a_live_non_stopping_owner(){
+  for code in [AUDCLNT_E_DEVICE_INVALIDATED,AUDCLNT_E_RESOURCES_INVALIDATED] {
+   assert!(recoverable_invalidation(code,true,false));
+   assert!(!recoverable_invalidation(code,false,false));
+   assert!(!recoverable_invalidation(code,true,true));
+  }
+  assert!(!recoverable_invalidation(AUDCLNT_E_OUT_OF_ORDER,true,false));
+ }
  #[test]
  fn shared_desktop_hosts_are_not_presented_as_a_single_application(){
   for name in ["explorer","ApplicationFrameHost","RuntimeBroker","dwm"]{assert!(!selectable(name));}
@@ -254,7 +272,7 @@ mod tests {
  fn a_stale_creation_time_is_rejected_before_audio_activation(){
   let pid=std::process::id();let process=Process::open(pid).unwrap();let current=process.target(pid).unwrap();assert!(process.active());assert_eq!(process.target(pid).unwrap(),current);
   let stale=Target{pid,started:format!("{}0",current.started)};let (sender,_)=super::super::super::raw_input_channel();let (ready,_)=mpsc::sync_channel(1);
-  let result=run(stale,sender,Arc::new(Mutex::new(None)),Arc::new(AtomicBool::new(false)),Arc::new(AtomicBool::new(false)),&AtomicBool::new(false),&AtomicBool::new(false),None,ready);
+  let result=run(stale,&sender,Arc::new(Mutex::new(None)),Arc::new(AtomicBool::new(false)),Arc::new(AtomicBool::new(false)),&AtomicBool::new(false),&AtomicBool::new(false),None,ready);
   assert!(result.unwrap_err().contains("重新选择"));
  }
 }

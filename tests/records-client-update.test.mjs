@@ -107,6 +107,23 @@ test('automatic check does not imply automatic download/install and backoff avoi
   h.activity(idle); await h.engine.tick(63_000); assert.equal(h.calls.filter(([name]) => name === 'update_install').length, 0);
 });
 
+test('the updater sleeps until its next deadline and manual or disabled policies disarm it', async () => {
+  const h = engineFixture();
+  assert.equal(h.engine.nextTickDelay(0), 10_000);
+  await h.engine.tick(0);
+  assert.equal(h.engine.nextTickDelay(30_000), 6 * 60 * 60 * 1000 - 30_000);
+  h.preferences(preferencesForPolicy('background'));
+  assert.equal(h.engine.nextTickDelay(30_000), 10_000);
+  await h.engine.tick(30_000);
+  h.engine.apply({ ...h.engine.status, phase: 'available', error: 'network interrupted' });
+  assert.equal(h.engine.nextTickDelay(30_000), 15 * 60 * 1000);
+  h.preferences(preferencesForPolicy('manual'));
+  assert.equal(h.engine.nextTickDelay(30_000), null);
+  h.preferences(preferencesForPolicy('check'));
+  h.engine.apply({ ...h.engine.status, phase: 'disabled' });
+  assert.equal(h.engine.nextTickDelay(30_000), null);
+});
+
 test('failed automatic downloads retry after backoff without waiting six hours', async () => {
   let now = 0, attempts = 0;
   const h = engineFixture(); h.preferences(preferencesForPolicy('background'));

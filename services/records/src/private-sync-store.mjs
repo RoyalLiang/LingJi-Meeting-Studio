@@ -87,10 +87,6 @@ export async function createPrivateSyncStore({ root, pool }) {
       await run(conn, `CREATE TABLE IF NOT EXISTS sync_audio_receipt_pages (
         owner TEXT NOT NULL, first_op TEXT ${pool ? 'COLLATE "C"' : ''} NOT NULL,
         entries BYTEA NOT NULL, PRIMARY KEY(owner,first_op))`);
-      if (pool) await run(conn, 'ALTER TABLE sync_delta ADD COLUMN IF NOT EXISTS numbered INTEGER');
-      else if (!(await run(conn, 'PRAGMA table_info(sync_delta)')).some(column => column.name === 'numbered')) {
-        await run(conn, 'ALTER TABLE sync_delta ADD COLUMN numbered INTEGER');
-      }
       if (pool) {
         await run(conn, 'ALTER TABLE sync_delta ADD COLUMN IF NOT EXISTS payload_bytes BIGINT');
       } else if (!(await run(conn, 'PRAGMA table_info(sync_delta)')).some(column => column.name === 'payload_bytes')) {
@@ -122,7 +118,7 @@ export async function createPrivateSyncStore({ root, pool }) {
       ), eligible AS (
         SELECT seq, COALESCE(SUM(bytes) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS earlier_bytes FROM page
       )
-        SELECT delta.seq,delta.op,delta.data,delta.numbered FROM eligible JOIN sync_delta AS delta ON delta.owner=$1 AND delta.seq=eligible.seq
+        SELECT delta.seq,delta.op,delta.data FROM eligible JOIN sync_delta AS delta ON delta.owner=$1 AND delta.seq=eligible.seq
         WHERE eligible.earlier_bytes<$4 ORDER BY delta.seq`, [owner, checkpoint?.acknowledged || 0, PAGE_OPERATIONS, needed - reclaimed]);
       if (!rows.length) break;
       const params = [owner];
@@ -130,11 +126,12 @@ export async function createPrivateSyncStore({ root, pool }) {
 
       for (const row of rows) {
         reclaimed += Buffer.byteLength(row.data);
-        if (row.numbered === 1) continue;
         params.push(row.op, row.seq, fingerprint(row.data));
         values.push(`($1,$${params.length - 2},$${params.length - 1},$${params.length})`);
       }
-      // Numbered senders have a retry window. Legacy operations need exact historical fingerprints.
+      // The sender window proves progress for a numbered client, but old
+      // pages and restored queues can still resend an operation by UUID.
+      // Keep its exact sequence and fingerprint regardless of upload mode.
       if (values.length) await run(conn, `INSERT INTO sync_audio_retired_ops(owner,op,seq,fingerprint) VALUES ${values.join(',')}`, params);
       retired += values.length;
       const seqs = rows.map(row => row.seq);
@@ -326,9 +323,9 @@ export async function createPrivateSyncStore({ root, pool }) {
           const values = inserts.slice(offset, offset + PAGE_OPERATIONS).map(([id, operation]) => {
             const i = params.length;
             params.push(operation.seq, id, operation.data, Buffer.byteLength(operation.data));
-            return `($1,$${i+1},$${i+2},$${i+3},$${i+4},${ordered ? 1 : 'NULL'})`;
+            return `($1,$${i+1},$${i+2},$${i+3},$${i+4})`;
           });
-          await run(conn, 'INSERT INTO sync_delta(owner,seq,op,data,payload_bytes,numbered) VALUES ' + values.join(','), params);
+          await run(conn, 'INSERT INTO sync_delta(owner,seq,op,data,payload_bytes) VALUES ' + values.join(','), params);
         }
         await run(conn, 'UPDATE sync_vaults SET head=$2,bytes=$3 WHERE owner=$1', [owner, head, bytes]);
         return { acknowledgements };

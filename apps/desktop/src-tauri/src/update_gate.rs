@@ -70,6 +70,11 @@ impl Gate {
         state.generation += 1;
         Ok(CapturePermit(self.clone()))
     }
+    #[cfg(any(target_os = "macos", test))]
+    pub fn can_throttle(&self, native_active: bool) -> bool {
+        let state = self.0.lock().unwrap();
+        !native_active && state.starting == 0 && !state.installing
+    }
     pub fn installing(&self) -> bool {
         self.0.lock().unwrap().installing
     }
@@ -164,6 +169,19 @@ mod tests {
             authenticated: true,
             ..Default::default()
         }
+    }
+    #[test]
+    fn renderer_idle_never_throttles_a_start_capture_or_install() {
+        let gate = Gate::default();
+        gate.report(idle());
+        let start = gate.capture().unwrap();
+        assert!(!gate.can_throttle(false));
+        drop(start);
+        assert!(!gate.can_throttle(true));
+        let install = gate.install(false).unwrap();
+        assert!(!gate.can_throttle(false));
+        drop(install);
+        assert!(gate.can_throttle(false));
     }
     #[test]
     fn repeated_idle_reports_renew_the_gate_without_waking_the_menu() {

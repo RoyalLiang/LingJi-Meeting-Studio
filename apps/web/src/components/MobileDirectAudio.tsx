@@ -43,7 +43,7 @@ export function MobileDirectSend({ vault, secret, entry, online, cloud }: Accoun
     try {
       if (direct) {
         try {
-          await sendDirectAudio(vault, root, entry.id, code.trim(), signal, setNotice);
+          await sendDirectAudio(vault, root, entry.id, code.trim(), signal, setNotice, v2);
           if (!signal.aborted) setAvailable(false);
           return;
         } catch (failure) {
@@ -56,7 +56,14 @@ export function MobileDirectSend({ vault, secret, entry, online, cloud }: Accoun
         setNotice('当前服务不支持这条录音的加密同步，已保留在手机，可重新直传');
         return;
       }
-      await releaseHeldAudio(vault, entry.id, { fallback: true, v2 });
+      const queued = await releaseHeldAudio(vault, entry.id, { fallback: true, v2, root, signal });
+      if (queued === false) {
+        if (!signal.aborted) {
+          setAvailable(false);
+          setNotice('直传队列已变更，请重新打开会议查看同步状态');
+        }
+        return;
+      }
       dispatchEvent(new Event('lingji:live-audio-ready'));
       if (!signal.aborted) {
         setAvailable(false);

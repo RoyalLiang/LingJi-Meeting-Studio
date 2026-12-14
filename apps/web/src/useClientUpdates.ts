@@ -29,18 +29,33 @@ export function useClientUpdates(activity: Omit<UpdateActivity, 'queueBusy' | 'p
     void listen<UpdateStatus>('client-update-state', event => { if (live) engine.apply(event.payload); }).then(attach);
     void listen<string>('client-menu-action', event => { if (live) void engine.menuAction(event.payload).catch(error => engine.apply({ ...engine.status, error: String(error) })); }).then(attach);
     void engine.initialize().catch(error => engine.apply({ ...engine.status, phase: 'error', error: String(error) }));
-    const initial = window.setTimeout(() => { void engine.tick(Date.now()); }, 10_000);
-    const timer = window.setInterval(() => { void engine.tick(Date.now()); }, 30_000);
-    const online = () => { void engine.preferencesChanged(Date.now()); }; addEventListener('online', online);
-    return () => { live = false; listeners.forEach(stop => stop()); clearTimeout(initial); clearInterval(timer); removeEventListener('online', online); controller.current = null; document.getElementById('root')?.removeAttribute('inert'); };
+    return () => { live = false; listeners.forEach(stop => stop()); controller.current = null; document.getElementById('root')?.removeAttribute('inert'); };
   }, []);
+  useEffect(() => {
+    const engine = controller.current;
+    if (!engine || !settings.autoCheck || status.phase === 'disabled') return;
+    let live = true, timer: number | undefined;
+    const schedule = () => {
+      if (!live) return;
+      clearTimeout(timer);
+      const delay = engine.nextTickDelay(Date.now());
+      if (delay !== null) timer = window.setTimeout(() => {
+        if (live) void engine.tick(Date.now()).finally(schedule);
+      }, delay);
+    };
+    const online = () => { void engine.preferencesChanged(Date.now()).finally(schedule); };
+    schedule();
+    addEventListener('online', online);
+    return () => { live = false; clearTimeout(timer); removeEventListener('online', online); };
+  }, [settings, status.phase]);
   useEffect(() => {
     const engine = controller.current;
     if (!engine || status.phase === 'disabled') return;
     let live = true, reporting = false, pending = false, timer: number | undefined;
-    // Keep the 4 s native safety gate fresh. Install still rereads the
-    // entire queue immediately, including records hidden from this account.
-    const delay = activity.recording || activity.paused || activity.busy || status.phase === 'ready' ? 1000 : 2500;
+    // A normal menu heartbeat suffices for check/download controls. Keep
+    // the independent 4 s installation gate current only while applicable.
+    // Installation still takes a fresh, unfiltered queue snapshot itself.
+    const installing = ['ready', 'preparing', 'installing'].includes(status.phase);
     const report = async () => {
       if (!live) return;
       if (reporting) { pending = true; return; }
@@ -57,11 +72,11 @@ export function useClientUpdates(activity: Omit<UpdateActivity, 'queueBusy' | 'p
       timer = undefined;
       if (document.visibilityState === 'hidden') return;
       void report();
-      timer = window.setInterval(() => void report(), delay);
+      if (installing) timer = window.setInterval(() => void report(), 1000);
     };
     const changed = () => { if (document.visibilityState !== 'hidden') void report(); };
     document.addEventListener('visibilitychange', visible);
-    if (delay !== 1000) document.addEventListener('meeting:queue-changed', changed);
+    if (!installing && !activity.recording && !activity.paused && !activity.busy) document.addEventListener('meeting:queue-changed', changed);
     if (document.visibilityState === 'hidden') void report();
     else visible();
     return () => {

@@ -39,17 +39,20 @@ const database = databaseOpener(() => {
 // original handle and delivery route in a strict transaction before asking
 // native to record. Never store a second unencrypted copy of marks or PCM.
 type ManualHandle = Pick<NativeCheckpoint, 'id' | 'at' | 'delivery'>;
+type StoredManual = ManualHandle & { completedSamples?: number };
 
 export async function manualRecordingHandle(vaultId: string) {
   const db = await database();
-  const handle = await request<ManualHandle | undefined>(db.transaction('audio').objectStore('audio').get(['manual', vaultId]));
+  const handle = await request<StoredManual | undefined>(db.transaction('audio').objectStore('audio').get(['manual', vaultId]));
   if (!handle) return null;
+  const offset = handle.completedSamples ?? 0;
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(handle.id) ||
+      (handle.completedSamples !== undefined && (!Number.isSafeInteger(offset) || offset <= 0 || offset * 2 > WAV_PCM_LIMIT)) ||
       !Number.isSafeInteger(handle.at) || handle.at < 0 || handle.at > 8.64e15 ||
       (handle.delivery !== undefined && !['local', 'legacy', 'live', 'held', 'held-legacy'].includes(handle.delivery))) {
     throw new Error('本机录音恢复信息异常，请保留应用数据');
   }
-  return { id: handle.id, at: handle.at, delivery: handle.delivery, sequence: 0, offset: 0, marks: [] };
+  return { id: handle.id, at: handle.at, delivery: handle.delivery, sequence: Math.ceil(offset * 2 / MOBILE_PCM_BYTES), offset, marks: [] };
 }
 
 export async function updateManualHandle(vaultId: string, handle: ManualHandle, remove = false) {
@@ -67,9 +70,30 @@ export async function updateManualHandle(vaultId: string, handle: ManualHandle, 
         return;
       }
       if (remove) store.delete(index);
-      else store.put({ id: handle.id, at: handle.at, delivery: handle.delivery }, index);
+      else if (!prior.result) store.put({ id: handle.id, at: handle.at, delivery: handle.delivery }, index);
     };
   });
+}
+
+// A completed recording outlives both cleanup handles. WebKit can
+// restore an older progress key after the strict handle was removed.
+// This authenticated length is only a hint until verifyMobilePrefix passes.
+export async function completedManualSamples(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string) {
+  const db = await database();
+  const envelope = await request<EncryptedOperation | undefined>(
+    db.transaction('recordings').objectStore('recordings').get([vault.id, id]));
+  if (!envelope) return 0;
+  try {
+    const bytes = await unseal(root, vault, 'phone-recording/1', id, envelope);
+    try {
+      const entry = JSON.parse(new TextDecoder().decode(bytes));
+      const samples = entry.nativeSamples;
+      if (samples === undefined) return 0;
+      if (entry.id !== id || !Number.isSafeInteger(samples) || samples <= 0 || samples * 2 > WAV_PCM_LIMIT ||
+          entry.seconds !== Math.floor(samples * 2 / MOBILE_PCM_BYTES)) throw new Error();
+      return samples as number;
+    } finally { bytes.fill(0); }
+  } catch { throw new Error('无法验证资料库密钥或录音信息，请保留本机数据并重新解锁'); }
 }
 
 export async function hasMobilePrefix(vaultId: string, id: string, count: number) {
@@ -87,17 +111,16 @@ export async function verifyMobilePrefix(vault: Vault, root: Uint8Array<ArrayBuf
   signal?.throwIfAborted();
   if (!Number.isSafeInteger(samples) || samples < 0 || samples * 2 > WAV_PCM_LIMIT ||
       count !== Math.ceil(samples * 2 / MOBILE_PCM_BYTES)) return false;
-  if (!count) return true;
   const db = await database();
   const metadata = await request<EncryptedOperation | undefined>(
     db.transaction('recordings').objectStore('recordings').get([vault.id, id]));
-  if (metadata) {
-    // Do not overwrite existing frames under a different vault key.
-    try {
-      const bytes = await unseal(root, vault, 'phone-recording/1', id, metadata);
-      bytes.fill(0);
-    } catch { throw new Error('无法验证资料库密钥或录音信息，请保留本机数据并重新解锁'); }
-  }
+  if (!metadata) return !count;
+  // Do not overwrite existing frames under a different vault key.
+  try {
+    const bytes = await unseal(root, vault, 'phone-recording/1', id, metadata);
+    bytes.fill(0);
+  } catch { throw new Error('无法验证资料库密钥或录音信息，请保留本机数据并重新解锁'); }
+  if (!count) return true;
   if (!await hasMobilePrefix(vault.id, id, count)) return false;
   const key = await derivePurposeKey(root, vault, 'phone-pcm/2');
   for (let first = 0; first < count; first += 16) {
@@ -143,7 +166,9 @@ export async function appendRecordingFrames(vault: Vault, root: Uint8Array<Array
   const seek = anchor > -1 && position ? await sealBinary(root, vault, 'phone-seek/1', id + ':' + (sequence + anchor),
     new TextEncoder().encode(String(position))) : undefined;
   const metadata = !frames.length || frames.some((_, i) => (sequence + i) % 16 === 0)
-    ? await seal(root, vault, 'phone-recording/1', id, new TextEncoder().encode(JSON.stringify(entry))) : null;
+    ? await seal(root, vault, 'phone-recording/1', id, new TextEncoder().encode(JSON.stringify({
+      ...entry, nativeSamples: frames.length ? undefined : offset,
+    }))) : null;
   const db = await database();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['recordings', 'audio'], 'readwrite', { durability: 'strict' });
@@ -151,6 +176,20 @@ export async function appendRecordingFrames(vault: Vault, root: Uint8Array<Array
     tx.onabort = () => reject(storageError(tx.error, '手机回听未保存'));
     if (metadata) tx.objectStore('recordings').put({ id, ...metadata }, [vault.id, id]);
     const audio = tx.objectStore('audio');
+    // The final metadata and its release receipt must survive (or roll
+    // back) together. An older handle never carries a completed length.
+    if (!frames.length && offset !== undefined) {
+      const index = ['manual', vault.id];
+      const lookup = audio.get(index);
+      lookup.onsuccess = () => {
+        const handle: StoredManual | undefined = lookup.result;
+        if (handle?.id !== id || (handle.completedSamples !== undefined && handle.completedSamples !== offset)) {
+          tx.abort();
+          return;
+        }
+        audio.put({ ...handle, completedSamples: offset }, index);
+      };
+    }
     chunks.forEach((chunk, i) => audio.put(chunk, [vault.id, id, sequence + i]));
     if (seek) audio.put(seek, ['seek', vault.id, id, sequence + anchor]);
   });
@@ -161,8 +200,12 @@ export async function appendMobileRecording(vault: Vault, root: Uint8Array<Array
   await appendRecordingFrames(vault, root, entry, sequence, [pcm]);
 }
 
-export async function finishMobileRecording(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording) {
-  await appendRecordingFrames(vault, root, entry, 0, []);
+export async function finishMobileRecording(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording, nativeSamples?: number) {
+  if (nativeSamples !== undefined && (!Number.isSafeInteger(nativeSamples) || nativeSamples <= 0 || nativeSamples * 2 > WAV_PCM_LIMIT ||
+      entry.seconds !== Math.floor(nativeSamples * 2 / MOBILE_PCM_BYTES))) {
+    throw new Error('录音保存长度无效，原始文件已保留');
+  }
+  await appendRecordingFrames(vault, root, entry, 0, [], nativeSamples);
 }
 
 export async function deleteMobileRecording(vault: Vault, id: string, hide = true) {

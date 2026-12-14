@@ -84,7 +84,7 @@ for (const postgres of [false, true]) {
       await store.acknowledgeAudio(stream,id,end.acknowledgements.at(-1).seq,owner);
       const old=await count('sync_audio_retired_ops');
       await store.reclaimConfirmedAudio(owner);
-      assert.equal(await count('sync_audio_retired_ops'),old+1);
+      assert.equal(await count('sync_audio_retired_ops'),old+1+page.length);
       assert.equal(await count('sync_delta'),0);
       await store.close();store=await createPrivateSyncStore({root,pool});
       await assert.rejects(ordered(1,[page[0]]),/sync_upload_out_of_order/);
@@ -93,11 +93,30 @@ for (const postgres of [false, true]) {
       assert.deepEqual(recent.acknowledgements.slice(-33),end.acknowledgements);
       assert.equal(await count('sync_audio_window'),64);
       assert.deepEqual(await push(page.slice(33)),recent);
+      assert.deepEqual(await push(page.slice(0,32)),start);
+      await assert.rejects(push([{...page[0],body:'replaced after retirement'}]), /sync_operation_conflict/);
+      const restored = randomUUID();
+      assert.deepEqual(await store.push(stream,id,page.slice(0,32),owner,{sender:restored,first:1}),start);
       await assert.rejects(push([{...page[96],body:'replaced'}]),/sync_operation_conflict/);
       const alternate = randomUUID();
       assert.deepEqual(await store.push(stream,id,page.slice(64),owner,{sender:alternate,first:1}),end);
-      assert.equal(await count('sync_audio_window'),97);
+      assert.equal(await count('sync_audio_window'),129);
       assert.deepEqual(await ordered(65,page.slice(64)),end);
+      assert.equal(await count('sync_delta'),0);
+      // Enough numbered frames to put older UUIDs beyond both the sender
+      // window and the hot row limit, including after a service restart.
+      const more=Array.from({length:512},(_,i)=>({id:randomUUID(),body:'later'+i}));
+      let last;
+      for(let offset=0;offset<more.length;offset+=64)
+        last=(await ordered(98+offset,more.slice(offset,offset+64))).acknowledgements.at(-1).seq;
+      await store.acknowledgeAudio(stream,id,last,owner);
+      await store.reclaimConfirmedAudio(owner);
+      assert.equal(await count('sync_audio_retired_ops'),old+1+page.length);
+      const packed=await query('SELECT entries FROM sync_audio_receipt_pages WHERE owner=$1');
+      assert.equal(packed.reduce((n,p)=>n+p.entries.length-32,0),3072*56);
+      await store.close();store=await createPrivateSyncStore({root,pool});
+      assert.deepEqual(await push(page.slice(0,32)),start);
+      await assert.rejects(push([{...page[0],body:'replaced after compaction'}]),/sync_operation_conflict/);
       assert.equal(await count('sync_delta'),0);
       if (db) {
         db.prepare('UPDATE sync_audio_receipt_pages SET entries=zeroblob(88) WHERE owner=?').run(stream);

@@ -177,6 +177,10 @@ impl StatusBar {
     pub fn request_refresh(&self) {
         self.changed.notify_one();
     }
+    pub fn fresh(&self, active: bool) -> bool {
+        self.report.lock().unwrap().as_ref().is_some_and(|(report, time)|
+            time.elapsed() < report.display_ttl(active))
+    }
     pub fn fresh_idle(&self) -> bool {
         self.report.lock().unwrap().as_ref().is_some_and(|(report, time)|
             report.idle() && time.elapsed() < report.display_ttl(false))

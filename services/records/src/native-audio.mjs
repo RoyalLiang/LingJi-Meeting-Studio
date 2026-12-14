@@ -243,8 +243,8 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
         };
         const ack = await repo.ingestAudio(owner, recordId, { ...value.metadata, sourceId, sessionId, epoch }, value.pcm, {id:lease.id, advance});
         requireThat(ack.durable === true && ack.sourceId === lease.sourceId && ack.epoch === lease.epoch && ack.watermark >= sequence, 'native_ack_invalid', 409);
-        // PostgreSQL and a replay of a packet accepted by an older client
-        // still need a separate lease commit before the file may be removed.
+        // An older process may have accepted this packet before native
+        // checkpoints were atomic. Repair that lease before removing the file.
         lease = await repo.get(lease.id);
         if ((lease.watermark ?? -1) < sequence) {
           await repo.change(lease.id, advance, {returnRecord:false});

@@ -60,9 +60,18 @@ final class NativeMicrophone {
     }
 
     func receive(_ command: String) {
-        guard command.count <= 80 else { return }
+        guard command.utf8.count <= 144 else { return }
         let parts = command.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2 || parts.count == 3, UUID(uuidString: String(parts[1])) != nil else { return }
+        if parts.count == 2, parts[0] == "native-find", Capture.validOwner(parts[1]) {
+            let owner = String(parts[1])
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let result = Capture.find(owner: owner)
+                DispatchQueue.main.async { [weak self] in self?.reply("native-found:" + owner + ":" + result) }
+            }
+            return
+        }
+        let tagged = parts.count == 5 && parts[0] == "native-start"
+        guard tagged || parts.count == 2 || parts.count == 3, UUID(uuidString: String(parts[1])) != nil else { return }
         let id = String(parts[1])
         let reading = parts[0] == "native-read" || parts[0] == "native-read-batch"
         var bytes: Int?
@@ -73,9 +82,11 @@ final class NativeMicrophone {
             bytes = value
         } else if reading { return }
         if parts[0] == "native-start" {
+            let tag = tagged ? Capture.tag(parts[2], parts[3], parts[4]) : nil
+            guard !tagged || tag != nil else { send(id, "error"); return }
             if startingID == id { send(id, "status:starting") }
             else if let capture, capture.id == id, !draining { reportState(capture) }
-            else { start(id) }
+            else { start(id, tag: tag) }
             return
         }
         if startingID == id && parts[0] != "native-attach" {
@@ -145,6 +156,9 @@ final class NativeMicrophone {
         case "native-pause":
             wantsRecording = false
             stopEngine()
+            // The previous resume acknowledgment may still be in WebKit's
+            // queue. Always confirm the newer user action in order.
+            send(id, "native-paused")
         case "native-resume":
             guard !draining else { send(id, "native-paused"); return }
             // Some interruptions have no matching end notification. An
@@ -180,7 +194,7 @@ final class NativeMicrophone {
         }
     }
 
-    private func start(_ id: String) {
+    private func start(_ id: String, tag: String?) {
         guard capture == nil, engine == nil, startingID == nil else { send(id, "error"); return }
         requestNumber &+= 1
         let ticket = requestNumber
@@ -193,7 +207,7 @@ final class NativeMicrophone {
                 self.cancelPendingStart()
                 guard granted else { self.send(id, "permission"); return }
                 do {
-                    let recording = try Capture(id: id)
+                    let recording = try Capture(id: id, tag: tag)
                     self.capture = recording
                     self.draining = false
                     self.interrupted = false
@@ -316,16 +330,57 @@ private final class Capture {
     private var readToEnd = false
     private var failed = false
 
-    init(id: String, restoring: Bool = false) throws {
-        self.id = id
+    // The optional tag belongs to this inode. It disappears with the
+    // recording and contains no vault key, marks, title or audio.
+    private static let ownerAttribute = "com.tts.meeting.manual-owner-v1"
+
+    static func validOwner(_ owner: Substring) -> Bool {
+        owner.utf8.count == 64 && owner.allSatisfy { $0.isASCII && $0.isHexDigit && !$0.isUppercase }
+    }
+
+    static func tag(_ owner: Substring, _ at: Substring, _ delivery: Substring) -> String? {
+        guard validOwner(owner), (1...13).contains(at.count), at.allSatisfy({ $0.isASCII && $0.isNumber }),
+              ["local", "legacy", "live", "held", "held-legacy"].contains(String(delivery)) else { return nil }
+        return "\(owner):\(at):\(delivery)"
+    }
+
+    // Query only UUID-named files in this flat private directory. Never
+    // publish or remove a legacy, untagged or differently owned recording.
+    static func find(owner: String) -> String {
+        guard let directory = try? recordingDirectory(create: false),
+              let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else { return "" }
+        var data = [UInt8](repeating: 0, count: 96)
+        for case let url as URL in files.prefix(128) {
+            let id = url.deletingPathExtension().lastPathComponent
+            guard url.pathExtension == "pcm", UUID(uuidString: id) != nil, id.lowercased() == id else { continue }
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { continue }
+            let size = data.withUnsafeMutableBytes { getxattr(url.path, ownerAttribute, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }
+            guard size > 0 else { continue }
+            let fields = String(decoding: data.prefix(size), as: UTF8.self).split(separator: ":", omittingEmptySubsequences: false)
+            guard fields.count == 3, fields[0] == owner, tag(fields[0], fields[1], fields[2]) != nil else { continue }
+            return "\(id):\(fields[1]):\(fields[2])"
+        }
+        return ""
+    }
+
+    private static func recordingDirectory(create: Bool) throws -> URL {
         var directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("LingJiRecording", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if create { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
         let location = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard location.isDirectory == true, location.isSymbolicLink == false else { throw CocoaError(.fileReadCorruptFile) }
+        guard create else { return directory }
         var attributes = URLResourceValues()
         attributes.isExcludedFromBackup = true
         try directory.setResourceValues(attributes)
+        return directory
+    }
+
+    init(id: String, restoring: Bool = false, tag: String? = nil) throws {
+        self.id = id
+        let directory = try Self.recordingDirectory(create: !restoring)
         url = directory.appendingPathComponent(id + ".pcm")
         if !restoring {
             try Data().write(to: url, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
@@ -344,6 +399,13 @@ private final class Capture {
             throw CocoaError(.fileReadCorruptFile)
         }
         file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        if !restoring, let tag {
+            // An unavailable attribute must not prevent normal recording
+            // or recovery via the two existing web handles.
+            _ = Data(tag.utf8).withUnsafeBytes {
+                fsetxattr(descriptor, Self.ownerAttribute, $0.baseAddress, $0.count, 0, XATTR_CREATE)
+            }
+        }
         if restoring {
             let length = try file.seekToEnd()
             guard length <= UInt64(limit), length.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }

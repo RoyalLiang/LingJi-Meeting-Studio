@@ -87,6 +87,7 @@ export async function createRepository(options = {}) {
   let db, pool;
   const objects = await createS3Objects(options.s3);
   const writeAudioObject = createAudioWriter();
+  const recentAudioObjects = new Set();
   const audioStaging = join(root, 'audio', '.pending');
   if (!objects) await mkdir(audioStaging, { recursive: true, mode: 0o700 });
   const databaseUrl = options.databaseUrl ?? process.env.RECORD_DATABASE_URL;
@@ -573,7 +574,23 @@ export async function createRepository(options = {}) {
       const digest = createHash('sha256').update(bytes).digest(), hash = digest.toString('hex');
       const directory = join(root, 'audio', recordId); await mkdir(directory, { recursive: true, mode: 0o700 });
       const file = join(directory, hash);
+      const matchesExisting = async () => {
+        let stored;
+        try { stored = await readFile(file); }
+        catch (error) {
+          if (error.code === 'ENOENT') return false;
+          throw error;
+        }
+        let original;
+        try { original = await decodeAudioStorage(stored, hash); }
+        catch { throw new DomainError('audio_object_corrupt', 500); }
+        requireThat(original.equals(bytes), 'audio_object_corrupt', 500);
+        return true;
+      };
       await writeAudioObject(directory,file,bytes,async () => {
+        // Silent and repeated frames can share an already published object.
+        // Verify it still exists and is intact. The link barrier still applies.
+        if (recentAudioObjects.has(file) && await matchesExisting()) return;
         const temporary = join(audioStaging, `.tmp-${randomUUID()}`);
         try {
           const stored = options.compressAudio ? (await encodeAudioStorage(bytes, digest)).bytes : bytes;
@@ -582,12 +599,13 @@ export async function createRepository(options = {}) {
           try { await link(temporary, file); }
           catch (error) {
             if (error.code !== 'EEXIST') throw error;
-            let original;
-            try { original = await decodeAudioStorage(await readFile(file), hash); } catch { throw new DomainError('audio_object_corrupt', 500); }
-            requireThat(original.equals(bytes), 'audio_object_corrupt', 500);
+            requireThat(await matchesExisting(), 'audio_object_corrupt', 500);
           }
         } finally { await rm(temporary, { force: true }); }
       });
+      recentAudioObjects.delete(file);
+      recentAudioObjects.add(file);
+      if (recentAudioObjects.size > 256) recentAudioObjects.delete(recentAudioObjects.values().next().value);
       return { digest: hash, object: `${recordId}/${hash}` };
     },
     async archiveAudio(record) {

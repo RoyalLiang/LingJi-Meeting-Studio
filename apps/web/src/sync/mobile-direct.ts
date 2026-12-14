@@ -463,7 +463,8 @@ async function resumeStep(room: Room, vault: Vault, root: Uint8Array<ArrayBuffer
   return count + (count % 2 ? 2 : 1);
 }
 
-export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, code: string, signal: AbortSignal, progress: Progress) {
+export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, code: string, signal: AbortSignal,
+  progress: Progress, protocol?: boolean) {
   const {room, retry} = guestRoom(await roomId(vault, root, code));
   const start = retry ? await resumeStep(room, vault, root, signal) : 1;
   let next = 0;
@@ -490,8 +491,9 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
         authorized.throwIfAborted();
         while (!eof && inflight.length < window) {
           authorized.throwIfAborted();
-          const packet = await heldAudio(vault, id, sendSeq);
+          const packet = await heldAudio(vault, id, sendSeq, protocol);
           if (!packet) { eof = true; break; }
+          protocol = packet.v2;
           await wire.send(packet);
           inflight.push({ sequence: sendSeq, packet });
           sendSeq++;
@@ -505,8 +507,11 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
         if (receipt.done) {
           const final = await openLiveAudio(vault, root, packet.operation, packet.v2);
           if (final.kind === 'pcm') final.pcm.bytes.fill(0);
-          if (final.kind !== 'finish' || receipt.next !== sequence) throw new Error('桌面结束回执不连续');
-          await releaseHeldAudio(vault, id, { fallback: false, v2: packet.v2, sequence, operationId: packet.operation.id });
+          if (final.kind !== 'finish' || final.id !== id || final.sequence !== sequence || receipt.next !== sequence) {
+            throw new Error('桌面结束回执不连续');
+          }
+          await releaseHeldAudio(vault, id, { fallback: false, v2: packet.v2, sequence,
+            operationId: packet.operation.id, operation: packet.operation });
           guestProofs.delete(room.id);
           saveProofs();
           try { await wire.send('received'); await wire.read<string>(2500); } catch { /* The durable receipt is already validated. */ }

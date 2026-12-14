@@ -508,12 +508,20 @@ for(const explicit of [false,true])test((explicit?'direct cancel':'retention')+'
     await f.repo.insert(record);records.push(record);
   }
   let running=0;
+  const closeWhileRunning=[];
   const p=provider(records.map(()=>async()=>{
     running++;entered.resolve();
     try {await release.promise;return message('stopped',{stopReason:'aborted'});}
     finally {running--;}
   }));
-  const runtime=await f.open({...p,retentionPollMs:20});
+  const runtime=await f.open({...p,retentionPollMs:20,openJobStorage:async path=>{
+    const storage=await openNodeSqliteStorage(path),close=storage.close.bind(storage);
+    storage.close=(...args)=>{
+      if(running)closeWhileRunning.push(path);
+      return close(...args);
+    };
+    return storage;
+  }});
   const task=await runtime.request('owner',request(records));
   try {
     await entered.promise;
@@ -523,8 +531,13 @@ for(const explicit of [false,true])test((explicit?'direct cancel':'retention')+'
       await f.repo.change(records[0].id,record=>{record.deleted=true;});
       assert.equal((await runtime.get('owner',task.id)).status,'blocked');
     }
-    await delay(100);
+    for (let i=0;i<5;i++) {
+      const rows=await runtime.list('owner',{view:'summary'});
+      assert.equal(rows.find(row=>row.id===task.id).status,explicit?'cancelling':'blocked');
+      await delay(20);
+    }
     assert.ok(running>0);
+    assert.deepEqual(closeWhileRunning,[]);
     assert.equal((await piFiles(f.root)).length,count);
   }finally{release.resolve();}
   if(explicit) {
@@ -535,6 +548,7 @@ for(const explicit of [false,true])test((explicit?'direct cancel':'retention')+'
   }
   await waitUntil(async()=>(await piFiles(f.root)).length===0);
   assert.equal(running,0);
+  assert.deepEqual(closeWhileRunning,[]);
 });
 
 test('a direct approval remains valid beside qualified statements about other actions and the same proposal',async t=>{

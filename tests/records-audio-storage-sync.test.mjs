@@ -50,3 +50,29 @@ test('concurrent audio links share only a not-yet-started directory sync and pro
   fail=false;await publish('three');
   assert.equal(calls,4,'a failed barrier is never reused');
 });
+
+test('repeated audio skips staging but verifies the published bytes and keeps the durability barrier', async t=>{
+  const {open,unlink}=await import('node:fs/promises');
+  const {createRepository}=await import('../services/records/src/repository.mjs');
+  const root=await mkdtemp(join(tmpdir(),'lingji-object-repeat-'));
+  const repo=await createRepository({root,databaseUrl:'',s3:{bucket:''},compressAudio:true});
+  t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});
+  const handle=await open(join(root,'records.sqlite'),'r');
+  const prototype=Object.getPrototypeOf(handle),sync=prototype.sync;await handle.close();
+  let flushes=0;
+  t.mock.method(prototype,'sync',function(){flushes++;return sync.call(this);});
+  const id=crypto.randomUUID(),pcm=Buffer.alloc(32000);
+  const saved=await repo.putAudio(id,pcm);
+  assert.equal(flushes,2);
+  assert.deepEqual(await repo.putAudio(id,pcm),saved);
+  assert.equal(flushes,3);
+  assert.deepEqual(await repo.readAudio(saved.object),pcm);
+
+  const file=join(root,'audio',saved.object);
+  await unlink(file);
+  assert.deepEqual(await repo.putAudio(id,pcm),saved);
+  assert.equal(flushes,5);
+  await writeFile(file,Buffer.alloc(64,9));
+  await assert.rejects(repo.putAudio(id,pcm),{code:'audio_object_corrupt'});
+  assert.equal(flushes,5);
+});

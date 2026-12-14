@@ -152,7 +152,8 @@ test('Postgres indexed audio serializes concurrent ACKs with cold edits and pres
   assert.match(new URL(databaseUrl).pathname,/test/i);
   const root=await mkdtemp(join(tmpdir(),'indexed-pg-')),repo=await createRepository({root,databaseUrl}),{Pool}=await import('pg'),sql=new Pool({connectionString:databaseUrl});
   const record=createRecord('indexed-pg-test-only'),source=addSource(record,{kind:'microphone'});
-  t.after(async()=>{for(const table of ['record_feed_events','record_collections','record_documents','record_collection_backups','record_audio_stats','record_audio_ranges','record_knowledge','record_knowledge_state'])await sql.query(`DELETE FROM ${table} WHERE record_id=$1`,[record.id]);for(const table of ['record_aggregates','record_feed_meta','record_list_projection'])await sql.query(`DELETE FROM ${table} WHERE id=$1`,[record.id]);await repo.close();await sql.end();await rm(root,{recursive:true,force:true});});
+  const leaseId='native-capture:'+source.id;
+  t.after(async()=>{for(const table of ['record_feed_events','record_collections','record_documents','record_collection_backups','record_audio_stats','record_audio_ranges','record_knowledge','record_knowledge_state'])await sql.query(`DELETE FROM ${table} WHERE record_id=$1`,[record.id]);for(const table of ['record_aggregates','record_feed_meta','record_list_projection'])await sql.query(`DELETE FROM ${table} WHERE id IN ($1,$2)`,[record.id,leaseId]);await repo.close();await sql.end();await rm(root,{recursive:true,force:true});});
   await repo.insert(record);const before=publicRecord(record);
   const chunk=sequence=>{const bytes=Buffer.alloc(32000,sequence+1);return{bytes,metadata:{sessionId:source.sessionId,sourceId:source.id,epoch:source.epoch,sequence,sampleOffset:sequence*16000,sampleCount:16000,sampleRate:16000,digest:digest(bytes)}};};
   await Promise.all([1,0,2,1].map(sequence=>{const value=chunk(sequence);return repo.ingestAudio(record.owner,record.id,value.metadata,value.bytes);}));
@@ -161,6 +162,21 @@ test('Postgres indexed audio serializes concurrent ACKs with cold edits and pres
   assert.equal((await repo.listSummaries(record.owner))[0].seconds,3);assert.equal((await repo.listOverviewInputs(record.owner))[0].usage.samples,48000);
   const fourth=chunk(3);await Promise.all([repo.ingestAudio(record.owner,record.id,fourth.metadata,fourth.bytes),repo.change(record.id,r=>{r.notes='并发保留';r.notesRevision++;})]);
   const edited=await repo.get(record.id);assert.equal(edited.chunks.length,4);assert.equal(edited.notes,'并发保留');assert.equal(edited.sources[0].watermark,3);
+
+  await repo.insert({ id:leaseId, kind:'native-capture', owner:record.owner, recordId:record.id, watermark:3 });
+  const native=chunk(4);
+  const ingest=checkpoint=>repo.ingestAudio(record.owner,record.id,native.metadata,native.bytes,{id:leaseId,advance:checkpoint});
+  await assert.rejects(ingest(lease=>{lease.watermark=4;throw Error('stale native lease');}), /stale native lease/);
+  assert.equal((await repo.get(record.id)).chunks.length,4);
+  assert.equal((await repo.get(leaseId)).watermark,3);
+
+  const receipts=await Promise.all([ingest(lease=>{lease.watermark=4;}),ingest(lease=>{lease.watermark=4;})]);
+  assert.ok(receipts.every(receipt=>receipt.durable&&receipt.watermark===4));
+  assert.equal((await repo.get(record.id)).chunks.length,5);
+  assert.equal((await repo.get(leaseId)).watermark,4);
+  const { rows }=await sql.query('SELECT xmin::text AS transaction FROM record_aggregates WHERE id IN ($1,$2)',[record.id,leaseId]);
+  assert.equal(rows.length,2);
+  assert.equal(rows[0].transaction,rows[1].transaction);
 });
 
 test('Postgres retained record search uses GIN candidates, literal filtering and original-case safe excerpts', { skip: !databaseUrl }, async t => {

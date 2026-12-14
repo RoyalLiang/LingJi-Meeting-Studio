@@ -36,6 +36,8 @@ struct Client {
     origin: String,
     #[cfg(target_os = "macos")]
     store_id: [u8; 16],
+    #[cfg(target_os = "macos")]
+    idle_throttle: std::sync::atomic::AtomicBool,
     #[cfg(not(target_os = "macos"))]
     profile: std::path::PathBuf,
     captures: Arc<audio::Captures>,
@@ -44,6 +46,33 @@ struct Client {
     _backend: Option<local_backend::LocalBackend>,
     updates: updates::Updates,
     api: proxy::Proxy,
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_webview(window: &WebviewWindow, state: &Client, idle: bool) {
+    use std::sync::atomic::Ordering;
+    use objc2_web_kit::{WKInactiveSchedulingPolicy as Policy, WKWebView};
+    if !objc2::available!(macos = 14.0) { return; }
+    let idle = idle && state.updates.gate.can_throttle(state.captures.active());
+    if state.idle_throttle.swap(idle, Ordering::AcqRel) == idle { return; }
+    let app = window.app_handle().clone();
+    if window.with_webview(move |webview| {
+        // A queued idle report may arrive after a native start. Re-read
+        // both the start permit and actual capture state on the UI thread.
+        let state = app.state::<Client>();
+        let idle = state.idle_throttle.load(Ordering::Acquire) && state.menu_bar.fresh_idle()
+            && state.updates.gate.can_throttle(state.captures.active());
+        if !idle { state.idle_throttle.store(false, Ordering::Release); }
+        // Tauri supplies the WKWebView on its main thread for this callback.
+        unsafe {
+            let view: &WKWebView = &*webview.inner().cast();
+            view.configuration().preferences().setInactiveSchedulingPolicy(
+                if idle { Policy::Throttle } else { Policy::None });
+        }
+    }).is_err() {
+        // Retry on the next report if dispatch itself failed.
+        let _ = state.idle_throttle.compare_exchange(idle, !idle, Ordering::AcqRel, Ordering::Acquire);
+    }
 }
 
 fn authorize(window: &WebviewWindow, state: &Client) -> Result<(), String> {
@@ -104,6 +133,8 @@ async fn capture_start(
 ) -> Result<audio::Started, String> {
     authorize(&window, &state)?;
     let _permission = state.updates.gate.capture()?;
+    #[cfg(target_os = "macos")]
+    schedule_webview(&window, &state, false);
     if !["display", "microphone"].contains(&kind.as_str()) {
         return Err("未知音源".into());
     }
@@ -124,6 +155,8 @@ async fn capture_start(
 async fn capture_direct_start(window: WebviewWindow, state: tauri::State<'_, Client>, record_id: String, kind: String, device_id: Option<String>) -> Result<serde_json::Value, String> {
     authorize(&window, &state)?;
     let _permission = state.updates.gate.capture()?;
+    #[cfg(target_os = "macos")]
+    schedule_webview(&window, &state, false);
     let backend = state._backend.as_ref().ok_or("本机音频后台未启用")?;
     let mut identity = [0u8; 16]; getrandom::fill(&mut identity).map_err(|_| "录音连接标识不可用")?;
     let hex: String = identity.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -261,6 +294,8 @@ fn client_status(
     let authenticated = report.authenticated; state.resident.authenticated(authenticated);
     let controls_ready = !report.busy && ((report.capture == "recording" && report.recording) || (report.capture == "paused" && !report.recording));
     state.menu_bar.report(report);
+    #[cfg(target_os = "macos")]
+    schedule_webview(&window, &state, state.menu_bar.fresh_idle());
     if authenticated && controls_ready { state.resident.deliver_action(&window); }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     let _ = report;
@@ -429,6 +464,8 @@ async fn update_download(
 #[tauri::command]
 async fn update_install(window: WebviewWindow, state: State<'_, Client>) -> Result<(), String> {
     authorize(&window, &state)?;
+    #[cfg(target_os = "macos")]
+    schedule_webview(&window, &state, false);
     state
         .updates
         .install(window.app_handle(), &state.captures, &state.api)
@@ -537,6 +574,8 @@ fn main() {
                 menu_bar,
                 #[cfg(target_os = "macos")]
                 store_id,
+                #[cfg(target_os = "macos")]
+                idle_throttle: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(not(target_os = "macos"))]
                 profile: profile.clone(),
                 origin: origin.clone(), captures: Arc::new(audio::Captures::default()), resident: resident::Resident::default(), _lock: binding._lock, _backend: backend, updates, api });
@@ -565,7 +604,7 @@ fn main() {
                         recording_widget::sync_visibility(&handle);
                         if !state.resident.renderer_ready() && (state.captures.active() || !state.menu_bar.fresh_idle()) { recording_widget::native_heartbeat(&handle); }
                         let active = state.captures.active();
-                        state.menu_bar.refresh(active, state.updates.menu(active));
+                        state.menu_bar.refresh(active, state.updates.menu(active, state.menu_bar.fresh(active)));
                     }
                 });
             }
@@ -612,6 +651,8 @@ fn create_main_window(app: &tauri::AppHandle) -> Result<WebviewWindow, String> {
     let origin = state.origin.clone();
     let startup_url = state.api.startup_url();
     #[cfg(target_os = "macos")] let store_id = state.store_id;
+    #[cfg(target_os = "macos")]
+    state.idle_throttle.store(false, std::sync::atomic::Ordering::Release);
     #[cfg(not(target_os = "macos"))] let profile = state.profile.clone();
             let client_origin = origin.clone(); let nav_handle = app.clone();
             let page_loaded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

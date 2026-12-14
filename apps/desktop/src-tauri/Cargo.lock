@@ -5238,6 +5238,7 @@ dependencies = [
  "objc2-core-audio",
  "objc2-core-foundation",
  "objc2-foundation",
+ "objc2-web-kit",
  "pulseaudio",
  "reqwest 0.12.28",
  "rubato",

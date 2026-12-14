@@ -84,13 +84,13 @@ test('native updater menu listener shares dropdown preferences and rechecks the 
   await new Promise(resolve => setImmediate(resolve));
   const reports = () => calls.filter(call => call.command === 'update_activity').length;
   assert.equal(reports(), 1, 'startup must not double-read the queue');
-  assert.deepEqual(delays, [30000, 2500]);
+  assert.deepEqual(delays, [], 'manual updates and an idle renderer require no periodic timer');
   document.dispatchEvent(new Event('meeting:queue-changed'));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reports(), 2);
   document.visibilityState = 'hidden';
   document.dispatchEvent(new Event('visibilitychange'));
-  assert.deepEqual(cancelled, [2]);
+  assert.deepEqual(cancelled, []);
   document.dispatchEvent(new Event('meeting:queue-changed'));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reports(), 2);
@@ -113,7 +113,7 @@ test('native updater menu listener shares dropdown preferences and rechecks the 
   event({ payload: 'status-update-install' }); await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.filter(call => call.command === 'update_install').length, 1);
   cleanups.forEach(cleanup => cleanup?.()); const count = calls.length;
-  timers[0](); event({ payload: 'status-update-check' }); await new Promise(resolve => setImmediate(resolve));
+  document.dispatchEvent(new Event('meeting:queue-changed')); event({ payload: 'status-update-check' }); await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, count); assert.deepEqual(removed.sort(), ['client-menu-action', 'client-update-state']);
 });
 
@@ -163,4 +163,35 @@ test('only an empty idle menu slows down and a queue write interrupts that sched
   h.render({...h.state,capture:'recording',recording:false});
   assert.equal(h.delays.at(-1),1000);
   h.cleanup();
+});
+
+test('only an installable update needs periodic queue reads, and hidden windows suspend them', async () => {
+  const engineSource = stripTypeScriptTypes(await readFile(new URL('../apps/web/src/client-updates.ts', import.meta.url), 'utf8'));
+  const engine = await import(`data:text/javascript;base64,${Buffer.from(engineSource).toString('base64')}`);
+  const hook = stripTypeScriptTypes(await readFile(new URL('../apps/web/src/useClientUpdates.ts', import.meta.url), 'utf8')).replace(/^import .*$/gm, '').replace(/export /g, '');
+  for (const [phase, recording] of [['idle', false], ['idle', true], ['ready', false], ['disabled', false]]) {
+    const cleanup = [], timers = new Map(), document = new EventTarget();
+    let reads = 0;
+    document.visibilityState = 'visible'; document.getElementById = () => null;
+    const sandbox = {
+      ...engine, document, isTauri: () => true,
+      useState: value => [value?.phase ? { ...value, phase } : typeof value === 'function' ? value() : value, () => {}],
+      useEffect: effect => cleanup.push(effect()), useRef: current => ({ current }), useMemo: fn => fn(), useCallback: fn => fn,
+      listen: async () => () => {}, invoke: async () => ({ phase }),
+      updateQueueState: async () => { reads++; return { pendingCount: 0, pendingBytes: 0, queueBusy: false }; },
+      localStorage: { getItem: () => JSON.stringify({ autoCheck: false }) },
+      window: { setInterval: (fn, ms) => { timers.set(ms, fn); return ms; } }, clearInterval: id => timers.delete(id),
+    };
+    vm.runInNewContext(hook + `\nuseClientUpdates({authenticated:true, paused:false, busy:false, recording:${recording}})`, sandbox);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([...timers.keys()], phase === 'ready' ? [1000] : []);
+    assert.equal(reads, phase === 'disabled' ? 0 : 1);
+    document.visibilityState = 'hidden'; document.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(timers.size, 0);
+    document.visibilityState = 'visible'; document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, phase === 'disabled' ? 0 : 2);
+    cleanup.forEach(stop => stop?.());
+    assert.equal(timers.size, 0);
+  }
 });

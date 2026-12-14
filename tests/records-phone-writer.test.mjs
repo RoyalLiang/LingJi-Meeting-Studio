@@ -154,6 +154,10 @@ for (const legacy of [false, true]) {
       sent.push(operation.id);
       if (sent.length === 1) {
         await mobile.phoneWriter(vault, legacy, true, false)(root, entry, 0, 0, data);
+        // An older tab used put() and could replace an in-flight operation.
+        // Simulate that write even though the new handoff rejects collisions.
+        const { operation: replacement } = await mobile.heldAudio(vault, entry.id, 0);
+        await outboxRow([vault.id, lane, entry.id, 0], replacement);
         await mobile.releaseHeldAudio(vault, entry.id, { fallback:true, v2:!legacy });
       }
       return Response.json({ acknowledgements: [{ id: operation.id, seq: sent.length }] });
@@ -267,8 +271,135 @@ test('direct ACK releases only its own final packet and transport generation',as
   assert.equal(packet.v2,true);
   const proof={fallback:false,v2:true,sequence:0,operationId:packet.operation.id};
   await assert.rejects(mobile.releaseHeldAudio(vault,id,{...proof,sequence:1}));
+  await assert.rejects(mobile.releaseHeldAudio(vault,id,{...proof,operation:{...packet.operation, body:'changed'}}));
+  assert.deepEqual((await mobile.heldAudio(vault,id,0,false)).v2,false);
   await mobile.releaseHeldAudio(vault,id,proof);
   assert.equal((await mobile.heldAudio(vault,id,0)).v2,false);
   await assert.rejects(mobile.releaseHeldAudio(vault,id,proof));
   assert.equal(await mobile.hasHeldAudio(vault,id),true);
+});
+
+async function outboxRow(key, value) {
+  const db=await new Promise((resolve,reject)=>{
+    const open=indexedDB.open('lingji-mobile-audio');
+    open.onsuccess=()=>resolve(open.result);
+    open.onerror=()=>reject(open.error);
+  });
+  try {
+    return await new Promise((resolve,reject)=>{
+      const tx=db.transaction('live-outbox',value?'readwrite':'readonly');
+      const store=tx.objectStore('live-outbox');
+      const op=value?store.put(value,key):store.get(key);
+      tx.oncomplete=()=>resolve(op.result);
+      tx.onabort=()=>reject(tx.error);
+    });
+  } finally { db.close(); }
+}
+
+for(const legacy of [true,false]) {
+  const lane=legacy?'phone':'phone-v2';
+  test(lane+' direct-to-cloud preserves ciphertext, refuses a conflicting copy, and never resurrects a settled finish', async t=>{
+    const {vault,root}=await mobile.createVault(),id=randomUUID(),frames=samples();
+    const entry={id,title:'冲突检查',at:Date.now(),seconds:8,marks:[]};
+    const write=mobile.phoneWriter(vault,legacy,true,false);
+    const finish=()=>mobile.queueLiveAudio(vault,root,id,entry.title,{kind:'finish',sequence:8},legacy,true);
+    await write(root,entry,0,0,frames);
+    await Promise.all([finish(),finish()]);
+    const original=await Promise.all(Array.from({length:9},async(_,i)=>(await mobile.heldAudio(vault,id,i)).operation));
+    const key=[vault.id,lane,id,7];
+    const release=()=>mobile.releaseHeldAudio(vault,id,{fallback:true,v2:!legacy,root});
+    for(const conflicting of [{...original[7],id:randomUUID()},{...original[7],body:'changed'},{...original[7],nonce:'changed'}]){
+      await outboxRow(key,conflicting);
+      await assert.rejects(release());
+      assert.deepEqual(await outboxRow(key),conflicting);
+      assert.equal(await outboxRow([vault.id,lane,id,0]),undefined);
+      assert.deepEqual((await mobile.heldAudio(vault,id,0)).operation,original[0]);
+      assert.deepEqual((await mobile.heldAudio(vault,id,7)).operation,original[7]);
+    }
+    await outboxRow(key,original[7]);
+    await Promise.all([release(),finish()]);
+    assert.equal(await release(),false);
+    assert.equal(await mobile.hasHeldAudio(vault,id),false);
+    const sent=[];
+    t.mock.method(globalThis,'fetch',async(_,options)=>{
+      const {operations}=JSON.parse(options.body);
+      return Response.json({acknowledgements:operations.map(op=>({id:op.id,seq:sent.push(op)}))});
+    });
+    for(let i=0;i<4&&sent.length<9;i++) await mobile.pushLiveAudio(vault,lane,new AbortController().signal);
+    assert.deepEqual(sent,original);
+    const replay=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#after-'+lane);
+    await replay.phoneWriter(vault,legacy,true,false)(root,entry,0,0,frames);
+    await replay.queueLiveAudio(vault,root,id,entry.title,{kind:'finish',sequence:8},legacy,true);
+    await replay.queueLiveAudio(vault,root,id,entry.title,{kind:'finish',sequence:8},legacy,false);
+    assert.equal(await replay.hasPendingPhoneAudio(vault,id),false);
+    await assert.rejects(replay.queueLiveAudio(vault,root,id,entry.title,{kind:'finish',sequence:9},legacy,true));
+    const wav=await replay.mobilePlayback(vault,root,id);
+    assert.deepEqual(Buffer.from(await wav.arrayBuffer()).subarray(44),Buffer.concat(frames));
+    const decoded=[];
+    for(const op of sent.slice(0,-1)){
+      const frame=await replay.openLiveAudio(vault,root,op,!legacy);
+      decoded.push(await replay.unpackMobilePcm(frame.pcm));
+    }
+    assert.deepEqual(Buffer.concat(decoded),Buffer.concat(frames));
+  });
+}
+
+test('direct replay after a lost release result does not requeue held audio or delete an unknown copy',async()=>{
+  const {vault,root}=await mobile.createVault(),id=randomUUID(),other=randomUUID();
+  const entry={id,title:'重复回执',at:Date.now(),seconds:1,marks:[]};
+  const write=mobile.phoneWriter(vault,false,true,false);
+  const pcm=[new Uint8Array(32000).fill(19)];
+  await write(root,entry,0,0,pcm);
+  const finish=()=>mobile.queueLiveAudio(vault,root,id,entry.title,{kind:'finish',sequence:1},false,true);
+  await finish();
+  const last=await mobile.heldAudio(vault,id,1);
+  await mobile.releaseHeldAudio(vault,id,{fallback:false,v2:true,sequence:1,operationId:last.operation.id});
+  await Promise.all([finish(),write(root,entry,0,0,pcm)]);
+  assert.equal(await mobile.hasPendingPhoneAudio(vault,id),false);
+  const otherVault=(await mobile.createVault()).vault;
+  for (const route of ['phone','phone-v2','held-phone','held-phone-v2']){
+    for(const seq of [0,1,3]) await outboxRow([vault.id,route,other,seq],last.operation);
+    await outboxRow([otherVault.id,route,randomUUID(),0],last.operation);
+  }
+  assert.equal(await mobile.unmatchedPhoneAudio(vault,new Set()),1);
+  assert.equal(await mobile.unmatchedPhoneAudio(vault,new Set([other])),0);
+  assert.equal(await mobile.unmatchedPhoneAudio(otherVault,new Set()),4);
+  assert.equal(await mobile.hasPendingPhoneAudio(vault,other),true);
+  assert.deepEqual(await outboxRow([vault.id,'phone-v2',other,3]),last.operation);
+});
+
+test('authenticated fallback rejects a partial, foreign or cancelled handoff and closes older complete queues',async()=>{
+  const {vault,root}=await mobile.createVault(),id=randomUUID(),other=randomUUID();
+  const title='历史直传', frame={kind:'pcm',sequence:0,offset:0,pcm:{codec:'pcm',length:32000,bytes:new Uint8Array(32000)}};
+  const fallback=signal=>mobile.releaseHeldAudio(vault,id,{fallback:true,v2:true,root,signal});
+  await mobile.queueLiveAudio(vault,root,id,title,frame,false,true);
+  await assert.rejects(fallback(),/完整/);
+  await mobile.queueLiveAudio(vault,root,id,title,{kind:'finish',sequence:2},false,true);
+  await assert.rejects(fallback()); // missing frame 1, transaction rolls back frame 0
+  assert.ok(await mobile.heldAudio(vault,id,0));
+  assert.equal(await outboxRow([vault.id,'phone-v2',id,0]),undefined);
+  await mobile.queueLiveAudio(vault,root,id,title,{...frame,sequence:1,offset:16000},false,true);
+  assert.ok(await mobile.heldAudio(vault,id,1));
+  await assert.rejects(fallback(AbortSignal.abort()),{name:'AbortError'});
+  await mobile.queueLiveAudio(vault,root,other,title,{kind:'finish',sequence:2},false,true);
+  const key=[vault.id,'held-phone-v2',id,2],own=(await mobile.heldAudio(vault,id,2)).operation;
+  await outboxRow(key,(await mobile.heldAudio(vault,other,2)).operation);
+  await assert.rejects(fallback(),/完整/);
+  await outboxRow(key,own);
+  // Simulate pre-marker IndexedDB data using only encrypted outbox rows.
+  const db=await new Promise((resolve,reject)=>{
+    const open=indexedDB.open('lingji-mobile-audio');
+    open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);
+  });
+  try{
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction('live-cursor','readwrite');
+      tx.objectStore('live-cursor').delete([vault.id,'phone-finish','phone-v2',id]);
+      tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    });
+  }finally{db.close();}
+  assert.equal(await fallback(),true);
+  await mobile.queueLiveAudio(vault,root,id,title,{kind:'finish',sequence:2},false,true);
+  assert.equal(await mobile.hasHeldAudio(vault,id),false);
+  assert.deepEqual(await outboxRow([vault.id,'phone-v2',id,2]),own);
 });

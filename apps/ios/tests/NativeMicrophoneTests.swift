@@ -98,6 +98,10 @@ extension Capture {
             mic.receive("native-start:" + id)
             await mic.settle()
             check(!replies.contains(id+":error") && AVAudioEngine.starts == before+1, "active start is idempotent")
+            mic.receive("native-resume:" + id)
+            mic.receive("native-pause:" + id)
+            check(replies.suffix(2).elementsEqual([id+":native-resumed",id+":native-paused"]),
+                  "a queued resume cannot undo a newer pause in WebKit")
             mic.receive("native-finish:" + id)
             let tasks = app.expired.count
             app.expired.last!()
@@ -176,6 +180,30 @@ extension Capture {
         check(interrupted.last == failed+":released", "complete interrupted receipt released")
         live.receive("native-release:" + failed + ":256034")
         check(interrupted.suffix(2).elementsEqual([failed+":released",failed+":released"]), "replayed release acknowledged")
+        let owned = UUID().uuidString.lowercased(), owner = String(repeating: "a", count: 64)
+        let other = String(repeating: "b", count: 64)
+        let tagged = NativeMicrophone { _ in }
+        tagged.receive("native-start:" + owned + ":" + owner + ":123456:local")
+        AVAudioApplication.callbacks.last!(true)
+        await tagged.settle()
+        tagged.injectInterruptedTail(bytes)
+        tagged.finish()
+        await tagged.settle()
+        check(Capture.find(owner: owner) == owned + ":123456:local", "new recording has an owner after interruption")
+        check(Capture.find(owner: other).isEmpty, "another vault cannot claim the file")
+        let unclaimed = UUID().uuidString.lowercased()
+        try bytes.write(to: root.appendingPathComponent(unclaimed + ".pcm"))
+        let recovered = NativeMicrophone { _ in }
+        recovered.receive("native-attach:" + owned)
+        await recovered.settle()
+        recovered.receive("native-read-batch:" + owned + ":0")
+        recovered.receive("native-read-batch:" + owned + ":256000")
+        recovered.receive("native-read-batch:" + owned + ":256034")
+        await recovered.settle()
+        recovered.receive("native-release:" + owned + ":256034")
+        await recovered.settle()
+        check(Capture.find(owner: owner).isEmpty, "release removes discovery tag with file")
+        check(fm.fileExists(atPath: root.appendingPathComponent(unclaimed + ".pcm").path), "unclaimed legacy file is preserved")
         if failures > 0 { exit(1) }
     }
 }

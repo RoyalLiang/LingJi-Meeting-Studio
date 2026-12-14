@@ -66,3 +66,19 @@ export function deferNativeMeeting(key: string, id: string) {
   localStorage.removeItem(key);
   return true;
 }
+
+// Stable only for this unlocked vault. Never send the vault key to native.
+export async function nativeRecordingOwner(vaultId: string, root: Uint8Array<ArrayBuffer>) {
+  if (root.length !== 32) throw new Error('请重新解锁资料库');
+  const key = await crypto.subtle.importKey('raw', root, {name:'HMAC', hash:'SHA-256'}, false, ['sign']);
+  const proof = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode('lingji:manual-owner/1:' + vaultId));
+  return Array.from(new Uint8Array(proof), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function discoveredManual(owner: string, reply: string): NativeCheckpoint | null {
+  const [kind, token, id, at, delivery, extra] = reply.split(':');
+  if (kind !== 'native-found' || !/^[0-9a-f]{64}$/.test(owner) || token !== owner || extra !== undefined ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || !/^\d{1,13}$/.test(at) ||
+      !['local', 'legacy', 'live', 'held', 'held-legacy'].includes(delivery)) return null;
+  return {id, at: Number(at), delivery: delivery as PhoneDelivery, sequence: 0, offset: 0, marks: []};
+}

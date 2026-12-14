@@ -52,7 +52,12 @@ fn objects()->Result<Vec<AudioObjectID>,String>{
 }
 // Do not trust a cached application ID just because its PID is still alive.
 // A helper or an accessory app is not itself a user-selectable host.
-fn checked_host(pid: u32) -> Result<(Option<String>, bool),String> {
+struct Host {
+ bundle: Option<String>,
+ unique: bool,
+ independent: BTreeSet<u32>,
+}
+fn checked_host(pid: u32) -> Result<Host,String> {
  let apps = NSWorkspace::sharedWorkspace().runningApplications();
  let app = apps.iter().find(|app| app.processIdentifier() == pid as i32).ok_or(OWNER_CHANGED)?;
  let bundle = app.bundleIdentifier().map(|id| id.to_string());
@@ -63,7 +68,14 @@ fn checked_host(pid: u32) -> Result<(Option<String>, bool),String> {
     other.processIdentifier() != pid as i32
     && other.activationPolicy() != NSApplicationActivationPolicy::Prohibited
     && other.bundleIdentifier().is_some_and(|other_id| other_id.to_string() == *id)));
- Ok((bundle, unique))
+ // A regular app can launch another regular app (for example via
+ // NSTask). That app and its entire helper tree are a separate choice,
+ // even when both apps have the same bundle ID.
+ let independent = apps.iter().filter_map(|other| {
+  let id = u32::try_from(other.processIdentifier()).ok()?;
+  (id != pid && other.activationPolicy() == NSApplicationActivationPolicy::Regular).then_some(id)
+ }).collect();
+ Ok(Host { bundle, unique, independent })
 }
 fn audio_bundle(object: AudioObjectID) -> Option<String> {
  let mut raw = std::ptr::null_mut::<CFString>();
@@ -88,11 +100,11 @@ fn process(pid: u32) -> Option<Process> {
  if p.pbi_uid != unsafe { libc::geteuid() } || p.pbi_pid != pid { return None; }
  Some(Process { parent: p.pbi_ppid, born: (p.pbi_start_tvsec, p.pbi_start_tvusec) })
 }
-fn belongs(mut pid: u32, selected: u32, helpers: &BTreeSet<u32>, mut lookup: impl FnMut(u32) -> Option<Process>) -> bool {
+fn belongs(mut pid: u32, selected: u32, helpers: &BTreeSet<u32>, independent: &BTreeSet<u32>, mut lookup: impl FnMut(u32) -> Option<Process>) -> bool {
  let Some(host) = lookup(selected) else { return false; };
  let mut child_birth = (u64::MAX,u64::MAX);
  for _ in 0..32 {
-  if pid <= 1 { return false; }
+  if pid <= 1 || independent.contains(&pid) { return false; }
   let Some(current) = lookup(pid) else { return false; };
   // A recycled parent PID or a helper from an earlier run cannot establish ownership.
   if current.born < host.born || current.born > child_birth { return false; }
@@ -164,12 +176,15 @@ fn descendants(selected:&Target)->Result<Selection,String>{
  let mut lookup = |pid| *parents.entry(pid).or_insert_with(|| process(pid));
  let mut candidates = Vec::new();
  let mut helpers = BTreeSet::new();
- let (host, unique) = checked_host(selected.pid)?;
- for object in objects()? {
+ // Snapshot clients first: an independent app created while checking
+ // NSWorkspace should not be admitted against an older host list.
+ let snapshot = objects()?;
+ let host = checked_host(selected.pid)?;
+ for object in snapshot {
   let Some(pid) = audio_pid(object) else { continue; };
   if pid == std::process::id() { continue; }
   if pid != selected.pid && lookup(pid).is_some_and(|p| p.parent == 1) {
-   if unique && attributed_helper(host.as_deref(), audio_bundle(object).as_deref()) {
+   if host.unique && attributed_helper(host.bundle.as_deref(), audio_bundle(object).as_deref()) {
     helpers.insert(pid);
    }
   }
@@ -179,12 +194,12 @@ fn descendants(selected:&Target)->Result<Selection,String>{
  // service in the CoreAudio snapshot. Never infer a host from generic WebKit.
  let mut result = BTreeMap::new();
  for (object,pid) in candidates {
-  if belongs(pid, selected.pid, &helpers, &mut lookup) {
+  if belongs(pid, selected.pid, &helpers, &host.independent, &mut lookup) {
    result.insert(object, (pid, lookup(pid).ok_or(OWNER_CHANGED)?));
   }
  }
  let mut selected_audio = selection(result, output_running)?;
- selected_audio.host = host;
+ selected_audio.host = host.bundle;
  // Confirm the reverse PID mapping after the snapshot, before touching a tap.
  selected_audio.validate(process, audio_process)?;
  alive(selected)?;
@@ -440,9 +455,21 @@ mod tests {
    };
    Some(Process { parent, born: (start, 0) })
   };
-  for pid in [10,11,30,32] { assert!(belongs(pid, 10, &roots, lookup)); }
-  for pid in [31,33,34,35,36,37] { assert!(!belongs(pid, 10, &roots, lookup)); }
-  assert!(!belongs(32, 10, &BTreeSet::new(), lookup));
+  for pid in [10,11,30,32] { assert!(belongs(pid, 10, &roots, &BTreeSet::new(), lookup)); }
+  for pid in [31,33,34,35,36,37] { assert!(!belongs(pid, 10, &roots, &BTreeSet::new(), lookup)); }
+  assert!(!belongs(32, 10, &BTreeSet::new(), &BTreeSet::new(), lookup));
+ }
+ #[test]
+ fn launching_another_regular_app_does_not_select_it_or_its_helpers() {
+  let lookup = |pid| {
+   let parent = match pid { 10 => 1, 11 | 20 => 10, 21 => 20, 30 => 1, 31 => 30, _ => return None };
+   Some(Process { parent, born: (u64::from(pid), 0) })
+  };
+  let independent = BTreeSet::from([20, 30]);
+  let helpers = BTreeSet::from([30]);
+  for pid in [10,11] { assert!(belongs(pid, 10, &helpers, &independent, lookup)); }
+  for pid in [20,21,30,31] { assert!(!belongs(pid, 10, &helpers, &independent, lookup)); }
+  for pid in [20,21] { assert!(belongs(pid, 20, &helpers, &BTreeSet::from([10,30]), lookup)); }
  }
  fn fixture(ids: &[u32]) -> BTreeMap<AudioObjectID, (u32, Process)> {
   ids.iter().map(|&id| (id, (id + 100, Process {parent:1, born:(200,0)}))).collect()
