@@ -40,7 +40,7 @@ test('archive splits continuous audio at ten minutes and preserves boundary fram
  await repo.archiveAudio(await repo.get(record.id));
  const directory=join(root,'audio',record.id),files=await readdir(directory);assert.equal(files.length,3);
  assert.equal(files.filter(file=>file.endsWith('.pcm.pack')).length,2);
- let packedBytes=0;for(const file of files)packedBytes+=(await readFile(join(directory,file))).length;assert.equal(packedBytes,storedBytes);
+ let packedBytes=0;for(const file of files)packedBytes+=(await readFile(join(directory,file))).length;assert.ok(packedBytes < storedBytes, 'multi-frame compression should save space on correlated PCM');
  const db=new DatabaseSync(join(root,'records.sqlite'));try{assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM record_audio_archive_offsets GROUP BY archive').all().map(row=>row.count),[600,600]);}finally{db.close();}
  for(const index of [0,599,600,1199,1200]){const bytes=Buffer.alloc(32000);bytes.writeUInt32LE(index);assert.deepEqual(await repo.readAudio(record.chunks[index].object),bytes);}
 });
@@ -163,4 +163,72 @@ test('translation queue migration reads targets from compressed legacy headers',
   repo=await createRepository({root,databaseUrl:'',compressAggregates:true});
   const {processTranslation}=await import('../services/records/src/translation-worker.mjs');await processTranslation(repo,record.id,async()=> 'translated');
   assert.equal((await repo.get(record.id)).segments[0].translation,'translated');
+});
+
+test('recording trigram suffix is bounded, deduplicated, restart-safe and supports cross-boundary searches', async t=>{
+  const {root,repo}=await fixture(t),record=createRecord('owner');
+  record.capture='recording';
+  const edge='𠀀'+ 'x'.repeat(197);
+  record.notes='航运计划'.repeat(2000)+edge;
+  await repo.insert(record);
+  const db=new DatabaseSync(join(root,'records.sqlite')); t.after(()=>db.close());
+  const id=db.prepare('SELECT rowid FROM record_list_projection WHERE id=?').get(record.id).rowid;
+  const main=()=>db.prepare('SELECT search FROM record_search WHERE rowid=?').get(id)?.search;
+  const tail=()=>db.prepare('SELECT search FROM record_search_tail WHERE rowid=?').get(id)?.search;
+  const prefix=main();
+  await repo.change(record.id,r=>{r.notes+='港航运计划';});
+  await repo.change(record.id,r=>{r.notes+='下一站';});
+  assert.equal(main(),prefix);
+  assert.ok(tail().length<=410);
+  assert.deepEqual((await repo.listSummaries('owner','all','航运计划')).map(r=>r.id),[record.id]);
+  assert.equal((await repo.listSummaries('owner','all',edge+'港'))[0].id,record.id);
+  const other=await createRepository({root,databaseUrl:''});
+  try {assert.equal((await other.listSummaries('owner','all','划下一站'))[0].id,record.id);}
+  finally {await other.close();}
+  await repo.change(record.id,r=>{r.capture='paused';});
+  assert.ok(main().endsWith('下一站'));assert.equal(tail(),undefined);
+  await repo.change(record.id,r=>{r.capture='recording';r.notes+='世界港';});
+  assert.ok(tail().endsWith('世界港'));
+  db.exec('DROP TABLE record_search_tail');
+  const recovered=await createRepository({root,databaseUrl:''});
+  try {assert.equal((await recovered.listSummaries('owner','all','世界港'))[0].id,record.id);}
+  finally {await recovered.close();}
+  await repo.change(record.id,r=>{r.notes='重写标题';});
+  assert.equal(tail(),undefined);
+  assert.deepEqual(await repo.listSummaries('owner','all','世界港'),[]);
+  await repo.change(record.id,r=>{r.deleted=true;});
+  assert.equal(main(),undefined);
+});
+
+test('warm startup skips both FTS backfills, recovers missing tables and only hydrates changed records',async t=>{
+  const {recoverLocalWork}=await import('../services/records/src/desktop-backend.mjs');
+  const {root,repo}=await fixture(t,{compressAggregates:true});
+  const records=Array.from({length:34},()=>createRecord('owner'));
+  for(const record of records) {
+    record.capture='completed';record.learning={enabled:false,status:'disabled'};
+    record.notes='航运计划'.repeat(500);record.title='航运计划';
+    await repo.insert(record);
+  }
+  await recoverLocalWork(repo);
+  assert.equal((await repo.get(records[0].id)).learning.enabled,false);
+  const exec=DatabaseSync.prototype.exec;let backfills=0,other;
+  DatabaseSync.prototype.exec=function(sql,...args){
+    if(/INSERT (?:OR REPLACE )?INTO record_search\w*\(rowid,search\) SELECT/i.test(sql)) backfills++;
+    return exec.call(this,sql,...args);
+  };
+  try {other=await createRepository({root,databaseUrl:'',compressAggregates:true});}
+  finally {DatabaseSync.prototype.exec=exec;}
+  t.after(()=>other.close());
+  assert.equal(backfills,0);
+  const seen=[],get=other.get.bind(other);other.get=async id=>{seen.push(id);return get(id);};
+  await recoverLocalWork(other);assert.deepEqual(seen,[]);
+  await repo.change(records[7].id,r=>{r.jobs.push({id:'interrupted',status:'running',lease:123,fence:'old'});});
+  await recoverLocalWork(other);
+  assert.deepEqual(seen,[records[7].id]);
+  assert.equal((await repo.get(records[7].id)).jobs[0].status,'queued');
+  const db=new DatabaseSync(join(root,'records.sqlite'));
+  try{db.exec('DROP TABLE record_search_cjk');}finally{db.close();}
+  const repaired=await createRepository({root,databaseUrl:''});
+  try{assert.equal((await repaired.listSummaries('owner','all','航运')).length,records.length);}
+  finally{await repaired.close();}
 });

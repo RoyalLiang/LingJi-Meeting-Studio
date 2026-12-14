@@ -307,12 +307,20 @@ async function encodeLiveFrame(vault: Vault, root: Uint8Array<ArrayBuffer>, id: 
   return operation;
 }
 
-export async function hasHeldAudio(vault: Vault, id: string) {
+async function hasPhoneAudio(vault: Vault, id: string, lanes: string[]) {
   const db = await database();
   const store = db.transaction('live-outbox').objectStore('live-outbox');
-  const keys = await Promise.all(['held-phone', 'held-phone-v2'].map(lane =>
+  const keys = await Promise.all(lanes.map(lane =>
     request(store.getKey(IDBKeyRange.bound([vault.id, lane, id], [vault.id, lane, id, []])))));
   return keys.some(key => key !== undefined);
+}
+
+export function hasHeldAudio(vault: Vault, id: string) {
+  return hasPhoneAudio(vault, id, ['held-phone', 'held-phone-v2']);
+}
+
+export function hasPendingPhoneAudio(vault: Vault, id: string) {
+  return hasPhoneAudio(vault, id, ['held-phone', 'held-phone-v2', 'phone', 'phone-v2']);
 }
 
 export async function heldAudio(vault: Vault, id: string, sequence: number) {
@@ -394,7 +402,14 @@ export async function pushLiveAudio(vault: Vault, receiver: 'phone' | 'phone-v2'
     }
     await change(['live-outbox'], tx => {
       const outbox = tx.objectStore('live-outbox');
-      for (const key of sent) outbox.delete(key);
+      // A retry or direct-to-cloud handoff can refill the same sequence
+      // while the request is in flight. Its new envelope was not ACKed.
+      sent.forEach((key, index) => {
+        const current = outbox.get(key);
+        current.onsuccess = () => {
+          if (current.result?.id === operations[index].id) outbox.delete(key);
+        };
+      });
     });
   }
   if (receiver === 'desktop' && count < limit && pendingDesktopReceipts.get(vault.id) === pendingReceipt) {

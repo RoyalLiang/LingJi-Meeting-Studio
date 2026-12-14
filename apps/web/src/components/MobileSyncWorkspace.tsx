@@ -7,7 +7,7 @@ import { annotateMeeting, clearJournalCache, loadMeetingCopy, meetingCopies, syn
 import { LIVE_AUDIO_FLUSH_THRESHOLD, liveV2FlushThreshold, pullLiveAudio, pushLiveAudio, pushMobileRecordings, queueLiveAudio } from '../sync/mobile';
 import { clearMobileLibraryCache, deleteMobileRecording, finishMobileRecording, hiddenMobileRecordings, mobilePlaybackWindow, mobileRecordings, type MobileRecording } from '../sync/mobile-library';
 import { phoneWriter } from '../sync/phone-writer';
-import { readNativeCheckpoint, type PhoneDelivery } from '../sync/native-recording-checkpoint';
+import { deferredCheckpointKey, readNativeCheckpoint, type PhoneDelivery } from '../sync/native-recording-checkpoint';
 import { ShieldCheck } from '@phosphor-icons/react';
 import { Button } from './ui';
 import { FeedbackNotice } from './FeedbackNotice';
@@ -144,7 +144,10 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
 
   const deleteLocalRecording = useCallback(async (id: string, keepCloudVisible = false) => {
     if (!vault) throw new Error('资料库未解锁');
-    if (readNativeCheckpoint('lingji:native-recording:' + vault.id)?.id === id) throw new Error('请先恢复并保存这段录音');
+    const key = 'lingji:native-recording:' + vault.id;
+    if (readNativeCheckpoint(key)?.id === id || readNativeCheckpoint(deferredCheckpointKey(key, id))?.id === id) {
+      throw new Error('请先恢复并保存这段录音');
+    }
     await deleteMobileRecording(vault, id, !keepCloudVisible);
     if (!keepCloudVisible) {
       setHidden(items => new Set([...items, id]));
@@ -252,9 +255,9 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
       }
       if (!cloud) return;
       signal.throwIfAborted();
-      setLiveAudio(remote.liveAudio === true);
+      setLiveAudio(remote.liveAudio === true || remote.liveAudioV2 === true);
       setLiveAudioV2(remote.liveAudioV2 === true);
-      try { localStorage.setItem('lingji:live-audio', remote.liveAudio && cloud ? cloud.id : ''); } catch {}
+      try { localStorage.setItem('lingji:live-audio', remote.liveAudio || remote.liveAudioV2 ? cloud.id : ''); } catch {}
       setLegacyAccount(remote.legacy);
       setEmptyUpgrade(remote.emptyUpgrade === true);
       setVault(cloud);
@@ -660,8 +663,8 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
         if (route === 'live' || route === 'legacy') dispatchEvent(new Event('lingji:live-audio-ready'));
       } finally { key.fill(0); }
     }}
-    onLiveRecording={id => {
-      if (holdForDirect || delivery === 'local') return;
+    onLiveRecording={(id, route = delivery) => {
+      if (route.startsWith('held') || route === 'local') return;
       activeLive.current = { id, uploaded: false, received: false, complete: false, finishedAt: 0 };
       setLiveStatus(id ? '正在上传音频' : '');
       if (id) dispatchEvent(new Event('lingji:live-audio-ready'));

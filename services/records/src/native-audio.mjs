@@ -223,15 +223,34 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
           if (!lease.stop || sequence > lease.stop.lastSequence) break;
           const { record } = await sourceRecord(lease), chunk = record.chunks.find(chunk => chunk.sourceId === lease.sourceId && chunk.epoch === lease.epoch && chunk.sequence === sequence);
           requireThat(chunk, 'native_packet_missing', 409);
-          await repo.change(lease.id, current => { current.watermark = sequence; current.acceptedSampleEnd = chunk.sampleOffset + chunk.sampleCount; }, { returnRecord: false });
+          await repo.change(lease.id, current => {
+            if ((current.watermark ?? -1) >= sequence) return;
+            current.watermark = sequence; current.acceptedSampleEnd = chunk.sampleOffset + chunk.sampleCount;
+          }, { returnRecord: false });
           lease = await repo.get(lease.id); continue;
         }
         await actor(lease);
         const value = decodeNativeAudioPacket(bytes, sequence);
-        const ack = await repo.ingestAudio(lease.owner, lease.recordId, { ...value.metadata, sourceId: lease.sourceId, sessionId: lease.sessionId, epoch: lease.epoch }, value.pcm);
+        const { sourceId, sessionId, epoch, owner, recordId, authVersion } = lease;
+        const advance = current => {
+          requireThat(current.token === token && current.owner === owner && current.recordId === recordId && current.authVersion === authVersion
+            && current.sourceId === sourceId && current.epoch === epoch && current.sessionId === sessionId && !current.cancelled, 'native_capture_conflict', 409);
+          if ((current.watermark ?? -1) >= sequence) return;
+          requireThat((current.watermark ?? -1) === sequence - 1 && !['done','purged','purging'].includes(current.state), 'native_capture_conflict', 409);
+          current.watermark = sequence;
+          current.acceptedSampleEnd = value.metadata.sampleOffset + value.metadata.sampleCount;
+          current.error = null; current.warning = null; current.state = current.stop ? 'draining' : 'recording';
+        };
+        const ack = await repo.ingestAudio(owner, recordId, { ...value.metadata, sourceId, sessionId, epoch }, value.pcm, {id:lease.id, advance});
         requireThat(ack.durable === true && ack.sourceId === lease.sourceId && ack.epoch === lease.epoch && ack.watermark >= sequence, 'native_ack_invalid', 409);
-        await repo.change(lease.id, current => { current.watermark = sequence; current.acceptedSampleEnd = value.metadata.sampleOffset + value.metadata.sampleCount; current.error = null; current.warning = null; current.state = current.stop ? 'draining' : 'recording'; }, { returnRecord: false });
-        lease = await repo.get(lease.id); await unlink(path);
+        // PostgreSQL and a replay of a packet accepted by an older client
+        // still need a separate lease commit before the file may be removed.
+        lease = await repo.get(lease.id);
+        if ((lease.watermark ?? -1) < sequence) {
+          await repo.change(lease.id, advance, {returnRecord:false});
+          lease = await repo.get(lease.id);
+        }
+        await unlink(path);
       }
       if (processed === 16) again.add(token);
       if (!await completeAction(lease) && ((lease.watermark ?? -1) >= 0 || lease.stop || lease.error)) await receipt(lease, false, lease.error || null);

@@ -550,17 +550,15 @@ fn main() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     loop {
-                        // Keep active capture controls responsive. The idle renderer
-                        // sends a 3 s heartbeat and freshness expires after 5 s.
-                        let busy = handle.state::<Client>().captures.active();
-                        tokio::time::sleep(std::time::Duration::from_secs(if busy { 1 } else { 2 })).await;
                         let state = handle.state::<Client>();
+                        // An actual status change interrupts the longer idle wait.
+                        state.menu_bar.wait_for_refresh(state.captures.active()).await;
                         if state.captures.active() {
                             let captures = state.captures.clone();
                             let _ = tauri::async_runtime::spawn_blocking(move || captures.refresh_native_pending()).await;
                         }
                         recording_widget::sync_visibility(&handle);
-                        if !state.resident.renderer_ready() { recording_widget::native_heartbeat(&handle); }
+                        if !state.resident.renderer_ready() && (state.captures.active() || !state.menu_bar.fresh_idle()) { recording_widget::native_heartbeat(&handle); }
                         let active = state.captures.active();
                         state.menu_bar.refresh(active, state.updates.menu(active));
                     }

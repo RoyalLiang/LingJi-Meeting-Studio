@@ -9,7 +9,7 @@ import {IDBFactory,IDBKeyRange,IDBObjectStore,IDBIndex} from 'fake-indexeddb';
 const source=stripTypeScriptTypes(await readFile(new URL('../apps/web/src/audio/queue.ts',import.meta.url),'utf8')).replace(/^import .*;$/gm,'').replaceAll('export ','')+'\nObject.assign(exports,{persistNativeChunk,makeChunk,setLocalQueueBackend,ensureAudioCapacity,enqueue,drainQueue,resetAudioUploadBackoff,setQueueRecords,pendingCount,localManifests,clearRecordAudio,queueStats,downloadPendingAudio,updateQueueState});';
 class ApiError extends Error{constructor(status){super('api');this.status=status;}}
 function harness(indexedDB=new IDBFactory(),api=async()=>{},sessionStorage){
-  const exports={},downloads=[];const navigator={onLine:true};const document={createElement:()=>({click(){}})};const downloadURL={createObjectURL:blob=>{downloads.push(blob);return "blob:fixture";},revokeObjectURL(){}};vm.runInNewContext(source,{databaseOpener,storageError,exports,pcmBase64,crypto,Uint8Array,btoa,AbortSignal,indexedDB,IDBKeyRange,ApiError,api,uploadAudio:(path,chunk)=>api(path,'POST',chunk),navigator,sessionStorage,performance,trace(){},traceEnabled:()=>false,setTimeout,Blob,URL:downloadURL,document,console});return{...exports,indexedDB,navigator,downloads};
+  const exports={},downloads=[];const navigator={onLine:true};const document=Object.assign(new EventTarget(),{createElement:()=>({click(){}})});const downloadURL={createObjectURL:blob=>{downloads.push(blob);return "blob:fixture";},revokeObjectURL(){}};vm.runInNewContext(source,{databaseOpener,storageError,exports,pcmBase64,crypto,Uint8Array,btoa,AbortSignal,indexedDB,IDBKeyRange,ApiError,api,uploadAudio:(path,chunk)=>api(path,'POST',chunk),navigator,sessionStorage,performance,trace(){},traceEnabled:()=>false,setTimeout,Blob,URL:downloadURL,document,Event,console});return{...exports,indexedDB,navigator,downloads,document};
 }
 const chunk=(sourceId='mic',sequence=0,extra={})=>({sessionId:'s',sourceId,epoch:'e',sequence,sampleOffset:sequence*1600,sampleCount:1600,sampleRate:16000,digest:'a'.repeat(64),pcm:'AA==',...extra});
 async function legacy(indexedDB){await new Promise((resolve,reject)=>{const open=indexedDB.open('meeting-studio-audio',1);open.onupgradeneeded=()=>{open.result.createObjectStore('chunks',{keyPath:'key'});open.result.createObjectStore('manifests',{keyPath:'key'});};open.onsuccess=()=>{const db=open.result,tx=db.transaction(['chunks','manifests'],'readwrite');tx.objectStore('chunks').put({key:'r:mic:e:0',recordId:'r',chunk:chunk(),bytes:3200,createdAt:1});tx.objectStore('manifests').put({key:'r:mic',recordId:'r',sourceId:'mic',epoch:'e',lastSequence:0});tx.oncomplete=()=>{db.close();resolve();};};open.onerror=()=>reject(open.error);});}
@@ -354,4 +354,18 @@ test('blocked queue upgrade can be retried after closing the old tab without los
   assert.equal((await queue.localManifests('r'))[0].sampleEnd,1600);
   assert.match(storageError(new DOMException('', 'QuotaExceededError'),'failed').message,/空间不足/);
   assert.match(storageError(new DOMException('', 'VersionError'),'failed').message,/更新聆记/);
+});
+
+
+test('idle menu queue wake fires only after a committed append or permission change',async () => {
+  const h = harness();
+  let wakes = 0;
+  h.document.addEventListener('meeting:queue-changed', () => wakes++);
+  h.setQueueRecords(['r']);
+  h.setQueueRecords(['r']);
+  assert.equal(wakes,1);
+  await h.enqueue('r',chunk());
+  assert.equal(wakes,2);
+  await assert.rejects(h.enqueue('r',chunk('mic',0,{digest:'b'.repeat(64)})),/冲突/);
+  assert.equal(wakes,2);
 });

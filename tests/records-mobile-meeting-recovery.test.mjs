@@ -54,3 +54,31 @@ test('a recovery checkpoint preserves its delivery mode across offline and direc
   delivery='unknown';
   assert.equal(readNativeCheckpoint('key'),null);
 });
+
+test('deferring a damaged meeting preserves the verified saved prefix and does not replace a newer recording', async () => {
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL('../apps/web/src/sync/native-recording-checkpoint.ts', import.meta.url))],
+    write: false, bundle: true, format: 'iife', globalName: 'checkpoint',
+  });
+  const key = 'lingji:native-recording:test';
+  const saved = { id: 'bdfe5afd-0045-46ac-a124-df594b80493d', at: 1, sequence: 9, offset: 143500, marks: [3], meeting: true, delivery: 'held-legacy' };
+  const items = new Map([[key, JSON.stringify(saved)]]);
+  let full = true;
+  const localStorage = {
+    getItem: name => items.get(name),
+    setItem: (name, value) => { if (full) throw Error('storage full'); items.set(name, value); },
+    removeItem: name => items.delete(name),
+  };
+  const { deferNativeMeeting, deferredCheckpointKey, readNativeCheckpoint } = runInNewContext(outputFiles[0].text + '\ncheckpoint', { localStorage });
+  assert.equal(deferNativeMeeting(key, 'other'), false);
+  assert.throws(() => deferNativeMeeting(key, saved.id), /storage full/);
+  assert.equal(readNativeCheckpoint(key)?.sequence, 9);
+  full = false;
+  assert.equal(deferNativeMeeting(key, saved.id), true);
+  assert.equal(items.has(key), false);
+  assert.equal(items.get(deferredCheckpointKey(key, saved.id)), JSON.stringify(saved));
+  assert.equal(readNativeCheckpoint(deferredCheckpointKey(key + '-other', saved.id)), null);
+  items.set(key, JSON.stringify({ ...saved, meeting: undefined }));
+  assert.equal(deferNativeMeeting(key, saved.id), false);
+  assert.ok(items.has(key));
+});

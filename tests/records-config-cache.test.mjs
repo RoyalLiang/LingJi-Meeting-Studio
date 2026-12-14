@@ -26,3 +26,31 @@ test('desktop lanes share parsed settings but explicit reads environment and sav
   await assert.rejects(readConfig(root,{}, {cache:true}),SyntaxError);
  }finally{JSON.parse=parse;await Promise.all([rm(root,{recursive:true,force:true}),rm(other,{recursive:true,force:true})]);}
 });
+
+test('worker config checks the local model asynchronously and observes installation changes immediately',async()=>{
+  const {providerStatus}=await import('../services/records/src/providers.mjs');
+  const {syncBuiltinESMExports}=await import('node:module');
+  const {default:fs}=await import('node:fs');
+  const root=await mkdtemp(join(tmpdir(),'config-model-')), manifest=join(root,'manifest.json');
+  const env={LINGJI_LOCAL_ASR_DIR:root};
+  const original=fs.existsSync;
+  let synchronous=0;
+  try {
+    fs.existsSync = path => { if(path===manifest) synchronous++; return original(path); };
+    syncBuiltinESMExports();
+    assert.equal((await readConfig(root,env,{cache:true})).ASR_PROVIDER,'doubao');
+    await writeFile(manifest,'{}');
+    const installed=await readConfig(root,env,{cache:true});
+    assert.equal(installed.ASR_PROVIDER,'sensevoice-local');
+    for(let i=0;i<10;i++) assert.equal(providerStatus(installed).asr,true);
+    assert.equal(synchronous,0);
+    await rm(manifest);
+    assert.equal(providerStatus(installed).asr,false);
+    assert.equal((await readConfig(root,env,{cache:true})).ASR_PROVIDER,'doubao');
+    const explicit=await readConfig(root,{...env,ASR_PROVIDER:'sensevoice-local'},{cache:true});
+    assert.equal(providerStatus(explicit).asr,false);
+  } finally {
+    fs.existsSync=original; syncBuiltinESMExports();
+    await rm(root,{recursive:true,force:true});
+  }
+});

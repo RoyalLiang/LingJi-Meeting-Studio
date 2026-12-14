@@ -9,6 +9,7 @@ final class NativeMicrophone {
     private var observers: [NSObjectProtocol] = []
     private var wantsRecording = false
     private var draining = false
+    private var released: (id: String, bytes: Int)?
     private var saveTask: UIBackgroundTaskIdentifier = .invalid
 
     private func protectSave() {
@@ -67,6 +68,23 @@ final class NativeMicrophone {
             }
             return
         }
+        if parts[0] == "native-release", parts.count == 3 {
+            guard let bytes = Int(parts[2]), bytes >= 0, bytes.isMultiple(of: 2) else { return }
+            guard let capture, capture.id == id, !wantsRecording, draining else {
+                send(id, released?.id == id && released?.bytes == bytes ? "released" : "retained")
+                return
+            }
+            capture.removeConfirmed(bytes: bytes) { [weak self] removed in
+                guard let self else { return }
+                if removed && self.capture === capture {
+                    self.capture = nil
+                    self.released = (id, bytes)
+                    self.endSave()
+                }
+                self.send(id, removed ? "released" : "retained")
+            }
+            return
+        }
         guard let capture, capture.id == id else {
             if parts[0] == "native-read" && parts.count == 3 && startingID == id {
                 send(id, "read:\(parts[2]):starting")
@@ -89,7 +107,7 @@ final class NativeMicrophone {
         case "native-finish":
             finish()
         case "native-release":
-            guard !wantsRecording, draining else { return }
+            guard parts.count == 2, !wantsRecording, draining else { return }
             endSave()
             capture.remove()
             self.capture = nil
@@ -184,6 +202,7 @@ final class NativeMicrophone {
     }
 
     private func resume(_ capture: Capture) {
+        guard !draining, wantsRecording, self.capture === capture else { return }
         do {
             try startEngine(capture)
             send(capture.id, "native-resumed")
@@ -224,6 +243,7 @@ private final class Capture {
     private var bytesWritten = 0
     private var level = 0.0
     private var ended = false
+    private var readToEnd = false
     private var failed = false
 
     init(id: String, restoring: Bool = false) throws {
@@ -276,6 +296,7 @@ private final class Capture {
             } else if available < self.chunkSize && !self.ended {
                 result = "wait"
             } else if available == 0 {
+                self.readToEnd = true
                 result = self.failed ? "interrupted" : "end"
             } else {
                 do {
@@ -305,6 +326,24 @@ private final class Capture {
         queue.async {
             self.ended = true
             do { try self.file.synchronize() } catch { self.failed = true }
+        }
+    }
+
+    // A failed unlink keeps the handle readable. Never infer success from a
+    // missing callback or discard a file that grew after the final read.
+    func removeConfirmed(bytes: Int, reply: @escaping (Bool) -> Void) {
+        queue.async {
+            var removed = false
+            if self.ended && self.readToEnd && bytes == self.bytesWritten,
+               let length = try? self.file.seekToEnd(), length == UInt64(bytes) {
+                do {
+                    try FileManager.default.removeItem(at: self.url)
+                    try? self.file.close()
+                    removed = true
+                } catch { /* Leave the active handle available for retry. */ }
+            }
+            let result = removed
+            DispatchQueue.main.async { reply(result) }
         }
     }
 

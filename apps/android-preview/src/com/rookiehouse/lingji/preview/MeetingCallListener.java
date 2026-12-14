@@ -26,6 +26,19 @@ public final class MeetingCallListener extends NotificationListenerService {
     static boolean connected() { return connected; }
     static boolean inMeeting() { return !calls.isEmpty(); }
 
+    static boolean accessGranted(android.content.Context context) {
+        try {
+            return context.getSystemService(android.app.NotificationManager.class)
+                .isNotificationListenerAccessGranted(new android.content.ComponentName(context, MeetingCallListener.class));
+        } catch (RuntimeException failure) { return false; }
+    }
+
+    static void reconnect(android.content.Context context) {
+        if (connected || !accessGranted(context)) return;
+        try { requestRebind(new android.content.ComponentName(context, MeetingCallListener.class)); }
+        catch (RuntimeException ignored) { /* Only onListenerConnected can confirm the binding. */ }
+    }
+
     @Override public void onListenerConnected() {
         listener = this;
         if (watching) refresh();
@@ -37,7 +50,8 @@ public final class MeetingCallListener extends NotificationListenerService {
         StatusBarNotification[] active;
         try { active = getActiveNotifications(); }
         catch (SecurityException denied) { return; }
-        if (active != null) for (StatusBarNotification notification : active) onNotificationPosted(notification);
+        if (active == null) return;
+        for (StatusBarNotification notification : active) onNotificationPosted(notification);
         connected = true;
     }
 
@@ -49,7 +63,7 @@ public final class MeetingCallListener extends NotificationListenerService {
     }
 
     @Override public void onNotificationPosted(StatusBarNotification entry) {
-        if (!watching || entry == null || entry.getKey() == null || !APPS.contains(entry.getPackageName())) return;
+        if (listener != this || !watching || entry == null || entry.getKey() == null || !APPS.contains(entry.getPackageName())) return;
         Notification notification = entry.getNotification();
         if (notification == null) { calls.remove(entry.getKey()); return; }
         int type = Build.VERSION.SDK_INT >= 34 && notification.extras != null
@@ -59,5 +73,5 @@ public final class MeetingCallListener extends NotificationListenerService {
         else calls.remove(entry.getKey());
     }
 
-    @Override public void onNotificationRemoved(StatusBarNotification entry) { if (watching && entry != null && entry.getKey() != null) calls.remove(entry.getKey()); }
+    @Override public void onNotificationRemoved(StatusBarNotification entry) { if (listener == this && watching && entry != null && entry.getKey() != null) calls.remove(entry.getKey()); }
 }

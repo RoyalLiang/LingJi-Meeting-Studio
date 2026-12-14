@@ -696,6 +696,15 @@ impl Captures {
                         }
                     }
                 }
+                #[cfg(target_os = "windows")]
+                if let CaptureStream::Application(application) = &mut stream {
+                    if let Err(message) = application.finish() {
+                        // Keep already-enqueued frames. A timeout must neither
+                        // report a clean stop nor reopen a still-owned endpoint.
+                        worker_error.lock().unwrap().get_or_insert(message);
+                        worker_stop.store(true, Ordering::Release);
+                    }
+                }
                 drop(stream);
                 if rebuild.load(Ordering::Acquire) && !worker_stop.load(Ordering::Acquire) {
                     if stable_since.elapsed() >= Duration::from_secs(10) { restarts=0; }

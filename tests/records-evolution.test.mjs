@@ -199,3 +199,53 @@ test('an idle event-driven worker exits promptly on SIGTERM instead of waiting f
     assert.equal(code, 0, errors); assert.equal(signal, null);
   } finally { clearTimeout(timer); }
 });
+
+test('SQLite routes cross-connection work even when a local commit races with the WAL watcher', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lingji-routed-worker-'));
+  const reader = await createRepository({ root, databaseUrl: '' }), writer = await createRepository({ root, databaseUrl: '' });
+  const wakeup = createWorkerWakeup(reader);
+  t.after(async () => { wakeup.close(); await writer.close(); await reader.close(); await rm(root, {recursive:true,force:true}); });
+  const minutes = wakeup.cursor('minutes');
+  let unrelated = false;
+  const waiting = wakeup.wait(minutes, 10000, 0, 'minutes').then(() => {unrelated=true;});
+  const voice = wakeup.cursor('voiceprints');
+  const external = wakeup.wait(voice, 2500, 0, 'voiceprints');
+  await writer.insert({kind:'voiceprint-job',id:crypto.randomUUID(),status:'queued',owner:'synthetic'});
+  for (let i=0; i<5; i++) await reader.insert(createRecord('synthetic'));
+  await external;
+  assert.notEqual(wakeup.cursor('voiceprints'),voice);
+  assert.ok(wakeup.cursor('audio') > 0);
+  assert.equal(wakeup.cursor('minutes'),minutes);
+  assert.equal(unrelated,false);
+  await writer.insert({kind:'learning-training',id:crypto.randomUUID(),status:'queued',owner:'synthetic'});
+  await writer.insert({kind:'workspace-analysis',id:crypto.randomUUID(),status:'queued',owner:'synthetic'});
+  await Promise.all(['workspace','learning'].map(lane=>wakeup.wait(0,2500,0,lane)));
+  for(const lane of ['workspace','learning']) assert.ok(wakeup.cursor(lane)>0);
+  assert.equal(unrelated,false);
+  wakeup.close(); await waiting;
+});
+
+test('audio-only commits do not schedule nextWorkAt SQL on the other ten lanes', async t=>{
+  const {runWorkerLane}=await import('../services/records/src/worker.mjs');
+  const lanes=['audio','backup','realtime','minutes','intents','translation','translation-live','translation-preview','workspace','learning','voiceprints'];
+  const root=await mkdtemp(join(tmpdir(),'lingji-worker-lanes-'));
+  const repo=await createRepository({root,databaseUrl:''}),wake=createWorkerWakeup(repo);
+  const errors=[],runs=new Map(),next=repo.nextWorkAt.bind(repo);let stopping=false;
+  repo.nextWorkAt=async lane=>{runs.set(lane,(runs.get(lane)||0)+1);return next(lane);};
+  const running=lanes.map(lane=>runWorkerLane(repo,lane,wake,()=>stopping,15,error=>errors.push(error)));
+  t.after(async()=>{stopping=true;wake.close();await Promise.all(running);await repo.close();await rm(root,{recursive:true,force:true});});
+  const until=async ready=>{
+    const timeout=Date.now()+5000;
+    while(!ready() && Date.now()<timeout && !errors.length)await new Promise(resolve=>setTimeout(resolve,5));
+    assert.deepEqual(errors,[]);assert.ok(ready());
+  };
+  await until(()=>lanes.every(lane=>runs.get(lane)>=2));runs.clear();
+  const record=createRecord('synthetic');record.gcAt=Date.now();
+  await repo.insert(record);
+  for(let i=0;i<16;i++)await repo.change(record.id,r=>{r.title='audio-only-'+i;});
+  await until(()=>runs.has('audio'));
+  await new Promise(resolve=>setTimeout(resolve,50));
+  t.diagnostic(JSON.stringify({commits:17,nextWorkAt:Object.fromEntries(runs)}));
+  assert.deepEqual([...runs.keys()],['audio']);
+  assert.deepEqual(errors,[]);
+});

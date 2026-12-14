@@ -26,31 +26,40 @@ public final class MeetingCaptureService extends Service {
     private static final int RATE = 16000;
     private static final int SAMPLES = RATE / 4;
     static Consumer<String> messages;
-    private static MeetingCaptureService active;
+    private static volatile MeetingCaptureService active;
+    // Android can destroy the Service while its worker still owns AudioRecord
+    // or is syncing the last encrypted frame. Only that worker clears this flag.
+    private static volatile boolean monitoring;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger queued = new AtomicInteger();
     private final byte[] bytes = new byte[SAMPLES * 2];
     private long sent;
     private static String authorized;
+    private static long generation;
+    private long session;
+    private boolean opening;
     private String captureId, owner;
     private NativeMicrophone recording;
     private volatile NativeMicrophone.MeetingWriter writer;
     private int latestStart;
 
     static synchronized boolean authorize(String id) {
-        if (active != null) return false;
+        if (active != null || monitoring) return false;
+        generation++;
         authorized = id;
         return true;
     }
 
     static synchronized boolean keepRecording() {
-        return active != null && active.running && active.writer != null
+        return active != null && active.running && (active.writer != null || active.opening)
             && active.captureId != null && active.captureId.equals(authorized);
     }
 
+    static boolean monitoring() { return monitoring; }
+
     @Override public void onTaskRemoved(Intent rootIntent) {
         if (!keepRecording()) {
-            revoke(captureId);
+            if (accepts(captureId, session)) revoke(captureId);
             stopSelf(latestStart);
         }
         super.onTaskRemoved(rootIntent);
@@ -58,16 +67,32 @@ public final class MeetingCaptureService extends Service {
 
     // A late service start or a simultaneous first frame must not create an
     // untracked file after the activity confirms cancellation.
-    static synchronized void revoke(String id) {
-        if (id != null && id.equals(authorized)) authorized = null;
+    static synchronized long generation() { return generation; }
+
+    static synchronized boolean accepts(String id, long token) {
+        return token != 0 && token == generation && java.util.Objects.equals(authorized, id);
+    }
+
+    static synchronized boolean revoke(String id) {
+        if (!java.util.Objects.equals(id, authorized)) return false;
+        authorized = null;
+        generation++;
+        return active != null && active.opening;
     }
 
     private boolean openMeeting() throws IOException {
+        if (owner == null || NativeMicrophone.findMeeting(this, owner) != null) throw new IOException("Recover previous meeting first");
         synchronized (MeetingCaptureService.class) {
-            if (!running || !captureId.equals(authorized) || !MeetingCallListener.connected()) return false;
-            if (owner == null || NativeMicrophone.findMeeting(this, owner) != null) throw new IOException("Recover previous meeting first");
+            if (!running || !accepts(captureId, session) || !MeetingCallListener.connected()) return false;
+            opening = true;
+        }
+        // Publication may block on storage. While it is outstanding,
+        // cancellation must keep the recovery handle even if stat says ENOENT.
+        try {
             writer = RecordingService.openMeeting(recording);
-            return true;
+            return running && !finishing && accepts(captureId, session) && MeetingCallListener.connected();
+        } finally {
+            synchronized (MeetingCaptureService.class) { opening = false; }
         }
     }
     private volatile boolean running, paused, finishing;
@@ -120,6 +145,12 @@ public final class MeetingCaptureService extends Service {
             return START_NOT_STICKY;
         }
         if (running) return START_NOT_STICKY;
+        captureId = intent == null ? null : intent.getStringExtra("capture");
+        session = intent == null ? 0 : intent.getLongExtra("generation", 0);
+        if (!accepts(captureId, session)) {
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         try {
             android.app.Notification notice = RecordingService.notification(this, false, 0, "等待会议通话");
             if (Build.VERSION.SDK_INT >= 30) startForeground(2, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
@@ -129,12 +160,17 @@ public final class MeetingCaptureService extends Service {
             stopSelf(startId);
             return START_NOT_STICKY;
         }
-        captureId = intent == null ? null : intent.getStringExtra("capture");
         owner = intent == null ? null : intent.getStringExtra("owner");
         active = this;
         MeetingCallListener.watch(true);
         running = true;
-        new Thread(this::monitor, "lingji-meeting-audio").start();
+        monitoring = true;
+        try { new Thread(this::monitor, "lingji-meeting-audio").start(); }
+        catch (RuntimeException failure) {
+            monitoring = running = false;
+            send("system-audio-error:无法启动录音，请稍后重试");
+            stopSelf(startId);
+        }
         return START_NOT_STICKY;
     }
 
@@ -143,10 +179,9 @@ public final class MeetingCaptureService extends Service {
     }
 
     private void monitor() {
-        AudioManager audio = getSystemService(AudioManager.class);
         int calls = 0;
-        long deadline = SystemClock.elapsedRealtime() + 5000;
         try {
+            AudioManager audio = getSystemService(AudioManager.class);
             if (captureId != null) {
                 // Warm the Keystore off both the UI and audio threads before opening AudioRecord.
                 recording = new NativeMicrophone(this, captureId, owner);
@@ -156,19 +191,18 @@ public final class MeetingCaptureService extends Service {
                     return;
                 }
             }
-            while (running && !MeetingCallListener.connected() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(250);
-            if (!running) return;
-            if (!MeetingCallListener.connected()) {
-                report("system-audio-error:通话通知检测尚未连接，请检查授权后重试");
-                return;
-            }
+            if (!awaitConnection()) return;
             main.post(() -> { if (running) send("system-audio-armed"); });
-            while (running && MeetingCallListener.connected() && calls < 4) {
+            while (running && !finishing && calls < 4) {
+                if (!MeetingCallListener.connected()) {
+                    calls = 0;
+                    if (!awaitConnection()) return;
+                }
                 calls = inMeeting(audio) ? calls + 1 : 0;
                 SystemClock.sleep(250);
             }
-            if (running && MeetingCallListener.connected()) capture(audio);
-            if (running && !MeetingCallListener.connected()) report("system-audio-error:通话通知授权已关闭");
+            if (running && !finishing && accepts(captureId, session) && MeetingCallListener.connected()) capture(audio);
+            if (running && !MeetingCallListener.connected()) report("system-audio-error:通话通知连接中断，已停止录音，请检查授权");
         } catch (IOException | RuntimeException failure) {
             if (running) {
                 if (captureId != null && lowSpace(getNoBackupFilesDir().getUsableSpace())) {
@@ -176,14 +210,27 @@ public final class MeetingCaptureService extends Service {
                 } else report("system-audio-error:录音中断，请检查麦克风权限与可用存储空间");
             }
         } finally {
+            monitoring = false;
             if (recording != null) recording.discardHeader();
             main.post(() -> {
                 // The writer is now closed. A destroyed service must never
                 // send an end event to a newly armed recording.
                 if (active == this) stopSelf(latestStart);
-                if (active == this || active == null && authorized == null) send("system-audio-ended");
+                if (active == this) send("system-audio-ended");
             });
         }
+    }
+
+    private boolean awaitConnection() {
+        for (int attempt = 0; attempt < 2 && running && !finishing && accepts(captureId, session); attempt++) {
+            if (MeetingCallListener.connected()) return true;
+            MeetingCallListener.reconnect(this);
+            for (int i = 0; i < 10 && running && !finishing && !MeetingCallListener.connected(); i++) SystemClock.sleep(250);
+        }
+        if (!running || finishing || !accepts(captureId, session)) return false;
+        if (MeetingCallListener.connected()) return true;
+        report("system-audio-error:通话通知检测尚未连接，请检查授权后重试");
+        return false;
     }
 
     private void capture(AudioManager audio) throws IOException {
@@ -354,8 +401,8 @@ public final class MeetingCaptureService extends Service {
 
     @Override public void onDestroy() {
         running = false;
-        revoke(captureId);
         if (active == this) {
+            if (accepts(captureId, session)) revoke(captureId);
             active = null;
             MeetingCallListener.watch(false);
         }

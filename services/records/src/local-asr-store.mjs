@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { requireThat, publicSources, publicTranscription } from '../../../packages/records/src/record.mjs';
 import { cursorKey } from './projections.mjs';
+import { foldSearchText } from './record-search.mjs';
+import { analysisInput } from '../../../packages/records/src/workspaces.mjs';
+import { automaticMinutesAt } from '../../../packages/records/src/automation.mjs';
 
 const MAX_CHUNKS = 128, MAX_SAMPLES = 16000 * 30;
-export async function createLocalAsrStore({ db, pool, sqliteStore, postgresStore, transaction, select, write, getHeader, stats, committed }) {
+export async function createLocalAsrStore({ db, pool, sqliteStore, postgresStore, transaction, select, write, getHeader, stats, committed, writeTranscriptProjection }) {
   const field = key => pool ? `data->>'${key}'` : `json_extract(data,'$.${key}')`;
   const sequence = pool ? `(${field('sequence')})::bigint` : field('sequence');
   const state = field('state'), source = field('sourceId'), epoch = field('epoch');
@@ -72,7 +75,7 @@ export async function createLocalAsrStore({ db, pool, sqliteStore, postgresStore
     }
     record.nextWorkAt=Math.min(...Object.values(record.workAt).filter(value=>typeof value==='number' && Number.isFinite(value)));
   }
-  function* persist(record, original, before, events) {
+  function* persist(record, original, before, events, added) {
     const cacheRows=[];
     for (const chunk of record.chunks) {
       const previous=original.get(chunk.key),json=JSON.stringify(chunk);
@@ -83,17 +86,25 @@ export async function createLocalAsrStore({ db, pool, sqliteStore, postgresStore
       }
     }
     const counts={...record.$counts},offsets={...record.$offsets},summary=record.$audio;
+    for (const segment of added || []) {
+      const position = (offsets.segments || 0) + counts.segments++;
+      const data = JSON.stringify({...segment,translationPending:Number(Boolean(record.translationTarget))});
+      yield write('INSERT INTO record_collections(record_id,field,position,data) VALUES($1,$2,$3,$4)',[record.id,'segments',position,data]);
+      cacheRows.push({field:'segments',position,data});
+    }
     if (events.length) {
       const metaRow=(yield select('SELECT data FROM record_feed_meta WHERE id=$1',[record.id]))[0]; requireThat(metaRow,'storage_corrupt',500);
       const meta={...decode(metaRow),cursor:record.cursor,writeVersion:randomUUID()};
+      if (added) meta.analysisInput = analysisInput(record);
       let previousCursor=before.cursor;
       for (const event of events) {
         cacheRows.push({field:'events',position:(offsets.events || 0)+counts.events,data:JSON.stringify(event)});
         yield write('INSERT INTO record_collections(record_id,field,position,data) VALUES($1,$2,$3,$4)',[record.id,'events',(offsets.events || 0)+counts.events,JSON.stringify(event)]);
         if (counts.events===1000) {yield write("DELETE FROM record_collections WHERE record_id=$1 AND field='events' AND position=$2",[record.id,offsets.events || 0]);offsets.events=(offsets.events || 0)+1;} else counts.events++;
-    summary.audio=summary.audio.map(receipt=>({...receipt,cursor:event.cursor}));
-    const set={cursor:event.cursor,updatedAt:record.updatedAt,sources:publicSources(record.sources),transcription:publicTranscription(record),audio:summary.audio,nextWorkAt:record.nextWorkAt};
-        const feed={...event,projection:true,delta:{baseCursor:previousCursor,cursor:event.cursor,set,remove:[],segments:{upsert:[],remove:[]}}};
+        summary.audio=summary.audio.map(receipt=>({...receipt,cursor:event.cursor}));
+        const set={cursor:event.cursor,updatedAt:record.updatedAt,sources:publicSources(record.sources),transcription:publicTranscription(record),audio:summary.audio,nextWorkAt:record.nextWorkAt};
+        if (added) Object.assign(set,{transcriptRevision:record.transcriptRevision,pendingChunks:summary.pendingChunks,speakers:record.speakers});
+        const feed={...event,projection:true,delta:{baseCursor:previousCursor,cursor:event.cursor,set,remove:[],segments:{upsert:added || [],remove:[]}}};
         yield write('INSERT INTO record_feed_events(record_id,cursor,data) VALUES($1,$2,$3)',[record.id,cursorKey(event.cursor),JSON.stringify(feed)]);previousCursor=event.cursor;
       }
       meta.first=decode((yield select("SELECT data FROM record_collections WHERE record_id=$1 AND field='events' ORDER BY position LIMIT 1",[record.id]))[0]).cursor;
@@ -113,6 +124,78 @@ export async function createLocalAsrStore({ db, pool, sqliteStore, postgresStore
     },
     localAsrTail: id => transaction((function*(){return (yield select("SELECT data FROM record_collections WHERE record_id=$1 AND field='segments' ORDER BY position DESC LIMIT 3",[id])).map(decode).reverse();})(),true),
     inspectLocalAsr: (id, claim) => transaction((function*(){return (yield* view(id,claim,false))?.record || null;})(),true),
+    async commitLiveTranscript(id, claim, operation, {streaming=false}={}) {
+      // Only handle a pure live append. Sealing, retries that clear an error,
+      // old translation windows and legacy projections use the full transaction.
+      const outcome = await transaction((function*(){
+        const selected = yield* view(id,claim,true);
+        if (!selected) return;
+        const {record,original} = selected;
+        if (record.capture !== 'recording' || record.deleted || Date.parse(record.deleteAt)<=Date.now()
+          || (record.translationTarget && record.translationLiveFromMs == null && record.$counts.segments)
+          || record.minutesRevision || record.syncRecording
+          || record.sources.some(source=>source.asr?.state==='failed')
+          || record.chunks.some(chunk=>chunk.error || chunk.expired || chunk.attempts>=5) || !record.workAt
+          || !claim?.fence || claim.generation!==record.generation || !claim.chunks?.length
+          || claim.chunks.some(chunk=>!record.chunks.some(c=>c.key===chunk.key && c.fence===claim.fence && c.state==='processing'))) return;
+        // The model-only provider checks all outstanding chunks for errors.
+        // Fall back when this bounded view would not include that check.
+        if (record.realtimeAudioConsent && record.$audio.pendingChunks!==record.chunks.filter(c=>c.state!=='done').length) return;
+        const row = (yield select('SELECT data FROM record_list_projection WHERE id=$1',[id]))[0];
+        const list = row && decode(row);
+        if (list?.searchVersion !== 3 || list.summary.hasMinutes || list.deleted || list.owner !== record.owner
+          || list.summary.transcriptRevision !== record.transcriptRevision
+          || list.overview?.segments?.length !== record.$counts.segments) return;
+        const previousInput = analysisInput(record), previousSearch = {search:list.search};
+        const before = {baseVersion:record.$version,cursor:record.cursor};
+        const stable = () => immutableHeader({...record,segments:undefined,speakers:undefined,
+          transcription:undefined,transcriptRevision:undefined});
+        const baseline = stable();
+        const selectedKeys = new Set(claim.chunks.map(chunk=>chunk.key));
+        record.segments = [];
+        const result = operation(record);
+        requireThat(!result?.then,'invalid_local_asr_mutation',500);
+        if (!record.events.length) return;
+        requireThat(record.events.length===1 && record.events[0].type==='transcript.committed' &&
+          stable()===baseline && selectedKeys.size===claim.chunks.length && selectedKeys.size<=record.$audio.pendingChunks &&
+          record.chunks.every(chunk=>selectedKeys.has(chunk.key) ? chunk.state==='done' :
+            original.get(chunk.key)?.json===JSON.stringify(chunk)),'invalid_local_asr_mutation',500);
+        const added = record.segments;
+        record.$audio.pendingChunks -= selectedKeys.size;
+        const seconds = Math.round(record.$audio.durationMs / 1000);
+        Object.assign(list.summary,{updatedAt:record.updatedAt,seconds,transcription:publicTranscription(record),
+          transcriptRevision:record.transcriptRevision,segments:record.$counts.segments + added.length});
+        const overview = list.overview;
+        overview.overviewSeconds = seconds;
+        overview.usage.samples = record.usage.samples;
+        if (added.length) {
+          const suffix = '\n' + added.flatMap(segment=>[segment.speaker,segment.text]).filter(Boolean).join('\n');
+          list.searchBody += suffix;
+          list.search += foldSearchText(suffix);
+          overview.transcriptRevision = record.transcriptRevision;
+          overview.segments.push(...added.map(({id,revision})=>({id,revision})));
+          overview.overviewExcerpt = [overview.overviewExcerpt,...added.map(segment=>segment.text)].filter(Boolean).join(' ').slice(0,500);
+          record.workAt.intents = Math.max(record.intentLease||0,record.intentRetryAt||0,Date.now());
+          if (record.translationTarget) {
+            record.workAt.translation = Date.now();
+            if (added.some(segment=>segment.endMs >= (record.translationLiveFromMs ?? 0))) record.workAt['translation-live'] = Date.now();
+          }
+          // Preserve any live job's existing lease; never hydrate its snapshot.
+          if (record.autoMinutes?.enabled && (!record.$counts.jobs ||
+            !(yield select(`SELECT 1 FROM record_collections WHERE record_id=$1 AND field='jobs' AND ${field('status')} IN ('queued','running') LIMIT 1`,[id])).length)) {
+            record.workAt.minutes = automaticMinutesAt({...record,jobs:[]});
+          }
+        }
+        record.workAt['translation-preview'] = null;
+        schedule(record,streaming);
+        delete record.segments;
+        yield* persist(record,original,before,record.events,added);
+        return {record,transcript:{list,previousInput,previousSearch}};
+      })(),false,writeTranscriptProjection);
+      if (!outcome) return false;
+      committed([outcome.record]);
+      return true;
+    },
     async changeLocalAsr(id, claim, operation, { streaming=false }={}) {
       const outcome=await transaction((function*(){
         const selected=yield* view(id,claim,true);if (!selected) return {changed:false};

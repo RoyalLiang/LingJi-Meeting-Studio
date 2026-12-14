@@ -11,6 +11,7 @@ pub struct StatusBar {
     tray: TrayIcon<Wry>,
     menu: Menu<Wry>,
     report: Mutex<Option<(Report, Instant)>>,
+    changed: tokio::sync::Notify,
     last: Mutex<Option<Presentation>>,
     record: MenuItem<Wry>,
     status: MenuItem<Wry>,
@@ -151,6 +152,7 @@ impl StatusBar {
             tray,
             menu,
             report: Mutex::new(None),
+            changed: tokio::sync::Notify::new(),
             last: Mutex::new(None),
             record,
             status,
@@ -167,7 +169,27 @@ impl StatusBar {
         })
     }
     pub fn report(&self, report: Report) {
-        *self.report.lock().unwrap() = Some((report, Instant::now()));
+        let mut last = self.report.lock().unwrap();
+        let changed = last.as_ref().is_none_or(|(prior, time)| *prior != report || time.elapsed() >= prior.display_ttl(false));
+        *last = Some((report, Instant::now()));
+        if changed { self.changed.notify_one(); }
+    }
+    pub fn fresh_idle(&self) -> bool {
+        self.report.lock().unwrap().as_ref().is_some_and(|(report, time)|
+            report.idle() && time.elapsed() < report.display_ttl(false))
+    }
+    pub async fn wait_for_refresh(&self, active: bool) {
+        let delay = if active { Duration::from_secs(1) } else {
+            let last = self.report.lock().unwrap();
+            match last.as_ref() {
+                Some((report, time)) if report.idle() => {
+                    let remaining = report.display_ttl(false).saturating_sub(time.elapsed());
+                    if remaining.is_zero() { Duration::from_secs(6) } else { remaining.min(Duration::from_secs(6)) }
+                }
+                _ => Duration::from_secs(2),
+            }
+        };
+        let _ = tokio::time::timeout(delay, self.changed.notified()).await;
     }
     pub fn has_pending(&self) -> bool {
         self.report
@@ -232,7 +254,7 @@ impl StatusBar {
         let empty = Report::default();
         let (report, fresh) = guard
             .as_ref()
-            .map(|(r, time)| (r, time.elapsed() < Duration::from_secs(5)))
+            .map(|(r, time)| (r, time.elapsed() < r.display_ttl(native_active)))
             .unwrap_or((&empty, false));
         let view = present(report, native_active, fresh);
         drop(guard);

@@ -8,7 +8,7 @@ import {encodeStorage,decodeStorage} from './storage-codec.mjs';
 import {requireThat} from '../../../packages/records/src/record.mjs';
 
 
-const listingFields = ['id','kind','owner','deleted','deleteAt','nextWorkAt','workAt','createdAt','recordId','status','automatic','syncRecording','syncSourceId','autoMinutes'];
+const listingFields = ['$version','id','kind','owner','deleted','deleteAt','nextWorkAt','workAt','createdAt','recordId','status','automatic','syncRecording','syncSourceId','autoMinutes'];
 
 // New envelopes contain the indexed listing fields. Decode old envelopes and ad-hoc fields on demand.
 export function sqliteMetadataSource(kind, keys) {

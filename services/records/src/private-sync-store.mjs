@@ -1,3 +1,4 @@
+import { compactAudioReceipts, firstPackedReceipt, loadAudioReceipts } from './audio-receipts.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -22,6 +23,7 @@ const schema = [
   'CREATE TABLE IF NOT EXISTS sync_audio_retention (owner TEXT PRIMARY KEY, acknowledged BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_audio_confirmed (owner TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(owner,seq))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retired_ops (owner TEXT NOT NULL, op TEXT NOT NULL, seq BIGINT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(owner,op))',
+  'CREATE INDEX IF NOT EXISTS sync_audio_receipt_age ON sync_audio_retired_ops(owner,seq)',
   'CREATE TABLE IF NOT EXISTS sync_import_claims (owner TEXT NOT NULL, item TEXT NOT NULL, device TEXT NOT NULL, expires BIGINT NOT NULL, PRIMARY KEY(owner,item))',
   'CREATE INDEX IF NOT EXISTS sync_import_expiry ON sync_import_claims(owner,expires) WHERE expires>0',
   'CREATE TABLE IF NOT EXISTS sync_credentials (owner TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,id))',
@@ -80,6 +82,9 @@ export async function createPrivateSyncStore({ root, pool }) {
     await write(async conn => {
       if (pool) await run(conn, "SELECT pg_advisory_xact_lock(hashtext('lingji-private-sync-schema'))");
       for (const sql of schema) await run(conn, sql);
+      await run(conn, `CREATE TABLE IF NOT EXISTS sync_audio_receipt_pages (
+        owner TEXT NOT NULL, first_op TEXT ${pool ? 'COLLATE "C"' : ''} NOT NULL,
+        entries BYTEA NOT NULL, PRIMARY KEY(owner,first_op))`);
       if (pool) {
         await run(conn, 'ALTER TABLE sync_delta ADD COLUMN IF NOT EXISTS payload_bytes BIGINT');
       } else if (!(await run(conn, 'PRAGMA table_info(sync_delta)')).some(column => column.name === 'payload_bytes')) {
@@ -103,7 +108,7 @@ export async function createPrivateSyncStore({ root, pool }) {
     if (needed <= 0) return 0;
     const [checkpoint] = await run(conn, 'SELECT acknowledged FROM sync_audio_retention WHERE owner=$1', [owner]);
 
-    let reclaimed = 0;
+    let reclaimed = 0, retired = 0;
     while (reclaimed < needed) {
       const rows = await run(conn, `WITH page AS (
         SELECT seq, ${operationBytes} AS bytes FROM sync_delta WHERE owner=$1 AND
@@ -125,11 +130,13 @@ export async function createPrivateSyncStore({ root, pool }) {
       }
       // Retain only each operation's fingerprint so a lost response can be retried after reclamation.
       await run(conn, `INSERT INTO sync_audio_retired_ops(owner,op,seq,fingerprint) VALUES ${values.join(',')}`, params);
+      retired += rows.length;
       const seqs = rows.map(row => row.seq);
       const ids = seqs.map((_, index) => '$' + (index + 2)).join(',');
       await run(conn, `DELETE FROM sync_delta WHERE owner=$1 AND seq IN (${ids})`, [owner, ...seqs]);
       await run(conn, `DELETE FROM sync_audio_confirmed WHERE owner=$1 AND seq IN (${ids})`, [owner, ...seqs]);
     }
+    await compactAudioReceipts(run, conn, owner, retired);
     if (reclaimed > 0) await run(conn, 'UPDATE sync_vaults SET bytes=bytes-$2 WHERE owner=$1', [owner, reclaimed]);
     return reclaimed;
   }
@@ -248,7 +255,7 @@ export async function createPrivateSyncStore({ root, pool }) {
         // A full audio journal must still accept receipts for durable desktop audio.
         const other = receipts ? [] : await run(conn, 'SELECT bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4,$5) AND owner<>$6', [account, ...audioStreams, account + ':delta-large', owner]);
         let quota = receipts ? LIVE_RECEIPT_QUOTA : VAULT_QUOTA - other.reduce((total, entry) => total + Number(entry.bytes), 0);
-        // One indexed lookup per admitted page, including archived receipts.
+        // Read active and recent receipts together. Older entries use a second batched lookup.
         // Account and stream locks above fence concurrent writers.
         const pending = new Map(), existing = new Map();
         const ids = [...new Set(operations.map(operation => operation.id))];
@@ -258,6 +265,7 @@ export async function createPrivateSyncStore({ root, pool }) {
           const rows = await run(conn, 'SELECT op,seq,data,NULL AS fingerprint FROM sync_delta' + where
             + (audio ? ' UNION ALL SELECT op,seq,NULL,fingerprint FROM sync_audio_retired_ops' + where : ''), [owner, ...page]);
           for (const row of rows) existing.set(row.op, row);
+          if (audio && head >= firstPackedReceipt) await loadAudioReceipts(run, conn, owner, page, existing);
         }
         for (const operation of operations) {
           const data = JSON.stringify(operation);

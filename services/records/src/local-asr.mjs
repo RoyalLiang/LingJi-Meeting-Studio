@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
@@ -11,21 +11,56 @@ import { DomainError, requireThat } from '../../../packages/records/src/record.m
 export const LOCAL_ASR_MODEL = 'sensevoice-small-2024-07-17-int8';
 export const LOCAL_SPEAKER_MODEL = 'pyannote3-eres2net-base-512-v1';
 export const LOCAL_STREAMING_ASR_MODEL = 'zipformer-small-bilingual-zh-en-2023-02-16-int8-chunk32';
-export const localAsrConfigured = config => Boolean(config.LINGJI_LOCAL_ASR_DIR && existsSync(join(config.LINGJI_LOCAL_ASR_DIR, 'manifest.json')));
+export async function localAsrAvailable(config) {
+  if (!config.LINGJI_LOCAL_ASR_DIR) return false;
+  try { return (await stat(join(config.LINGJI_LOCAL_ASR_DIR, 'manifest.json'))).isFile(); }
+  catch { return false; }
+}
+// Only synchronous consumers of this exact config, in this turn, can reuse
+// the probe. An explicit config read or the next I/O always probes again.
+const observed = new WeakMap();
+export function withLocalAsrStatus(config, available) {
+  if (available !== undefined) {
+    observed.set(config, {directory:config.LINGJI_LOCAL_ASR_DIR, available});
+    process.nextTick(() => observed.delete(config));
+  }
+  return config;
+}
+export function localAsrConfigured(config) {
+  const probe = observed.get(config);
+  if (probe && probe.directory === config.LINGJI_LOCAL_ASR_DIR) return probe.available;
+  return Boolean(config.LINGJI_LOCAL_ASR_DIR && existsSync(join(config.LINGJI_LOCAL_ASR_DIR, 'manifest.json')));
+}
 const worker = fileURLToPath(new URL('./local-asr-worker.mjs', import.meta.url));
 const clients = new Map();
 const capabilityCache = new Map();
+function manifestVersion(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+}
+function rememberCapabilities(path, version, text) {
+  const manifest = JSON.parse(text);
+  const models = { streaming: manifest.streamingModel?.model, speakers: manifest.speakerModels?.model };
+  if (capabilityCache.size >= 32) capabilityCache.delete(capabilityCache.keys().next().value);
+  capabilityCache.set(path, { version, models });
+  return models;
+}
+// Legacy synchronous settings and setup callers require a boolean.
 function localModels(config) {
   if (!config.LINGJI_LOCAL_ASR_DIR) return {};
   const path = join(config.LINGJI_LOCAL_ASR_DIR, 'manifest.json');
   try {
-    const stat = statSync(path);
-    const version = stat.ino + ':' + stat.size + ':' + stat.mtimeMs, cached = capabilityCache.get(path);
-    if (cached?.version === version) return cached.models;
-    const manifest = JSON.parse(readFileSync(path, 'utf8'));
-    const models = { streaming: manifest.streamingModel?.model, speakers: manifest.speakerModels?.model };
-    if (capabilityCache.size >= 32) capabilityCache.delete(capabilityCache.keys().next().value);
-    capabilityCache.set(path, { version, models }); return models;
+    const version = manifestVersion(statSync(path)), cached = capabilityCache.get(path);
+    return cached?.version === version ? cached.models : rememberCapabilities(path, version, readFileSync(path, 'utf8'));
+  } catch { return {}; }
+}
+// Resolve once before entering a batch transaction, never inside its source loop.
+export async function localAsrCapabilities(config) {
+  if (!config.LINGJI_LOCAL_ASR_DIR) return {};
+  const path = join(config.LINGJI_LOCAL_ASR_DIR, 'manifest.json');
+  try {
+    const version = manifestVersion(await stat(path)), cached = capabilityCache.get(path);
+    const models = cached?.version === version ? cached.models : rememberCapabilities(path, version, await readFile(path, 'utf8'));
+    return { streaming: models.streaming === LOCAL_STREAMING_ASR_MODEL, speakers: models.speakers === LOCAL_SPEAKER_MODEL };
   } catch { return {}; }
 }
 export const localStreamingAsrConfigured = config => localModels(config).streaming === LOCAL_STREAMING_ASR_MODEL;
@@ -239,7 +274,7 @@ function localClient(directory, speakers = false) {
 }
 export async function transcribeLocalAsr(bytes, config, options = {}) {
   requireThat(accepting, 'local_asr_shutdown', 503);
-  requireThat(localAsrConfigured(config), 'local_asr_assets_missing', 503);
+  requireThat(await localAsrAvailable(config), 'local_asr_assets_missing', 503);
   const directory = resolve(config.LINGJI_LOCAL_ASR_DIR);
   if (options.embedding) return localClient(directory, true).transcribe(bytes, { metadata: true, embedding: true });
   if (!options.diarize) return localClient(directory).transcribe(bytes, options);
@@ -274,8 +309,9 @@ export async function transcribeLocalAsr(bytes, config, options = {}) {
   return options.metadata ? result : result.text;
 }
 
-export function transcribeLocalStreaming(bytes,config,context){
-  requireThat(accepting,'local_asr_shutdown',503);requireThat(localStreamingAsrConfigured(config),'local_asr_assets_missing',503);
+export async function transcribeLocalStreaming(bytes,config,context){
+  requireThat((await localAsrCapabilities(config)).streaming,'local_asr_assets_missing',503);
+  requireThat(accepting,'local_asr_shutdown',503);
   const directory=resolve(config.LINGJI_LOCAL_ASR_DIR),key=directory+':streaming';
   if(!clients.has(key))clients.set(key,new LocalAsrClient(directory,{workerPath:fileURLToPath(new URL('./local-streaming-asr-worker.mjs',import.meta.url)),model:LOCAL_STREAMING_ASR_MODEL,timeoutMs:5000}));
   return clients.get(key).transcribe(bytes,{metadata:true,context});

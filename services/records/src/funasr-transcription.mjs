@@ -3,7 +3,7 @@ import { commitTranscriptBatch, emit, requireThat } from '../../../packages/reco
 import { labelLocalTurns } from './local-speakers.mjs';
 import { readConfig } from './config.mjs';
 import { transcribeFunasr } from './funasr.mjs';
-import { LOCAL_ASR_MODEL, LOCAL_STREAMING_ASR_MODEL, localStreamingAsrConfigured, localSpeakersConfigured, transcribeLocalStreaming, transcribeLocalAsr } from './local-asr.mjs';
+import { LOCAL_ASR_MODEL, LOCAL_STREAMING_ASR_MODEL, localAsrCapabilities, transcribeLocalStreaming, transcribeLocalAsr } from './local-asr.mjs';
 
 const RATE = 16000, MAX_SAMPLES = RATE * 30, MAX_CHUNKS = 128;
 const enabled = config => ['funasr', 'sensevoice-local'].includes(config.ASR_PROVIDER) && config.MINUTES_MODE !== 'doubao-audio-only';
@@ -61,14 +61,15 @@ export async function processFunasrAudio(repo, candidate, config, transcriber = 
   async function work() {
     let claim;
     const bounded=config.ASR_PROVIDER==='sensevoice-local' && typeof repo.changeLocalAsr==='function';
-    const online=bounded && localStreamingAsrConfigured(config);
+    const capabilities = config.ASR_PROVIDER === 'sensevoice-local' ? await localAsrCapabilities(config) : {};
+    const online=bounded && Boolean(capabilities.streaming);
     const changeState=(operation) => bounded ? repo.changeLocalAsr(candidate.id,claim,operation,{streaming:online}) : repo.change(candidate.id,operation,{returnRecord:false});
     const inspect=() => bounded ? repo.inspectLocalAsr(candidate.id,claim) : repo.get(candidate.id);
     await changeState( r => {
       if (r.deleted || Date.parse(r.deleteAt) <= Date.now()) return;
       const now = Date.now();
       for (const source of r.sources) {
-      const streaming=config.ASR_PROVIDER==='sensevoice-local'&&localStreamingAsrConfigured(config)&&['auto','zh','en'].includes(r.language)&&(!source.asr?.streamingLanguage||['zh','en'].includes(source.asr.streamingLanguage))&&(source.asr?.previewRetryAt||0)<=now;
+      const streaming=capabilities.streaming&&['auto','zh','en'].includes(r.language)&&(!source.asr?.streamingLanguage||['zh','en'].includes(source.asr.streamingLanguage))&&(source.asr?.previewRetryAt||0)<=now;
         if (source.asr?.state === 'failed' && source.asr.provider !== config.ASR_PROVIDER && source.asr.attempts !== 0) continue;
         const pending = r.chunks.filter(c => c.sourceId === source.id && c.epoch === source.epoch && c.state !== 'done').sort((a,b) => a.sequence-b.sequence);
         const first = pending[0];
@@ -188,17 +189,20 @@ export async function processFunasrAudio(repo, candidate, config, transcriber = 
       // Recheck the durable claim immediately before sending audio to the service.
       const current = await inspect();
       if (!owns(current)) return;
-      const result = await transcriber(Buffer.concat(parts.slice(0,end)), {language:claim.language}, config, {metadata:true,diarize:config.ASR_PROVIDER==='sensevoice-local'&&localSpeakersConfigured(config)});
+      const result = await transcriber(Buffer.concat(parts.slice(0,end)), {language:claim.language}, config, {metadata:true,diarize:Boolean(capabilities.speakers)});
       const text = typeof result === 'string' ? result : result.text;
       const afterConfig = await readConfig(repo.root);
-      await repo.change(candidate.id, r => {
+      const commit = r => {
         if (!owns(r)) return;
         if (!sameService(config,afterConfig)) { release(r); return; }
         commitTranscriptBatch(r, selected.map(c=>c.key), text, claim.generation, config.ASR_PROVIDER === 'sensevoice-local' ? LOCAL_ASR_MODEL : config.FUNASR_MODEL, {provider:config.ASR_PROVIDER, language:result.language, ...(config.ASR_PROVIDER==='sensevoice-local'&&result.turns?{turns:labelLocalTurns(r,result.turns)}:{})});
         release(r);
         const source = r.sources.find(s=>s.id===claim.sourceId && s.epoch===claim.epoch);
         source.asr = {...(result.diarizationError?{identityWarning:result.diarizationError}:{}),provider:config.ASR_PROVIDER,state:source.stopped && r.chunks.filter(c=>c.sourceId===source.id).every(c=>c.state==='done') ? 'completed' : 'queued'};
-      }, {returnRecord:false});
+      };
+      if (!await repo.commitLiveTranscript?.(candidate.id, claim, commit, {streaming:online})) {
+        await repo.change(candidate.id, commit, {returnRecord:false});
+      }
     } catch (error) {
       const afterConfig = await readConfig(repo.root).catch(() => config);
       await changeState(r => {

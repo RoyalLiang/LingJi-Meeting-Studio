@@ -26,7 +26,7 @@ async function harness(pending=async()=>7) {
   const callbacks = Object.fromEntries(['pause', 'resume', 'finish', 'settings', 'microphone'].map(name => [name, () => actions.push(name)]));
   const render=next=>{document.documentElement.dataset.theme=next.theme;refCursor=effectCursor=0;sandbox.exports.useNativeMenuBar(next,callbacks);document.dispatchEvent(new Event('meeting:theme'));};render(state);
   await new Promise(resolve => setImmediate(resolve));
-  return { calls, actions, refs, state, callbacks, timers,delays, render, event: payload => handler({ payload }), cleanup: () => effects.forEach(e=>e.cleanup?.()), removed: () => removed };
+  return { calls, actions, refs, state, callbacks, timers,delays, render, document, event: payload => handler({ payload }), cleanup: () => effects.forEach(e=>e.cleanup?.()), removed: () => removed };
 }
 
 test('native menu reports account-wide queue count and uses current callbacks', async () => {
@@ -128,4 +128,21 @@ test('idle menu reports slow down within the native freshness window and publish
  h.render({...h.state,capture:'paused',recording:false});
  assert.equal(h.delays.at(-1),1000);
  h.cleanup();
+});
+
+
+test('only an empty idle menu slows down and a queue write interrupts that schedule', async () => {
+  let count=0;
+  const h=await harness(async () => count);
+  h.render({...h.state,capture:'idle',recording:false});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.delays.at(-1),8000);
+  count=2;
+  h.document.dispatchEvent(new Event('meeting:queue-changed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.calls.at(-1).input.report.pendingCount,2);
+  assert.equal(h.delays.at(-1),3000);
+  h.render({...h.state,capture:'recording',recording:false});
+  assert.equal(h.delays.at(-1),1000);
+  h.cleanup();
 });

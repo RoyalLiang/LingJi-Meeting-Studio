@@ -152,30 +152,46 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
  }
  Ok(())
 }
-pub struct Capture {cancel:Arc<AtomicBool>,wake:Option<Arc<AudioEvent>>,worker:Option<JoinHandle<()>>}
-impl Capture {pub fn check(&self)->Result<(),String>{Ok(())}}
-impl Drop for Capture {
- fn drop(&mut self) {
-  self.cancel.store(true, Ordering::Release);
-  if let Some(event) = &self.wake { let _ = unsafe { SetEvent(event.0) }; }
-  if let Some(worker) = self.worker.take() {
-   use std::os::windows::io::AsRawHandle;
-   let status = unsafe { WaitForSingleObject(HANDLE(worker.as_raw_handle()), 250) };
-   if status == windows::Win32::Foundation::WAIT_OBJECT_0 { let _ = worker.join(); }
-  }
+// A timed-out driver can retain its endpoint beyond the caller's bounded
+// wait. Only the worker releases this guard, after COM has been torn down.
+static APPLICATION_BUSY: AtomicBool = AtomicBool::new(false);
+struct Endpoint;
+impl Endpoint {
+ fn claim() -> Result<Self,String> {
+  APPLICATION_BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+   .map(|_| Self).map_err(|_| "上一次应用音频尚未释放，请稍后重新接入。".into())
  }
 }
+impl Drop for Endpoint { fn drop(&mut self) { APPLICATION_BUSY.store(false, Ordering::Release); } }
+pub struct Capture {cancel:Arc<AtomicBool>,wake:Option<Arc<AudioEvent>>,worker:Option<JoinHandle<()>>}
+impl Capture {
+ pub fn check(&self)->Result<(),String>{Ok(())}
+ pub fn finish(&mut self) -> Result<(), String> {
+  use std::os::windows::io::AsRawHandle;
+  let Some(worker) = self.worker.take() else { return Ok(()); };
+  self.cancel.store(true, Ordering::Release);
+  if let Some(event) = &self.wake { let _ = unsafe { SetEvent(event.0) }; }
+  let status = unsafe { WaitForSingleObject(HANDLE(worker.as_raw_handle()), 250) };
+  if status != windows::Win32::Foundation::WAIT_OBJECT_0 {
+   return Err("应用音频停止超时，尾段可能不完整，请检查已保存内容。".into());
+  }
+  worker.join().map_err(|_| "应用音频线程异常退出，请检查已保存内容。".into())
+ }
+}
+impl Drop for Capture { fn drop(&mut self) { let _ = self.finish(); } }
 pub(in crate::audio) fn open(selected:Target,error:Arc<Mutex<Option<String>>>,stop:Arc<AtomicBool>,armed:Arc<AtomicBool>,rebuild:Arc<AtomicBool>)->Result<(Capture,Receiver<InputBlock>,String),String>{
  if !supported()?{return Err("按应用录音需要 Windows build 20348 或更高版本；此选择不会改采系统声音。".into());}
+ let endpoint = Endpoint::claim()?;
  let (sender,frames)=super::super::device_input_queue(48_000,2);let (ready,waiting)=mpsc::sync_channel(1);let worker_stop=stop.clone();
  let cancel = Arc::new(AtomicBool::new(false));
  let cancelled = cancel.clone();
  let wake = unsafe { CreateEventW(None,false,false,windows::core::PCWSTR::null()) }.ok().map(|handle| Arc::new(AudioEvent(handle)));
  let wake_worker = wake.clone();
  let worker=std::thread::spawn(move||{
+  let _endpoint = endpoint;
   let result = run(selected,sender,error.clone(),worker_stop.clone(),armed,&rebuild,&cancelled,wake_worker,ready.clone());
   if let Err(message) = result {
-   if rebuild.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) { return; }
+   if rebuild.load(Ordering::Acquire) && !worker_stop.load(Ordering::Acquire) { return; }
    let _ = ready.try_send(Err(message.clone()));
    *error.lock().unwrap() = Some(message);
    worker_stop.store(true, Ordering::Release);
@@ -207,6 +223,23 @@ mod tests {
   });
   drop(Capture{cancel: Arc::new(AtomicBool::new(false)), wake:Some(wake), worker: Some(worker)});
   assert!(done.load(Ordering::Acquire));
+ }
+ #[test]
+ fn a_stalled_endpoint_cannot_be_reopened_after_bounded_shutdown() {
+  let endpoint = Endpoint::claim().unwrap();
+  let (release, wait) = mpsc::channel();
+  let (finished, done) = mpsc::channel();
+  let worker = std::thread::spawn(move || {
+   let _ = wait.recv_timeout(Duration::from_secs(5));
+   drop(endpoint);
+   let _ = finished.send(());
+  });
+  let mut capture = Capture {cancel:Arc::new(AtomicBool::new(false)), wake:None, worker:Some(worker)};
+  assert!(capture.finish().unwrap_err().contains("停止超时"));
+  assert!(Endpoint::claim().is_err());
+  release.send(()).unwrap();
+  done.recv_timeout(Duration::from_secs(1)).unwrap();
+  assert!(Endpoint::claim().is_ok());
  }
  #[test]
  fn a_stale_creation_time_is_rejected_before_audio_activation(){

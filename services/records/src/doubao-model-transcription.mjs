@@ -86,7 +86,7 @@ export async function processDoubaoModelAudio(repo, candidate, config) {
           emit(r,'transcription.usage');
         }, {returnRecord:false}),
       });
-      await repo.change(candidate.id, r => {
+      const commit = r => {
         if (!owns(r)) return;
         if (!r.realtimeAudioConsent) {
           for (const c of r.chunks.filter(c => c.fence === claim.fence)) { c.state='pending'; delete c.lease; }
@@ -101,7 +101,10 @@ export async function processDoubaoModelAudio(repo, candidate, config) {
           return;
         }
         source.asr = { state:source.stopped && r.chunks.filter(c=>c.sourceId===source.id).every(c=>c.state==='done') ? 'completed' : 'queued', provider:'doubao-audio-only', runtime:result.runtime };
-      }, {returnRecord:false});
+      };
+      if (!await repo.commitLiveTranscript?.(candidate.id, claim, commit)) {
+        await repo.change(candidate.id, commit, {returnRecord:false});
+      }
     } catch (error) {
       await repo.change(candidate.id, r => {
         if (!owns(r)) return;

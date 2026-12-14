@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Report {
     pub authenticated: bool,
@@ -10,6 +10,17 @@ pub struct Report {
     pub busy: bool,
     pub pending_count: u64,
     pub connection: String,
+}
+
+impl Report {
+    pub fn idle(&self) -> bool {
+        !self.busy && !self.recording && self.pending_count == 0
+            && !matches!(self.capture.as_str(), "paused" | "recording")
+    }
+    pub fn display_ttl(&self, native_active: bool) -> std::time::Duration {
+        // Never extend the validity of recording controls.
+        std::time::Duration::from_secs(if !native_active && self.idle() { 13 } else { 5 })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +191,19 @@ mod tests {
             assert!(view.check_label.chars().count() < 16);
             assert!(view.background_visible && !view.auto_download);
         }
+    }
+    #[test]
+    fn idle_display_ttl_never_applies_to_live_controls_or_backlog() {
+        let empty = Report::default();
+        assert_eq!(empty.display_ttl(false).as_secs(), 13);
+        assert_eq!(empty.display_ttl(true).as_secs(), 5);
+        for report in [
+            Report { recording: true, ..Default::default() },
+            Report { busy: true, ..Default::default() },
+            Report { capture: "paused".into(), ..Default::default() },
+            Report { capture: "recording".into(), ..Default::default() },
+            Report { pending_count: 1, ..Default::default() },
+        ] { assert_eq!(report.display_ttl(false).as_secs(), 5); }
     }
     #[test]
     fn recording_pause_queue_and_stale_states_are_distinct() {

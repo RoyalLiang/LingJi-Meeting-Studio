@@ -93,7 +93,11 @@ public final class MeetingPublicationTest {
         check(Arrays.equals(android.util.Base64.decode(restored.read(0), 0), Arrays.copyOf(pcm, 32000)), "legacy 32k");
         check(Arrays.equals(android.util.Base64.decode(restored.read(32000, true), 0), Arrays.copyOfRange(pcm, 32000, 288000)), "batch 256k");
         check(Arrays.equals(android.util.Base64.decode(restored.read(288000, true), 0), Arrays.copyOfRange(pcm, 288000, pcm.length)), "short tail");
+        check(!restored.releaseManual(pcm.length) && file.isFile(), "manual reject before EOF");
         check("interrupted".equals(restored.read(pcm.length)), "torn record signalled");
+        check(!restored.releaseManual(pcm.length - 2) && file.isFile(), "manual wrong end");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(file, true)) { out.write(0); }
+        check(!restored.releaseManual(pcm.length) && file.isFile(), "manual changed after EOF");
         restored.closeReader();
         data[80] ^= 1;
         Files.write(file.toPath(), data);
@@ -106,6 +110,12 @@ public final class MeetingPublicationTest {
         restored = new NativeMicrophone(context, id);
         check(restored.restore().startsWith("status:" + pcm.length + ":")
             && Arrays.equals(android.util.Base64.decode(restored.read(0), 0), Arrays.copyOf(pcm, 32000)), "manual legacy");
-        check(restored.release(), "legacy cleanup");
+        restored.closeReader();
+        check(RecordingService.attach(context, id).startsWith("status:"), "legacy attach");
+        check(!RecordingService.releaseManual(context, id, pcm.length), "guard before EOF");
+        check("end".equals(RecordingService.read(id, pcm.length)), "legacy EOF");
+        check(!RecordingService.releaseManual(context, id, pcm.length - 2), "legacy reject byte mismatch");
+        check(RecordingService.releaseManual(context, id, pcm.length) && !old.exists(), "legacy confirmed cleanup");
+        check(RecordingService.releaseManual(context, id, pcm.length), "legacy replay ACK");
     }
 }

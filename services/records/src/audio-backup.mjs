@@ -2,7 +2,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createReadStream,createWriteStream} from 'node:fs';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
-import {createGzip,createGunzip} from 'node:zlib';
+import {createGzip,createGunzip,gzip} from 'node:zlib';
+import {promisify} from 'node:util';
 import {mkdir,open,readFile,writeFile,rename,unlink,readdir,lstat,realpath,rmdir} from 'node:fs/promises';
 import {isAbsolute,join,basename,resolve,sep} from 'node:path';
 import {digest,requireThat,emit} from '../../../packages/records/src/record.mjs';
@@ -21,15 +22,48 @@ const backupFolder=record=>{
   return `${record.createdAt.slice(0,10)}_${title}_${record.id.slice(0,8)}`;
 };
 const regularDirectory=async path=>{const info=await lstat(path);requireThat(info.isDirectory()&&!info.isSymbolicLink(),'invalid_audio_backup_directory',400);};
-async function writeAudioFile(repo,chunks,path,bytes,compress,level=1){
+const gzipSample=promisify(gzip);
+async function writeAudioFile(repo,chunks,path,bytes,compress,level=1,singlePass=false){
+  const header=waveHeader(bytes);
+  async function readChunk(chunk) {
+    const pcm=await repo.readAudio(chunk.object);
+    requireThat(pcm.length===chunk.sampleCount*2,'audio_object_corrupt',500);
+    return pcm;
+  }
+  // Reuse the bounded sample rather than fetching every source object
+  // again when the recording is mostly noise. Old jobs keep their codec.
+  const prefix=[header];
+  let first=0, sampleBytes=0;
+  if(singlePass && compress){
+    while(first<chunks.length && sampleBytes+chunks[first].sampleCount*2<=256000 && sampleBytes<128000 && first<64){
+      const pcm=await readChunk(chunks[first++]);
+      prefix.push(pcm);sampleBytes+=pcm.length;
+    }
+    if(sampleBytes){
+      const plain=Buffer.concat(prefix),packed=await gzipSample(plain,{level});
+      compress=packed.length<plain.length;
+      if(first===chunks.length){
+        requireThat(sampleBytes===bytes,'audio_object_corrupt',500);
+        const output=compress?packed:plain;
+        await writeFile(path,output,{flag:'wx',mode:0o600,flush:true});
+        const decodedSha256=digest(plain);
+        return {compress,integrity:{decodedSha256,decodedSize:plain.length,sha256:compress?digest(packed):decodedSha256}};
+      }
+    }
+  }
   const rawHash=createHash('sha256');
-  async function* samples(){const header=waveHeader(bytes);rawHash.update(header);yield header;for(const chunk of chunks){const pcm=await repo.readAudio(chunk.object);requireThat(pcm.length===chunk.sampleCount*2,'audio_object_corrupt',500);rawHash.update(pcm);yield pcm;}}
+  async function* samples(){
+    for(const bytes of prefix){rawHash.update(bytes);yield bytes;}
+    for(let i=first;i<chunks.length;i++){
+      const pcm=await readChunk(chunks[i]);rawHash.update(pcm);yield pcm;
+    }
+  }
   const encodedHash=createHash('sha256');
   async function* trackEncoded(source){for await(const chunk of source){encodedHash.update(chunk);yield chunk;}}
   await pipeline(Readable.from(samples()),...(compress?[createGzip({level}),trackEncoded]:[]),createWriteStream(path,{flags:'wx',mode:0o600}));
   const handle=await open(path,'r+');try{await handle.sync();}finally{await handle.close();}
   const decodedSha256=rawHash.digest('hex'),decodedSize=bytes+44;
-  return {decodedSha256,decodedSize,sha256:compress?encodedHash.digest('hex'):decodedSha256};
+  return {compress,integrity:{decodedSha256,decodedSize,sha256:compress?encodedHash.digest('hex'):decodedSha256}};
 }
 
 // Read back the installed copy once, checking both the gzip representation and
@@ -71,7 +105,7 @@ export async function saveAudioBackupSettings(repo,owner,input){
 }
 export async function prepareAudioBackup(repo,record){
   const setting=await repo.get(settingsId(record.owner));if(!setting?.enabled)return;
-  record.audioBackup={status:'pending',directory:setting.directory,marker:setting.marker,folder:backupFolder(record),compression:'gzip',compressionLevel:3};
+  record.audioBackup={status:'pending',directory:setting.directory,marker:setting.marker,folder:backupFolder(record),compression:'gzip',compressionLevel:3,singlePass:true};
 }
 export const audioBackupReady=record=>['sealed','completed'].includes(record.capture)&&record.sources.every(source=>Number.isInteger(source.lastSequence)&&source.lastSequence>=-1&&record.chunks.filter(chunk=>chunk.sourceId===source.id).length===source.lastSequence+1);
 export const audioBackupPending=record=>record?.audioBackup&&!['saved','skipped'].includes(record.audioBackup.status);
@@ -123,8 +157,10 @@ export async function backupAudioRecord(repo,record,now=Date.now()){
       const chunks=record.chunks.filter(chunk=>chunk.sourceId===source.id).sort((a,b)=>a.sequence-b.sequence);if(!chunks.length)continue;requireThat(chunks.every((chunk,index)=>!chunk.expired&&chunk.sequence===index),'audio_object_corrupt',500);
       await active();const bytes=chunks.reduce((sum,chunk)=>sum+chunk.sampleCount*2,0);requireThat(bytes<=0xffffffff-36,'audio_backup_too_large',413);
       let compressed=backup.compression==='gzip'&&bytes>=1024;const temp=join(folder,`.lingji-part-${attempt}-${source.id}`);temporary.push(temp);
-      let integrity=await writeAudioFile(repo,chunks,temp,bytes,compressed,backup.compressionLevel===3?3:1);
-      if(compressed&&(await lstat(temp)).size>=integrity.decodedSize){await remove(temp);compressed=false;integrity=await writeAudioFile(repo,chunks,temp,bytes,false);}
+      let result=await writeAudioFile(repo,chunks,temp,bytes,compressed,backup.compressionLevel===3?3:1,backup.singlePass===true);
+      if(!backup.singlePass&&compressed&&(await lstat(temp)).size>=result.integrity.decodedSize){await remove(temp);result=await writeAudioFile(repo,chunks,temp,bytes,false);}
+      compressed=result.compress;
+      const {integrity}=result;
       const name=`${source.kind}-${source.id}.wav${compressed?'.gz':''}`,target=join(folder,name),{sha256}=integrity;
       await active();
       let exists=false;try{const info=await lstat(target);exists=true;requireThat(info.isFile()&&!info.isSymbolicLink(),'audio_backup_file_changed',409);}catch(error){if(!missing(error))throw error;}if(!exists)await rename(temp,target);

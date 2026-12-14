@@ -231,3 +231,72 @@ test('deleted native audio becomes terminal only after producer stop and physica
   assert.equal(await repo.get('native-capture:'+binding.leaseId),null);
   await assert.rejects(stat(directory),{code:'ENOENT'});
 }));
+
+test('dual-source SQLite native packets each commit the durable source and lease together', async t => nativeFixture(async ({ repo, bind, publish, service, record }) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const bindings = await Promise.all([bind('microphone'), bind('display')]);
+  await service.idle();
+  const exec = DatabaseSync.prototype.exec;
+  let writes = 0;
+  const trace = t.mock.method(DatabaseSync.prototype, 'exec', function(sql) {
+    if (sql === 'BEGIN IMMEDIATE') writes++;
+    return exec.call(this, sql);
+  });
+  const events = [];
+  const unsubscribe = repo.subscribeChanges(ids => events.push(ids), { all:true });
+  try {
+    for (let i = 0; i < 4; i++) {
+      await Promise.all(bindings.map(binding => publish(binding, String(i).padStart(6, '0') + '.pcm', packet(i))));
+      await service.idle();
+    }
+  } finally { unsubscribe(); trace.mock.restore(); }
+  assert.equal(writes, 8);
+  const current = await repo.get(record.id);
+  assert.equal(current.chunks.length, 8);
+  for (const binding of bindings) {
+    const id = 'native-capture:' + binding.leaseId;
+    assert.ok(events.some(ids => ids.includes(id) && ids.includes(record.id)));
+    const lease = await repo.get(id);
+    assert.equal(lease.watermark, 3);
+    assert.equal(lease.acceptedSampleEnd, 64000);
+    assert.equal(current.sources.find(s => s.id === binding.source.id).watermark, 3);
+  }
+  const atomic = writes;
+  const ingest = repo.ingestAudio;
+  repo.ingestAudio = (owner,id,metadata,pcm) => ingest(owner,id,metadata,pcm);
+  writes = 0;
+  const compatibility = t.mock.method(DatabaseSync.prototype, 'exec', function(sql) {
+    if (sql === 'BEGIN IMMEDIATE') writes++;
+    return exec.call(this, sql);
+  });
+  try {
+    for (let i = 4; i < 8; i++) {
+      await Promise.all(bindings.map(binding => publish(binding, String(i).padStart(6, '0') + '.pcm', packet(i))));
+      await service.idle();
+    }
+  } finally { repo.ingestAudio = ingest; compatibility.mock.restore(); }
+  assert.equal(writes, 16);
+  assert.equal((await repo.get(record.id)).chunks.length, 16);
+  for (const binding of bindings) assert.equal((await repo.get('native-capture:' + binding.leaseId)).watermark, 7);
+  t.diagnostic('2 sources × 4 packets each: ' + writes + ' legacy vs ' + atomic + ' atomic SQLite BEGIN IMMEDIATE transactions');
+}));
+
+test('SQLite abort after native checkpoint rolls back lease and source, then replays the untouched packet', async () => nativeFixture(async ({ root, repo, bind, publish, service, record }) => {
+  const { DatabaseSync } = await import('node:sqlite'), { join } = await import('node:path'), { readFile } = await import('node:fs/promises');
+  const binding = await bind('microphone'), id = 'native-capture:' + binding.leaseId;
+  await service.idle();
+  const db = new DatabaseSync(join(root, 'records.sqlite'));
+  try {
+    db.exec("CREATE TRIGGER reject_native BEFORE INSERT ON record_collections WHEN NEW.field='chunks' BEGIN SELECT RAISE(ABORT,'injected full disk'); END");
+    await publish(binding, '000000.pcm', packet(0));
+    await service.idle();
+    assert.equal((await repo.get(id)).watermark, -1);
+    assert.equal((await repo.get(record.id)).chunks.length, 0);
+    assert.deepEqual(await readFile(join(service.root, binding.leaseId, '000000.pcm')), packet(0));
+    db.exec('DROP TRIGGER reject_native');
+  } finally { db.close(); }
+  service.wake(binding.leaseId);
+  await service.idle();
+  assert.equal((await repo.get(id)).watermark, 0);
+  assert.equal((await repo.get(record.id)).chunks.length, 1);
+}));

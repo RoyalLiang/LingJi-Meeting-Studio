@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { createRepository } from '../services/records/src/repository.mjs';
 import { readConfig } from '../services/records/src/config.mjs';
 import { processFunasrAudio } from '../services/records/src/funasr-transcription.mjs';
-import { LocalAsrClient, LOCAL_STREAMING_ASR_MODEL, localStreamingAsrConfigured } from '../services/records/src/local-asr.mjs';
+import { LocalAsrClient, LOCAL_STREAMING_ASR_MODEL, localAsrCapabilities, localStreamingAsrConfigured } from '../services/records/src/local-asr.mjs';
 import { createRecord, addSource, acknowledge, pause, digest } from '../packages/records/src/record.mjs';
 
 async function fixture(work) {
@@ -106,9 +106,13 @@ test('auto language detected outside bilingual model skips incompatible online i
 }));
 
 test('legacy bundled model manifest does not claim streaming support', async () => fixture(async ({ root, config }) => {
+  assert.deepEqual(await localAsrCapabilities(config), { streaming: true, speakers: false });
   assert.equal(localStreamingAsrConfigured(config), true);
   await writeFile(join(root, 'manifest.json'), '{}');
+  assert.deepEqual(await localAsrCapabilities(config), { streaming: false, speakers: false });
   assert.equal(localStreamingAsrConfigured(config), false);
+  await rm(join(root, 'manifest.json'));
+  assert.deepEqual(await localAsrCapabilities(config), {});
 }));
 
 test('streaming IPC rejects mismatched sample intervals and malformed request context', async () => {

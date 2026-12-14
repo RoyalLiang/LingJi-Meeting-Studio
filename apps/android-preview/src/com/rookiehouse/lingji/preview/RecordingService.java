@@ -17,26 +17,63 @@ public final class RecordingService extends Service {
     private static volatile String rejected, denied;
     private boolean foreground;
 
-    private static void replace(NativeMicrophone next) {
-        if (capture != null) capture.closeReader();
-        capture = next;
-    }
+    private static boolean releasing;
 
-    static synchronized NativeMicrophone.MeetingWriter openMeeting(NativeMicrophone next) throws java.io.IOException {
-        if (capture != null && !capture.done) throw new java.io.IOException("Recording busy");
-        NativeMicrophone.MeetingWriter writer = next.new MeetingWriter();
-        replace(next);
+    static NativeMicrophone.MeetingWriter openMeeting(NativeMicrophone next) throws java.io.IOException {
+        NativeMicrophone previous;
+        synchronized (RecordingService.class) {
+            if (releasing || capture != null && !capture.done) throw new java.io.IOException("Recording busy");
+            previous = capture;
+            capture = next; // Reserve the slot before any file publication.
+        }
+        NativeMicrophone.MeetingWriter writer;
+        try {
+            writer = next.new MeetingWriter();
+        } catch (java.io.IOException | RuntimeException failure) {
+            synchronized (RecordingService.class) { if (capture == next) capture = previous; }
+            throw failure;
+        }
+        if (previous != null) previous.retire();
         return writer;
     }
 
-    static synchronized boolean releaseMeeting(android.content.Context context, String owner, String id, long bytes) {
-        if (capture == null || !capture.id.equals(id) || !owner.equals(capture.owner)) {
-            // Retrying a lost delete receipt after the file has gone is safe.
-            return !NativeMicrophone.meetingFile(context, owner, id).exists();
+    static boolean releaseMeeting(android.content.Context context, String owner, String id, long bytes) {
+        return release(context, owner, id, bytes);
+    }
+
+    static boolean releaseManual(android.content.Context context, String id, long bytes) {
+        return release(context, null, id, bytes);
+    }
+
+    private static boolean release(android.content.Context context, String owner, String id, long bytes) {
+        NativeMicrophone target;
+        synchronized (RecordingService.class) {
+            if (releasing) return false;
+            target = capture;
+            if (target == null || !target.id.equals(id) || !java.util.Objects.equals(target.owner, owner)) {
+                target = null;
+            } else {
+                if (!target.done) return false;
+                releasing = true;
+            }
         }
-        if (!capture.releaseMeeting(bytes)) return false;
-        capture = null;
-        return true;
+        if (target == null) {
+            // Lost receipt. A failed stat must not be confused with absence.
+            if (context == null) return false;
+            java.io.File path = owner == null ? NativeMicrophone.manualFile(context, id) : NativeMicrophone.meetingFile(context, owner, id);
+            return java.nio.file.Files.notExists(path.toPath());
+        }
+        boolean removed = false;
+        try {
+            removed = context == null ? target.release()
+                : owner == null ? target.releaseManual(bytes) : target.releaseMeeting(bytes);
+            return removed;
+        } finally {
+            synchronized (RecordingService.class) {
+                if (removed && capture == target) capture = null;
+                releasing = false;
+            }
+        }
     }
 
     static String attach(android.content.Context context, String id) {
@@ -46,6 +83,7 @@ public final class RecordingService extends Service {
     static String attach(android.content.Context context, String id, String owner) {
         NativeMicrophone previous;
         synchronized (RecordingService.class) {
+            if (releasing) return "error";
             previous = capture;
             if (previous != null && (previous.id.equals(id) || !previous.done)) {
                 return previous.id.equals(id) && java.util.Objects.equals(previous.owner, owner) ? previous.status() : "error";
@@ -56,18 +94,19 @@ public final class RecordingService extends Service {
         String result = saved.restore();
         if (!saved.done) return result;
         synchronized (RecordingService.class) {
-            if (capture != previous) return "error";
-            replace(saved);
-            return saved.status();
+            if (releasing || capture != previous) return "error";
+            capture = saved;
         }
+        if (previous != null) previous.retire();
+        return saved.status();
     }
 
     static synchronized boolean finishingMeeting() {
         return capture != null && capture.owner != null && !capture.done && capture.ending;
     }
 
-    static synchronized void release(String id) {
-        if (capture != null && capture.owner == null && capture.id.equals(id) && capture.release()) capture = null;
+    static void release(String id) {
+        release(null, null, id, 0);
     }
 
     static String read(String id, long offset) {
@@ -106,45 +145,57 @@ public final class RecordingService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        synchronized (RecordingService.class) {
-            if (intent != null && intent.hasExtra("paused")) {
-                boolean paused = intent.getBooleanExtra("paused", false);
-                if (!foreground) {
-                    stopSelf(startId);
-                    return START_NOT_STICKY;
-                }
-                if (capture != null && capture.owner == null && !capture.done) capture.pause(paused);
-                updateNotification(this, 1, paused, intent.getIntExtra("elapsed", 0), null);
+        if (intent != null && intent.hasExtra("paused")) {
+            boolean paused = intent.getBooleanExtra("paused", false);
+            if (!foreground) {
+                stopSelf(startId);
                 return START_NOT_STICKY;
             }
-            String id = intent == null ? null : intent.getStringExtra("capture");
-            if (!foreground) {
-                try {
-                    Notification notice = notification(this, false, 0, null);
-                    if (Build.VERSION.SDK_INT >= 30) startForeground(1, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-                    else startForeground(1, notice);
-                    foreground = true;
-                } catch (RuntimeException failure) {
-                    denied = id;
-                    stopSelf(startId);
-                    return START_NOT_STICKY;
-                }
+            NativeMicrophone current = capture;
+            if (current != null && current.owner == null && !current.done) current.pause(paused);
+            updateNotification(this, 1, paused, intent.getIntExtra("elapsed", 0), null);
+            return START_NOT_STICKY;
+        }
+        String id = intent == null ? null : intent.getStringExtra("capture");
+        if (!foreground) {
+            try {
+                Notification notice = notification(this, false, 0, null);
+                if (Build.VERSION.SDK_INT >= 30) startForeground(1, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                else startForeground(1, notice);
+                foreground = true;
+            } catch (RuntimeException failure) {
+                denied = id;
+                stopSelf(startId);
+                return START_NOT_STICKY;
             }
-            if (id == null || capture != null && capture.id.equals(id)) return START_NOT_STICKY;
-            if (capture != null && !capture.done) {
+        }
+        if (id == null) return START_NOT_STICKY;
+        NativeMicrophone next;
+        try { next = new NativeMicrophone(this, id); }
+        catch (RuntimeException failure) {
+            rejected = id;
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        NativeMicrophone previous;
+        synchronized (RecordingService.class) {
+            if (capture != null && capture.id.equals(id)) return START_NOT_STICKY;
+            if (releasing || capture != null && !capture.done) {
                 // A different session still owns the mic. Return a terminal result to the new caller.
                 rejected = id;
                 return START_NOT_STICKY;
             }
             rejected = denied = null;
-            try {
-                NativeMicrophone next = new NativeMicrophone(this, id);
-                next.start(getApplicationContext());
-                replace(next);
-            } catch (RuntimeException failure) {
-                rejected = id;
-                stopSelf(startId);
-            }
+            previous = capture;
+            capture = next;
+        }
+        try {
+            next.start(getApplicationContext());
+            if (previous != null) previous.retire();
+        } catch (RuntimeException failure) {
+            synchronized (RecordingService.class) { if (capture == next) capture = previous; }
+            rejected = id;
+            stopSelf(startId);
         }
         return START_NOT_STICKY;
     }

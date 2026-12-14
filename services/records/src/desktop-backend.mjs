@@ -63,16 +63,22 @@ export async function migrateBundledAsr(repo) {
 }
 
 export async function recoverLocalWork(repo) {
-  for await (const record of repo.recoveryRecords?.() ?? await repo.list()) {
+  const learningEnabled = process.env.RECORD_LEARNING_ENABLED !== 'false';
+  const needsReview = record => learningEnabled && record.capture === 'completed' && !record.deleted &&
+    record.learning?.enabled !== false && queueLearningReview(record, true);
+  for await (const record of repo.recoveryRecords?.({pendingOnly:true,learningEnabled}) ?? await repo.list()) {
     if (record.deleted) continue;
     const minutesAt = automaticMinutesAt(record);
     if (['paused', 'completed'].includes(record.capture) && minutesAt < (record.nextWorkAt ?? Infinity)) {
       await repo.change(record.id, current => emit(current, 'minutes.recovery-scheduled'));
     }
     // Avoid serializing and rebuilding projections for unchanged history.
-    if(record.capture==='completed' && process.env.RECORD_LEARNING_ENABLED!=='false' && queueLearningReview(record,true))await repo.change(record.id,r=>{if(queueLearningReview(r,true))emit(r,'learning.queued');});
+    if (needsReview(record)) await repo.change(record.id,r=>{if (needsReview(r)) emit(r,'learning.queued');});
     const interrupted = record.jobs.some(job => job.status === 'running') || record.chunks.some(chunk => chunk.lease) || record.intentLease || record.sources.some(source => source.asr?.state === 'running' || source.asr?.lease) || record.segments.some(segment => segment.translationLease);
-    if(record.learning?.status==='running')await repo.change(record.id,r=>{r.learning.status='queued';delete r.learning.lease;delete r.learning.fence;emit(r,'learning.recovered');});
+    if (learningEnabled && record.learning?.enabled && record.learning.status === 'running') await repo.change(record.id,r=>{
+      if (r.deleted || !r.learning?.enabled || r.learning.status !== 'running') return;
+      r.learning.status='queued'; delete r.learning.lease; delete r.learning.fence; emit(r,'learning.recovered');
+    });
     if (!interrupted) continue;
     await repo.change(record.id, r => {
       for (const chunk of r.chunks) if (chunk.lease) { delete chunk.lease; delete chunk.fence; if (chunk.state !== 'done') chunk.state = 'pending'; }

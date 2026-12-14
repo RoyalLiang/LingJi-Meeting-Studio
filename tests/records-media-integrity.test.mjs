@@ -9,6 +9,25 @@ import { processDoubaoModelAudio } from '../services/records/src/doubao-model-tr
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
+test('16-bit speech prediction is lossless across wraparound, old frames and the synchronous decoder', async () => {
+  const pcm=Buffer.alloc(32000);
+  for(let i=0;i<16000;i++)pcm.writeInt16LE(Math.round(27000*Math.sin(i/51)+700*Math.cos(i/12)),i*2);
+  pcm.writeInt16LE(-32768,112);pcm.writeInt16LE(32767,114);
+  const before=Buffer.from(pcm), expected=digest(pcm);
+  const encoded=await encodeAudioStorage(pcm);
+  assert.equal(encoded.bytes[4],2);
+  assert.ok(encoded.bytes.length < encodeStorage(pcm).bytes.length * .85);
+  assert.deepEqual(pcm,before);
+  assert.deepEqual(await decodeAudioStorage(encoded.bytes,expected),before);
+  assert.deepEqual(decodeStorage(encoded.bytes,expected),before);
+  const damaged=Buffer.from(encoded.bytes);damaged[damaged.length>>1]^=0x80;
+  await assert.rejects(decodeAudioStorage(damaged,expected),{code:'storage_corrupt'});
+  const raw=Buffer.from(pcm);raw.write('LJZ1');raw[4]=2;raw.writeUInt32BE(pcm.length,5);
+  assert.deepEqual(await decodeAudioStorage(raw,digest(raw)),raw);
+  const odd=pcm.subarray(0,31999),stored=await encodeAudioStorage(odd);
+  assert.deepEqual(await decodeAudioStorage(stored.bytes,digest(odd)),odd);
+});
+
 test('async audio compression reads legacy LJZ1, handles PCM magic collisions and verifies every hash', async () => {
   for (const pcm of [Buffer.alloc(480000, 7), randomBytes(32000), Buffer.alloc(512)]) {
     const expected = digest(pcm), stored = await encodeAudioStorage(pcm);

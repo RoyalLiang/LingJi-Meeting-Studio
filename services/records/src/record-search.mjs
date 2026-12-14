@@ -1,4 +1,3 @@
-import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { requireThat } from '../../../packages/records/src/record.mjs';
 
 const textFields = new Set(['title','heading','text','summary','speaker','owner','due','label','name','definition','description','columns','cells','quote','valueText','unit']);
@@ -51,7 +50,10 @@ export function searchGrams(query) {
 
 // Reduce repeated text before a full GIN rebuild. Only the new body is
 // indexed. A bounded set keeps high-entropy documents on the SQL path.
-async function compactGrams(text) {
+function compactGrams(text) {
+  // Never yield to unrelated I/O while holding the aggregate row lock. Bound
+  // CPU time here, and leave larger one-off edits to the SQL tokenizer.
+  if (text.length > 65536) return null;
   const grams = new Set();
   let previous = '', pair = '', count = 0;
   for (const char of text) {
@@ -63,7 +65,6 @@ async function compactGrams(text) {
     previous = char;
     count++;
     if ((count === 4096 && grams.size > count) || grams.size > 65536) return null;
-    if (count % 16384 === 0) await yieldToIO();
   }
   return JSON.stringify([...grams]);
 }
@@ -95,18 +96,49 @@ export async function createRecordSearch({ db, pool }) {
       const result = await pool.query("UPDATE record_list_projection SET grams=lingji_record_search_grams_v1(COALESCE(data->>'search','')),search_digest='v4:'||md5(COALESCE(data->>'search','')) WHERE id IN (SELECT id FROM record_list_projection WHERE search_digest IS NULL OR search_digest NOT LIKE 'v4:%' LIMIT 100) RETURNING id");
       if (result.rowCount < 100) break;
     }
-  } else db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS record_search USING fts5(search, tokenize='trigram'); INSERT INTO record_search(rowid,search) SELECT rowid,json_extract(data,'$.search') FROM record_list_projection WHERE json_extract(data,'$.deleted')=0 AND rowid NOT IN (SELECT rowid FROM record_search)");
-  if (!pool) {
-    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS record_search_cjk USING fts5(search, tokenize='unicode61'); INSERT INTO record_search_cjk(rowid,search) SELECT p.rowid,lingji_cjk_tokens(json_extract(p.data,'$.search')) FROM record_list_projection p WHERE json_extract(p.data,'$.deleted')=0 AND p.rowid NOT IN (SELECT rowid FROM record_search_cjk)");
+  } else {
+    // The tail table doubles as the migration marker. All three FTS tables
+    // commit atomically, so a crash cannot publish a partial backfill.
+    const ready = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN
+      ('record_search','record_search_tail','record_search_cjk')`).get().n === 3;
+    if (!ready) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS record_search USING fts5(search, tokenize='trigram');
+          CREATE VIRTUAL TABLE IF NOT EXISTS record_search_tail USING fts5(search, tokenize='trigram');
+          CREATE VIRTUAL TABLE IF NOT EXISTS record_search_cjk USING fts5(search, tokenize='unicode61');
+          INSERT OR REPLACE INTO record_search(rowid,search) SELECT p.rowid,json_extract(p.data,'$.search')
+            FROM record_list_projection p LEFT JOIN record_search s ON s.rowid=p.rowid
+            WHERE json_extract(p.data,'$.deleted')=0 AND s.search IS NOT json_extract(p.data,'$.search');
+          DELETE FROM record_search_tail;
+          INSERT INTO record_search_cjk(rowid,search) SELECT rowid,lingji_cjk_tokens(json_extract(data,'$.search')) FROM record_list_projection
+            WHERE json_extract(data,'$.deleted')=0 AND rowid NOT IN (SELECT rowid FROM record_search_cjk);`);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    }
   }
   if (db) db.exec(`CREATE INDEX IF NOT EXISTS record_list_live_owner_created
     ON record_list_projection(json_extract(data,'$.owner'),json_extract(data,'$.summary.createdAt') DESC,id DESC)
     WHERE json_extract(data,'$.deleted')=0`);
   return {
-    writeSqlite(id, text, deleted, previous) {
+    writeSqlite(id, text, deleted, previous, active) {
       const row=db.prepare('SELECT rowid FROM record_list_projection WHERE id=?').get(id);
-      if (deleted) db.prepare('DELETE FROM record_search_cjk WHERE rowid=?').run(row.rowid);
-      else {
+      if (deleted) {
+        db.prepare('DELETE FROM record_search WHERE rowid=?').run(row.rowid);
+        db.prepare('DELETE FROM record_search_tail WHERE rowid=?').run(row.rowid);
+        db.prepare('DELETE FROM record_search_cjk WHERE rowid=?').run(row.rowid);
+      } else {
+        // Keep the long prefix immutable while recording. Overlap by 199
+        // Unicode scalars for every possible 200-character literal match.
+        const prefix = active && previous?.length >= 1024 && text.startsWith(previous)
+          ? db.prepare('SELECT search FROM record_search WHERE rowid=?').get(row.rowid)?.search : null;
+        if (prefix && previous.startsWith(prefix) && text.length - prefix.length <= 16384) {
+          const overlap = Array.from(prefix.slice(-400)).slice(-199).join('');
+          db.prepare('INSERT OR REPLACE INTO record_search_tail(rowid,search) VALUES(?,?)').run(row.rowid,overlap + text.slice(prefix.length));
+        } else {
+          db.prepare('DELETE FROM record_search_tail WHERE rowid=?').run(row.rowid);
+          db.prepare('INSERT OR REPLACE INTO record_search(rowid,search) VALUES(?,?)').run(row.rowid,text);
+        }
         // The projection and both FTS rows commit together. On a strict
         // append, include the last scalar (up to two UTF-16 units) so a
         // pair spanning the boundary is indexed, including non-BMP Han.
@@ -123,12 +155,12 @@ export async function createRecordSearch({ db, pool }) {
         db.prepare('INSERT OR REPLACE INTO record_search_cjk(rowid,search) VALUES(?,?)').run(row.rowid, tokens ?? cjkSearchTokens(text));
       }
     },
-    async writePg(client, id, list, before) {
+    async writePg(client, id, list, before, append = false) {
       // The old public snapshot is only a hint to avoid doing this work for
       // a pure append. The durable projection remains authoritative below.
-      const compact = list.search.length >= 16384 &&
+      const compact = !append && list.search.length >= 16384 &&
         (!before || !list.searchBody.startsWith(recordSearchBody(before)))
-        ? await compactGrams(list.search) : null;
+        ? compactGrams(list.search) : null;
       // The aggregate is locked by the caller. Keep the transcript in a row:
       // a parameter to the immutable tokenizer can be folded at plan time,
       // even when the digest matches. Skip identical list projections.
@@ -171,11 +203,14 @@ export async function createRecordSearch({ db, pool }) {
         const rank = query ? "CASE WHEN strpos(lower(p.data->'summary'->>'title'),$4)>0 THEN 0 ELSE 1 END,(length(p.data->>'search')-length(replace(p.data->>'search',$4,'')))::float8/GREATEST(length(p.data->>'search'),1) DESC," : '';
         rows = (await pool.query(`SELECT (p.data->'summary')||jsonb_build_object('seconds',COALESCE(a.duration_ms/1000.0,(p.data->'summary'->>'seconds')::float8),'updatedAt',COALESCE(NULLIF(a.updated_at,''),p.data->'summary'->>'updatedAt'),'transcription',COALESCE(a.transcription,p.data->'summary'->>'transcription')) AS data,${snippet} AS snippet FROM record_list_projection p LEFT JOIN record_audio_stats a ON a.record_id=p.id WHERE p.data->>'owner'=$1 AND p.data->>'deleted'='false' AND p.data->>'deleteAt'>$2 AND ($3='all' OR ($3='inbox' AND p.data->'summary'->>'workspaceId' IS NULL) OR p.data->'summary'->>'workspaceId'=$3) ${match}${filter} ORDER BY ${rank}p.data->'summary'->>'createdAt' DESC,p.id DESC LIMIT 200`, [owner,now,scope,...(query ? [query] : []),...(indexed ? [length === 2 ? [query] : searchGrams(query)] : [])])).rows;
       } else {
-        const searchTable=isCjkPair(query)?'record_search_cjk':'record_search';
-        const from = indexed ? `${searchTable} JOIN record_list_projection p ON p.rowid=${searchTable}.rowid` : 'record_list_projection p';
-        const filter = indexed ? ` AND ${searchTable} MATCH $match` : '';
+        const from = length >= 3 ? `(SELECT rowid,min(score) AS score FROM (
+          SELECT rowid,rank AS score FROM record_search WHERE record_search MATCH $match
+          UNION ALL SELECT rowid,rank AS score FROM record_search_tail WHERE record_search_tail MATCH $match
+        ) GROUP BY rowid) AS hits JOIN record_list_projection p ON p.rowid=hits.rowid`
+          : indexed ? 'record_search_cjk JOIN record_list_projection p ON p.rowid=record_search_cjk.rowid' : 'record_list_projection p';
+        const filter = length >= 3 ? " AND instr(json_extract(p.data,'$.search'),$q)>0" : indexed ? ' AND record_search_cjk MATCH $match' : '';
         const snippet = query ? "substr(COALESCE(json_extract(p.data,'$.searchBody'),json_extract(p.data,'$.search')),max(1,instr(json_extract(p.data,'$.search'),$q)-60),max(220,length($q)+120))" : 'NULL';
-        const rank = indexed ? `bm25(${searchTable}),` : '';
+        const rank = length >= 3 ? 'hits.score,' : indexed ? 'bm25(record_search_cjk),' : '';
         rows = db.prepare(`SELECT json_set(json_extract(p.data,'$.summary'),'$.seconds',COALESCE(round(a.duration_ms/1000.0),json_extract(p.data,'$.summary.seconds')),'$.updatedAt',COALESCE(NULLIF(a.updated_at,''),json_extract(p.data,'$.summary.updatedAt')),'$.transcription',COALESCE(a.transcription,json_extract(p.data,'$.summary.transcription'))) AS data,${snippet} AS snippet FROM ${from} LEFT JOIN record_audio_stats a ON a.record_id=p.id WHERE json_extract(p.data,'$.owner')=$owner AND json_extract(p.data,'$.deleted')=0 AND json_extract(p.data,'$.deleteAt')>$now AND ($scope='all' OR ($scope='inbox' AND json_extract(p.data,'$.summary.workspaceId') IS NULL) OR json_extract(p.data,'$.summary.workspaceId')=$scope) ${!query || indexed ? '' : "AND instr(json_extract(p.data,'$.search'),$q)>0"}${filter} ORDER BY ${rank}json_extract(p.data,'$.summary.createdAt') DESC,p.id DESC LIMIT 200`).all({$owner:owner,$now:now,$scope:scope,...(query ? {$q:query} : {}),...(indexed ? {$match:'"'+query.replaceAll('"','""')+'"'} : {})});
       }
       return rows.map(row => {

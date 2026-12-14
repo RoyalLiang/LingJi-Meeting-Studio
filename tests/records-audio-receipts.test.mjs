@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { createPrivateSyncStore } from '../services/records/src/private-sync-store.mjs';
+
+const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
+for (const postgres of [false, true]) {
+  test((postgres ? 'Postgres' : 'SQLite') + ' reclaimed audio keeps exact replay, conflicts and gaps across page splits and restart',
+    { skip: postgres && !databaseUrl }, async t => {
+      const id = randomUUID(), owner = 'receipt-test-' + id, stream = owner + ':live-audio-v2';
+      const root = await mkdtemp(join(tmpdir(), 'audio-receipts-'));
+      let pool, db, store;
+      if (postgres) {
+        assert.match(new URL(databaseUrl).pathname, /test/i);
+        const { Pool } = await import('pg');
+        pool = new Pool({ connectionString: databaseUrl });
+      }
+      t.after(async () => {
+        await store?.close();
+        db?.close();
+        if (pool) {
+          for (const table of ['sync_audio_receipt_pages', 'sync_audio_retired_ops', 'sync_audio_confirmed',
+            'sync_audio_retention', 'sync_delta', 'sync_vaults']) {
+            await pool.query('DELETE FROM ' + table + ' WHERE owner IN ($1,$2)', [owner, stream]);
+          }
+          await pool.end();
+        }
+        await rm(root, { recursive: true, force: true });
+      });
+      store = await createPrivateSyncStore({ root, pool });
+      if (!pool) db = new DatabaseSync(join(root, 'private-sync.sqlite'));
+      const query = async sql => pool ? (await pool.query(sql, [stream])).rows : db.prepare(sql.replace('$1', '?')).all(stream);
+      const count = async table => Number((await query('SELECT count(*) AS n FROM ' + table + ' WHERE owner=$1'))[0].n);
+      await store.initialize(owner, { id });
+      await store.initialize(stream, { id });
+      const push = ops => store.push(stream, id, ops, owner);
+      const ops = Array.from({ length: 3585 }, (_, i) => ({ id: randomUUID(), body: String(i) }));
+      for (let start = 0; start < 3584; start += 64) {
+        await push(ops.slice(start, start + 64));
+        if ((start + 64) % 512 !== 0) continue;
+        await store.acknowledgeAudio(stream, id, start + 64, owner);
+        if (db && start + 64 === 1536) {
+          db.exec("CREATE TRIGGER fail_purge BEFORE DELETE ON sync_audio_retired_ops BEGIN SELECT RAISE(ABORT, 'fail_purge'); END");
+          await assert.rejects(store.reclaimConfirmedAudio(owner), /fail_purge/);
+          assert.equal(await count('sync_audio_receipt_pages'), 0);
+          assert.equal(await count('sync_delta'), 512);
+          db.exec('DROP TRIGGER fail_purge');
+        }
+        await store.reclaimConfirmedAudio(owner);
+      }
+      assert.equal(await count('sync_audio_retired_ops'), 1024);
+      const pages = await query('SELECT first_op,entries FROM sync_audio_receipt_pages WHERE owner=$1 ORDER BY first_op');
+      assert.equal(pages[0].first_op, '');
+      assert.ok(pages.every(page => page.entries.length <= 128 * 56 + 32));
+      assert.equal(pages.reduce((n, page) => n + page.entries.length - 32, 0), 2560 * 56);
+      await store.close();
+      store = await createPrivateSyncStore({ root, pool });
+      for (let i = 3584; i > 0; i -= 64) {
+        const group = ops.slice(i - 64, i).reverse();
+        assert.deepEqual((await push(group)).acknowledgements, group.map(({ id }, j) => ({ id, seq: i - j })));
+      }
+      await assert.rejects(push([ops[3584], { ...ops[0], body: 'conflict' }]), /sync_operation_conflict/);
+      assert.equal(await count('sync_delta'), 0);
+      const fresh = { id: randomUUID(), body: 'confirmed' };
+      assert.deepEqual((await push([ops[0], ops[3584], fresh])).acknowledgements.map(item => item.seq), [1, 3585, 3586]);
+      await store.acknowledgeAudio(stream, id, 0, owner, [fresh.id]);
+      await store.reclaimConfirmedAudio(owner);
+      assert.equal(await count('sync_delta'), 1);
+      assert.equal((await push([ops[3584]])).acknowledgements[0].seq, 3585);
+      if (db) {
+        db.prepare('UPDATE sync_audio_receipt_pages SET entries=zeroblob(88) WHERE owner=?').run(stream);
+        await assert.rejects(push([ops[0]]), /Invalid audio receipt page/);
+        assert.equal(await count('sync_delta'), 1);
+      }
+    });
+}

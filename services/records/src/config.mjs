@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requireThat } from '../../../packages/records/src/record.mjs';
 import { parseAsrHotwords, parseAsrContext } from './asr-terms.mjs';
-import { localAsrConfigured, LOCAL_ASR_MODEL } from './local-asr.mjs';
+import { localAsrConfigured, localAsrAvailable, withLocalAsrStatus, LOCAL_ASR_MODEL } from './local-asr.mjs';
 import { createSecretStore } from './integrations/secret-store.mjs';
 import { learningServiceTarget, validLearningServiceTarget } from '../../../packages/records/src/learning.mjs';
 
@@ -32,10 +32,10 @@ const fields = ['AUTO_MEETING_ENABLED', 'AUTO_MEETING_BROWSER', 'AUTO_MEETING_FE
 const secretFields = new Set(['FUNASR_API_KEY', 'OPENAI_REALTIME_API_KEY', 'DOUBAO_TRANSLATION_API_KEY', 'DOUBAO_API_KEY', 'ASR_API_KEY', 'DEEPGRAM_API_KEY', 'LLM_API_KEY']);
 export const configured = value => Boolean(value && !/^(your[-_]|replace|mock|<|xxx)/i.test(value));
 export const reasoningEfforts = ['auto', 'default', 'low', 'medium', 'high', 'xhigh', 'max'];
-export function normalizeConfig(env = process.env) {
+export function normalizeConfig(env = process.env, localAvailable) {
   const protocol = env.LLM_PROTOCOL || (/\/chat\/completions\/?(?:\?|$)/.test(env.LLM_API_URL || '') ? 'chat-completions' : defaults.LLM_PROTOCOL);
   return { ...defaults, ...env, LLM_PROTOCOL: protocol, LLM_API_URL: env.LLM_API_URL ?? defaults.LLM_API_URL,
-    ASR_PROVIDER: env.ASR_PROVIDER === 'doubao-ast' ? 'doubao' : env.ASR_PROVIDER || (env.DEEPGRAM_API_KEY ? 'deepgram' : env.ASR_API_URL ? 'openai-compatible' : env.DOUBAO_API_KEY ? 'doubao' : localAsrConfigured(env) ? 'sensevoice-local' : 'doubao'),
+    ASR_PROVIDER: env.ASR_PROVIDER === 'doubao-ast' ? 'doubao' : env.ASR_PROVIDER || (env.DEEPGRAM_API_KEY ? 'deepgram' : env.ASR_API_URL ? 'openai-compatible' : env.DOUBAO_API_KEY ? 'doubao' : (localAvailable ?? localAsrConfigured(env)) ? 'sensevoice-local' : 'doubao'),
   };
 }
 // Share only the parsed disk settings between worker lanes. Environment and permissions stay live.
@@ -70,11 +70,15 @@ async function savedConfig(root, cache) {
   return entry.value;
 }
 export async function readConfig(root, env = process.env, {cache = false, role} = {}) {
-  const saved=normalizeConfig({ ...env, ...await savedConfig(root, cache) });
+  const values = { ...env, ...await savedConfig(root, cache) };
+  const checkLocal = values.LINGJI_LOCAL_ASR_DIR && (values.ASR_PROVIDER === 'sensevoice-local'
+    || !(values.ASR_PROVIDER || values.DEEPGRAM_API_KEY || values.ASR_API_URL || values.DOUBAO_API_KEY));
+  const available = checkLocal ? await localAsrAvailable(values) : undefined;
+  const saved = normalizeConfig(values, available);
   const models=[...new Set(Object.values(parseModelRoles(saved.LLM_ROLE_MODELS)))];
   const enriched={...saved,LLM_ROLE_FACTS:Object.fromEntries(await Promise.all(models.map(async model=>[model,await readModelFacts(root,{...saved,LLM_MODEL:model})])))};
   const config=role ? roleModelConfig(enriched, role) : enriched;
-  return {...config,LLM_MODEL_FACTS:await readModelFacts(root,config),LLM_CONFIG_READ_AT:new Date().toISOString()};
+  return withLocalAsrStatus({...config,LLM_MODEL_FACTS:await readModelFacts(root,config),LLM_CONFIG_READ_AT:new Date().toISOString()}, available);
 }
 export function publicConfig(config) {
   return { ...Object.fromEntries(fields.map(key => [key, secretFields.has(key) ? configured(config[key]) : config[key] || ''])), LOCAL_ASR_AVAILABLE: localAsrConfigured(config), LOCAL_ASR_MODEL }; 
@@ -110,7 +114,7 @@ async function persistConfig(root, input, env) {
   const learningTarget=learningServiceTarget(next);
   requireThat((!learningTarget.host && !learningTarget.remoteBase) || validLearningServiceTarget(learningTarget),'invalid_learning_service_config',400);
   requireThat(['doubao', 'deepgram', 'openai-compatible', 'funasr', 'sensevoice-local'].includes(next.ASR_PROVIDER), 'invalid_asr_provider', 400);
-  requireThat(next.ASR_PROVIDER !== 'sensevoice-local' || localAsrConfigured(next), 'local_asr_assets_missing', 503);
+  requireThat(next.ASR_PROVIDER !== 'sensevoice-local' || await localAsrAvailable(next), 'local_asr_assets_missing', 503);
   requireThat(['chat-completions', 'responses'].includes(next.LLM_PROTOCOL), 'invalid_llm_protocol', 400);
   requireThat(['auto','text-model','doubao-seed'].includes(next.TRANSLATION_PROVIDER), 'invalid_translation_provider', 400);
   requireThat(reasoningEfforts.includes(next.LLM_REASONING_EFFORT), 'invalid_llm_reasoning_effort', 400);

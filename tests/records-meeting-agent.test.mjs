@@ -501,7 +501,7 @@ for(const [quote,wrong,correct,owner] of [
   assert.equal(p.fake.state.callCount,3);
 });
 
-test('retention waits for owned shard cancellation before closing child storage', {timeout:10000},async t=>{
+for(const explicit of [false,true])test((explicit?'direct cancel':'retention')+' waits for owned shard cancellation before closing child storage', {timeout:10000},async t=>{
   const f=await fixture(t),entered=Promise.withResolvers(),release=Promise.withResolvers(),records=[...f.records];
   for(let i=records.length;i<17;i++){
     const record={...records[0],id:randomUUID()};
@@ -518,12 +518,21 @@ test('retention waits for owned shard cancellation before closing child storage'
   try {
     await entered.promise;
     const count=(await piFiles(f.root)).length;assert.equal(count,18);
-    await f.repo.change(records[0].id,record=>{record.deleted=true;});
-    assert.equal((await runtime.get('owner',task.id)).status,'blocked');
+    if(explicit) assert.equal((await runtime.cancel('owner',task.id)).status,'cancelling');
+    else {
+      await f.repo.change(records[0].id,record=>{record.deleted=true;});
+      assert.equal((await runtime.get('owner',task.id)).status,'blocked');
+    }
     await delay(100);
     assert.ok(running>0);
     assert.equal((await piFiles(f.root)).length,count);
   }finally{release.resolve();}
+  if(explicit) {
+    assert.equal((await settled(runtime,task.id)).status,'cancelled');
+    assert.equal(running,0);
+    await f.repo.change(records[0].id,record=>{record.deleted=true;});
+    assert.equal((await runtime.get('owner',task.id)).status,'blocked');
+  }
   await waitUntil(async()=>(await piFiles(f.root)).length===0);
   assert.equal(running,0);
 });

@@ -29,3 +29,19 @@ export function readNativeCheckpoint(key: string): NativeCheckpoint | null {
     return value;
   } catch { return null; }
 }
+
+export function deferredCheckpointKey(key: string, id: string) {
+  return key + ':deferred:' + id;
+}
+
+// Preserve the exact sequence, marks and route of any already-saved prefix.
+// A failed secondary write must leave the primary handle intact.
+export function deferNativeMeeting(key: string, id: string) {
+  const previous = readNativeCheckpoint(key);
+  if (!previous?.meeting || previous.id !== id) return false;
+  const backup = deferredCheckpointKey(key, id);
+  localStorage.setItem(backup, JSON.stringify(previous));
+  if (readNativeCheckpoint(backup)?.id !== id || readNativeCheckpoint(key)?.id !== id) return false;
+  localStorage.removeItem(key);
+  return true;
+}

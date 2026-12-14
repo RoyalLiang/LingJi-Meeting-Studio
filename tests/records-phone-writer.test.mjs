@@ -136,3 +136,61 @@ test('a failed playback transaction cannot expose a parallel outbox operation, a
   const playback=await mobile.mobilePlayback(vault,root,entry.id);
   assert.deepEqual(Buffer.from(await playback.arrayBuffer()).subarray(44),raw);
 });
+
+for (const legacy of [false, true]) {
+  test((legacy ? 'legacy' : 'v2') + ' blocks playback removal until the latest phone envelope has been acknowledged', async t => {
+    const { vault, root } = await mobile.createVault();
+    const entry = { id: randomUUID(), at: Date.now(), seconds: 1, title: '断网重试', marks: [] };
+    const lane = legacy ? 'phone' : 'phone-v2';
+    const data = [new Uint8Array(32000).fill(81)];
+    await mobile.phoneWriter(vault, legacy, false, false)(root, entry, 0, 0, data);
+    assert.equal(await mobile.hasPendingPhoneAudio(vault, entry.id), true);
+    assert.equal(await mobile.hasHeldAudio(vault, entry.id), false);
+    assert.equal(await mobile.hasPendingPhoneAudio((await mobile.createVault()).vault, entry.id), false);
+    for (const hide of [false, true]) await assert.rejects(mobile.deleteMobileRecording(vault, entry.id, hide), /录音尚未发送/);
+    const sent = [];
+    t.mock.method(globalThis, 'fetch', async (_, options) => {
+      const operation = JSON.parse(options.body).operations[0];
+      sent.push(operation.id);
+      if (sent.length === 1) {
+        await mobile.phoneWriter(vault, legacy, true, false)(root, entry, 0, 0, data);
+        await mobile.releaseHeldAudio(vault, entry.id, true);
+      }
+      return Response.json({ acknowledgements: [{ id: operation.id, seq: sent.length }] });
+    });
+    const signal = new AbortController().signal;
+    await mobile.pushLiveAudio(vault, lane, signal);
+    assert.equal(await mobile.hasPendingPhoneAudio(vault, entry.id), true);
+    assert.equal((await mobile.mobilePlayback(vault, root, entry.id)).size, 32044);
+    await mobile.pushLiveAudio(vault, lane, signal);
+    assert.equal(new Set(sent).size, 2);
+    assert.equal(await mobile.hasPendingPhoneAudio(vault, entry.id), false);
+    await mobile.deleteMobileRecording(vault, entry.id);
+    assert.equal(await mobile.mobilePlayback(vault, root, entry.id), null);
+  });
+}
+
+test('a strict manual recording handle survives a lost web checkpoint and refuses a foreign release', async () => {
+  const { vault, root } = await mobile.createVault();
+  const first = { id: randomUUID(), at: 1234, delivery: 'held', marks: [2], secret: 'never mirror this' };
+  const other = { ...first, id: randomUUID() };
+  await mobile.updateManualHandle(vault.id, first);
+  const restored = { id: first.id, at: first.at, delivery: first.delivery, sequence: 0, offset: 0, marks: [] };
+  assert.deepEqual(await mobile.manualRecordingHandle(vault.id), restored);
+  assert.equal(await mobile.manualRecordingHandle(randomUUID()), null);
+  await assert.rejects(mobile.updateManualHandle(vault.id, other));
+  await mobile.updateManualHandle(vault.id, other, true);
+  assert.deepEqual(await mobile.manualRecordingHandle(vault.id), restored);
+  const entry = { ...first, seconds: 3, title: '测试恢复' };
+  const write = mobile.phoneWriter(vault, false, false, false, true);
+  const frame = new Uint8Array(32000);
+  await write(root, entry, 0, 0, [frame]);
+  await write(root, entry, 2, 32000, [frame]);
+  assert.equal(await mobile.hasMobilePrefix(vault.id, entry.id, 3), false);
+  await write(root, entry, 1, 16000, [frame]);
+  assert.equal(await mobile.hasMobilePrefix(vault.id, entry.id, 3), true);
+  await assert.rejects(mobile.deleteMobileRecording(vault, entry.id), /先恢复/);
+  await mobile.updateManualHandle(vault.id, first, true);
+  assert.equal(await mobile.manualRecordingHandle(vault.id), null);
+  await mobile.deleteMobileRecording(vault, entry.id);
+});

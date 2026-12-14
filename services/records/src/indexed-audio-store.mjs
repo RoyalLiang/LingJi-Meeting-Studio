@@ -6,7 +6,7 @@ import {audioChunkIndex} from '../../../packages/records/src/audio-index.mjs';
 import {chunkWaveform} from './waveform.mjs';
 import {cursorKey} from './projections.mjs';
 
-export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore,putAudio,committed}) {
+export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore,putAudio,committed,writeTranscriptProjection}) {
   const schema=`CREATE TABLE IF NOT EXISTS record_audio_ranges(record_id TEXT NOT NULL,source_id TEXT NOT NULL,epoch TEXT NOT NULL,start_seq INTEGER NOT NULL,end_seq INTEGER NOT NULL,PRIMARY KEY(record_id,source_id,epoch,start_seq));
     CREATE UNIQUE INDEX IF NOT EXISTS audio_range_end ON record_audio_ranges(record_id,source_id,epoch,end_seq);
     CREATE TABLE IF NOT EXISTS record_audio_stats(record_id TEXT PRIMARY KEY,chunks INTEGER NOT NULL,duration_ms DOUBLE PRECISION NOT NULL,samples BIGINT NOT NULL,pending INTEGER NOT NULL,updated_at TEXT NOT NULL DEFAULT '',transcription TEXT NOT NULL DEFAULT 'idle');`;
@@ -33,13 +33,24 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
   async function asynchronous(client,operation){
     let next=operation.next();while(!next.done){try{const result=await client.query(next.value.sql,next.value.params);next=operation.next(next.value.select?result.rows:result);}catch(error){next=operation.throw(error);}}return next.value;
   }
-  function sqliteTransaction(operation,readOnly){
-    db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');try{const result=synchronous(operation);db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}
+  function sqliteTransaction(operation,readOnly,project){
+    db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');
+    try {
+      const result=synchronous(operation);
+      if (result && project) project(null,result.record,result.transcript);
+      db.exec('COMMIT');return result;
+    } catch(error) {db.exec('ROLLBACK');throw error;}
   }
-  async function pgTransaction(operation,readOnly){
-    const client=await pool.connect();try{await client.query(readOnly?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN');const result=await asynchronous(client,operation);await client.query('COMMIT');return result;}catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+  async function pgTransaction(operation,readOnly,project){
+    const client=await pool.connect();
+    try {
+      await client.query(readOnly?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN');
+      const result=await asynchronous(client,operation);
+      if (result && project) await project(client,result.record,result.transcript);
+      await client.query('COMMIT');return result;
+    } catch(error) {await client.query('ROLLBACK');throw error;} finally {client.release();}
   }
-  const transaction=(operation,readOnly=false)=>pool?pgTransaction(operation,readOnly):sqliteTransaction(operation,readOnly);
+  const transaction=pool?pgTransaction:sqliteTransaction;
   const raw=row=>pool?row.data:JSON.parse(row.data);
   const storedHeader=row=>pool?row?.data:sqliteStore.header(row?JSON.parse(row.data):null);
   function* getHeader(id,lock=false){return storedHeader((yield select(`SELECT data FROM ${pool?'record_aggregates':'aggregates'} WHERE id=$1${pool&&lock?' FOR UPDATE':''}`,[id]))[0]);}
@@ -86,7 +97,7 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
     const result=acknowledge(header,chunk,index);
     return {result,accepted,left,right,ranges,source};
   }
-  const localAsr = await createLocalAsrStore({db,pool,sqliteStore,postgresStore,transaction,select,write,getHeader,stats,committed});
+  const localAsr = await createLocalAsrStore({db,pool,sqliteStore,postgresStore,transaction,select,write,getHeader,stats,committed,writeTranscriptProjection});
   const liveFields = await createLiveFieldStore({pool,sqliteStore,postgresStore,transaction,select,write,getHeader,committed});
   return {
     ...localAsr,
@@ -103,7 +114,7 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
       db.prepare('INSERT INTO record_audio_stats VALUES(?,?,?,?,?,?,?) ON CONFLICT(record_id) DO UPDATE SET chunks=excluded.chunks,duration_ms=excluded.duration_ms,samples=excluded.samples,pending=excluded.pending,updated_at=excluded.updated_at,transcription=excluded.transcription').run(record.id,record.chunks.length,summary.durationMs,record.usage.samples,summary.pendingChunks,record.updatedAt,publicTranscription(record));
     },
     syncPg:sync,
-    async ingest(owner,id,metadata,pcm){
+    async ingest(owner,id,metadata,pcm,nativeCheckpoint){
       const bytes=Buffer.from(pcm);
       requireThat(bytes.length>0&&bytes.length<=480000&&bytes.length===metadata.sampleCount*2,'invalid_audio_size',400);
       requireThat(digest(bytes)===metadata.digest,'digest_mismatch',400);
@@ -119,7 +130,18 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
         let result;
       const baseCursor=header.cursor,baseVersion=header.$version,counts={...header.$counts},offsets={...header.$offsets},cacheRows=[];
         const checked=yield* inspect(header,{...chunk,...object});result=checked.result;
+        let lease;
         if(checked.accepted){
+          // Native SQLite only. Commit the lease with the packet in one FULL
+          // transaction. Neither value is acknowledged or announced on rollback.
+          if (db && nativeCheckpoint) {
+            const row = db.prepare('SELECT data FROM aggregates WHERE id=?').get(nativeCheckpoint.id);
+            lease = row && JSON.parse(row.data);
+            requireThat(lease?.kind === 'native-capture' && lease.id === nativeCheckpoint.id && lease.owner === owner && lease.recordId === id, 'native_capture_conflict', 409);
+            requireThat(result.durable && result.watermark >= chunk.sequence && result.sourceId === chunk.sourceId && result.epoch === chunk.epoch, 'native_ack_invalid', 409);
+            nativeCheckpoint.advance(lease);
+            sqliteStore.write(lease);
+          }
           const accepted={...checked.accepted,waveform:chunkWaveform(bytes)},source=checked.source,sequence=accepted.sequence;
           yield write('INSERT INTO record_collections(record_id,field,position,data) VALUES($1,$2,$3,$4)',[id,'chunks',counts.chunks,JSON.stringify(accepted)]);
         cacheRows.push({field:'chunks',position:counts.chunks,data:JSON.stringify(accepted)});
@@ -146,9 +168,9 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
         if(pool){yield write('UPDATE record_aggregates SET data=$2 WHERE id=$1',[id,JSON.stringify(header)]);postgresStore.patchHeader(header,{baseVersion,rows:cacheRows});}else sqliteStore.writeHeader(header,false,{baseVersion,rows:cacheRows});
           yield* stats(header,summary);
         }
-        return {header,result,changed:Boolean(checked.accepted)};
+        return {header,result,lease,changed:Boolean(checked.accepted)};
       })());
-      if(outcome.changed)committed([outcome.header],outcome.result);
+      if(outcome.changed)committed(outcome.lease ? [outcome.header, outcome.lease] : [outcome.header],outcome.result);
       const result=outcome.result;
       return result;
     },

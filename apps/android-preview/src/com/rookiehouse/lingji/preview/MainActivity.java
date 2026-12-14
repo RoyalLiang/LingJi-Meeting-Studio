@@ -225,7 +225,7 @@ public final class MainActivity extends Activity {
     private void flushPendingRecordingStart() {
         if ((!pendingRecordingStart && pendingNativeCapture == null) || !recordingBridgeReady || !(resumed || hasWindowFocus())) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
-        if (pendingNativeCapture != null && RecordingService.finishingMeeting()) {
+        if (pendingNativeCapture != null && (MeetingCaptureService.monitoring() || RecordingService.finishingMeeting())) {
             web.postDelayed(this::flushPendingRecordingStart, 100);
             return;
         }
@@ -357,7 +357,7 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         try {
             settings.setUserAgentString(settings.getUserAgentString() + " LingJi-Android/"
-                + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " LingJi-PCM-Batch/1");
+                + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " LingJi-PCM-Batch/1 LingJi-PCM-Receipt/1");
         } catch (PackageManager.NameNotFoundException impossible) {
             settings.setUserAgentString(settings.getUserAgentString() + " LingJi-Android");
         }
@@ -524,12 +524,16 @@ public final class MainActivity extends Activity {
                     });
                     return;
                 }
-                if (data.matches("system-audio-release:[0-9a-f]{64}:[a-f0-9-]{36}:[0-9]{1,10}")) {
+                if (data.matches("(?:native-release|system-audio-release:[0-9a-f]{64}):[a-f0-9-]{36}:[0-9]{1,10}")) {
                     String[] fields = data.split(":");
+                    String id = fields[fields.length - 2];
+                    long bytes = Long.parseLong(fields[fields.length - 1]);
                     recordingReads.execute(() -> {
-                        boolean released = RecordingService.releaseMeeting(MainActivity.this, fields[1], fields[2], Long.parseLong(fields[3]));
+                        boolean released = fields.length == 4
+                            ? RecordingService.releaseMeeting(MainActivity.this, fields[1], id, bytes)
+                            : RecordingService.releaseManual(MainActivity.this, id, bytes);
                         runOnUiThread(() -> {
-                            if (port == recordingPort) postToRecorder("native:" + fields[2] + (released ? ":released" : ":retained"));
+                            if (port == recordingPort) postToRecorder("native:" + id + (released ? ":released" : ":retained"));
                         });
                     });
                     return;
@@ -637,6 +641,7 @@ public final class MainActivity extends Activity {
                         MeetingCaptureService.finish();
                         break;
                     case "system-audio-disarm":
+                        if (!meetingRequested && MeetingCaptureService.keepRecording()) break;
                         cancelMeeting();
                         stopService(new Intent(MainActivity.this, MeetingCaptureService.class));
                         break;
@@ -649,6 +654,7 @@ public final class MainActivity extends Activity {
                         paintSystemBars();
                         break;
                     case "start":
+                        if (MeetingCaptureService.keepRecording()) break;
                         stopService(new Intent(MainActivity.this, MeetingCaptureService.class));
                         pendingRecordingStart = true;
                         flushPendingRecordingStart();
@@ -690,15 +696,17 @@ public final class MainActivity extends Activity {
     }
 
     private boolean meetingRequested;
+    private long meetingGeneration;
     private String meetingId, meetingOwner;
 
     private void cancelMeeting() {
         meetingRequested = pendingMeetingStart = false;
         String id = meetingId;
         meetingId = null;
-        if (id == null) return;
-        MeetingCaptureService.revoke(id);
-        if (!NativeMicrophone.meetingFile(this, meetingOwner, id).exists()) {
+        boolean opening = MeetingCaptureService.accepts(id, meetingGeneration) && MeetingCaptureService.revoke(id);
+        meetingGeneration = 0;
+        if (id == null || opening) return;
+        if (java.nio.file.Files.notExists(NativeMicrophone.meetingFile(this, meetingOwner, id).toPath())) {
             postToRecorder("system-audio-empty:" + id);
         }
     }
@@ -779,15 +787,14 @@ public final class MainActivity extends Activity {
             return;
         }
         try {
-            if (!MeetingCallListener.connected()) {
-                try { android.service.notification.NotificationListenerService.requestRebind(callListener()); }
-                catch (RuntimeException ignored) { /* The foreground service checks the connection. */ }
-            }
+            MeetingCallListener.reconnect(this);
             if (!MeetingCaptureService.authorize(meetingId)) {
                 postToRecorder("system-audio-error:上一场会议尚未结束，请稍后重试");
                 return;
             }
-            startForegroundService(new Intent(this, MeetingCaptureService.class).putExtra("capture", meetingId).putExtra("owner", meetingOwner));
+            meetingGeneration = MeetingCaptureService.generation();
+            startForegroundService(new Intent(this, MeetingCaptureService.class).putExtra("capture", meetingId)
+                .putExtra("owner", meetingOwner).putExtra("generation", meetingGeneration));
         } catch (IllegalStateException | SecurityException failure) {
             postToRecorder("system-audio-error:请回到聆记后重新开始检测");
         }

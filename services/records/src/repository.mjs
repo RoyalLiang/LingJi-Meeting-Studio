@@ -101,6 +101,7 @@ export async function createRepository(options = {}) {
     db.exec('PRAGMA busy_timeout=5000');
     try{await backupLegacyRecordStore(db,root);}catch(error){db.close();throw error;}
     db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS aggregates (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.exec('CREATE TABLE IF NOT EXISTS record_recovery_checked (record_id TEXT PRIMARY KEY, version TEXT NOT NULL, policy INTEGER NOT NULL)');
     db.exec("CREATE INDEX IF NOT EXISTS aggregate_kind_owner ON aggregates(json_extract(data, '$.kind'),json_extract(data, '$.owner'))");
     db.exec("CREATE INDEX IF NOT EXISTS work_due ON aggregates(json_extract(data, '$.nextWorkAt'))");
     db.exec('CREATE TABLE IF NOT EXISTS aggregate_payloads(id TEXT PRIMARY KEY, payload BLOB NOT NULL)');
@@ -136,6 +137,38 @@ export async function createRepository(options = {}) {
     if(inputKey(previous)===inputKey(input))return null;
     return [value.owner,[...new Set(['all',previous?.workspaceId||'inbox',value.workspaceId||'inbox'])],JSON.stringify({status:'stale',snapshot:[],preview:'',result:null,fence:null,updatedAt:new Date().toISOString()})];
   }
+  function writeSqliteList(value,list,previousSearch) {
+    previousSearch ??= db.prepare("SELECT rowid,json_extract(data,'$.search') AS search,json_extract(data,'$.deleted') AS deleted FROM record_list_projection WHERE id=?").get(value.id);
+    db.prepare('INSERT INTO record_list_projection(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE record_list_projection.data<>excluded.data').run(value.id,JSON.stringify(list));
+    const searchChanged = !previousSearch || previousSearch.search !== list.search
+      || Boolean(previousSearch.deleted) !== Boolean(value.deleted);
+    const active = value.capture === 'recording';
+    const flushTail = !active && previousSearch && db.prepare('SELECT 1 FROM record_search_tail WHERE rowid=?').get(previousSearch.rowid);
+    if (searchChanged || flushTail) recordSearch.writeSqlite(value.id,list.search,value.deleted,previousSearch?.deleted ? undefined : previousSearch?.search,active);
+  }
+  function invalidateSqlite(stale) {
+    if(stale)db.prepare("UPDATE aggregates SET data=json_set(data,'$.status','stale','$.snapshot',json('[]'),'$.preview','','$.result',NULL,'$.fence',NULL,'$.updatedAt',json_extract(?,'$.updatedAt')) WHERE json_extract(data,'$.kind')='workspace-analysis' AND json_extract(data,'$.owner')=? AND json_extract(data,'$.scope') IN (SELECT value FROM json_each(?)) AND json_extract(data,'$.status') IN ('queued','running','completed')").run(stale[2],stale[0],JSON.stringify(stale[1]));
+  }
+  async function invalidatePg(client,stale) {
+    await client.query("UPDATE record_aggregates SET data=data||$3::jsonb WHERE data->>'kind'='workspace-analysis' AND data->>'owner'=$1 AND data->>'scope'=ANY($2::text[]) AND data->>'status' IN ('queued','running','completed')",stale);
+  }
+  // The bounded ASR path has already updated feed metadata. Index writes,
+  // directory invalidation and the new transcript must commit together.
+  function writeTranscriptProjection(client,value,{list,previousInput,previousSearch}) {
+    const stale=invalidation(value,previousInput,analysisInput(value));
+    if (!client) {
+      knowledge.writeSqlite(value);
+      invalidateSqlite(stale);
+      writeSqliteList(value,list,previousSearch);
+      return;
+    }
+    return writePgTranscript(client,value,list,stale);
+  }
+  async function writePgTranscript(client,value,list,stale) {
+    await knowledge.writePg(client,value);
+    if(stale) await invalidatePg(client,stale);
+    await recordSearch.writePg(client,value.id,list,undefined,true);
+  }
   function writeSqliteProjection(value, before, previousShares) {
     knowledge.writeSqlite(value);
     if(value.kind==='record')audioStore.syncSqlite(value,audioSummary(value));
@@ -147,15 +180,9 @@ export async function createRepository(options = {}) {
     }
     const previousInput=db.prepare("SELECT json_extract(data,'$.analysisInput') AS input FROM record_feed_meta WHERE id=?").get(value.id)?.input;
     const stale=invalidation(value,previousInput?JSON.parse(previousInput):null,projection.meta.analysisInput);
-    if(stale)db.prepare("UPDATE aggregates SET data=json_set(data,'$.status','stale','$.snapshot',json('[]'),'$.preview','','$.result',NULL,'$.fence',NULL,'$.updatedAt',json_extract(?,'$.updatedAt')) WHERE json_extract(data,'$.kind')='workspace-analysis' AND json_extract(data,'$.owner')=? AND json_extract(data,'$.scope') IN (SELECT value FROM json_each(?)) AND json_extract(data,'$.status') IN ('queued','running','completed')").run(stale[2],stale[0],JSON.stringify(stale[1]));
+    invalidateSqlite(stale);
     projection.meta.writeVersion=randomUUID();
-    const previousSearch=db.prepare("SELECT rowid,json_extract(data,'$.search') AS search,json_extract(data,'$.deleted') AS deleted FROM record_list_projection WHERE id=?").get(value.id);
-    db.prepare('INSERT INTO record_list_projection(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE record_list_projection.data<>excluded.data').run(value.id,JSON.stringify(projection.list));
-    const searchChanged = !previousSearch || previousSearch.search !== projection.list.search
-      || Boolean(previousSearch.deleted) !== Boolean(value.deleted);
-    if (searchChanged) recordSearch.writeSqlite(value.id,projection.list.search,value.deleted,previousSearch?.deleted ? undefined : previousSearch?.search);
-    if(value.deleted)db.prepare('DELETE FROM record_search WHERE rowid=?').run(previousSearch?.rowid??-1);
-    else if(searchChanged)db.prepare('INSERT OR REPLACE INTO record_search(rowid,search) VALUES((SELECT rowid FROM record_list_projection WHERE id=?),?)').run(value.id,projection.list.search);
+    writeSqliteList(value,projection.list);
     db.prepare('INSERT INTO record_feed_meta(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(value.id,JSON.stringify(projection.meta));
     if(value.deleted)db.prepare('DELETE FROM record_feed_events WHERE record_id=?').run(value.id);
     for(const event of projection.events) db.prepare('INSERT INTO record_feed_events(record_id,cursor,data) VALUES(?,?,?) ON CONFLICT(record_id,cursor) DO UPDATE SET data=excluded.data').run(value.id,cursorKey(event.cursor),JSON.stringify(event));
@@ -172,7 +199,7 @@ export async function createRepository(options = {}) {
     }
     const previousInput=(await client.query("SELECT data->'analysisInput' AS input FROM record_feed_meta WHERE id=$1",[value.id])).rows[0]?.input;
     const stale=invalidation(value,previousInput,projection.meta.analysisInput);
-    if(stale)await client.query("UPDATE record_aggregates SET data=data||$3::jsonb WHERE data->>'kind'='workspace-analysis' AND data->>'owner'=$1 AND data->>'scope'=ANY($2::text[]) AND data->>'status' IN ('queued','running','completed')",stale);
+    if (stale) await invalidatePg(client,stale);
     projection.meta.writeVersion=randomUUID();
     await recordSearch.writePg(client, value.id, projection.list, before);
     await client.query('INSERT INTO record_feed_meta(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data',[value.id,JSON.stringify(projection.meta)]);
@@ -182,8 +209,8 @@ export async function createRepository(options = {}) {
   }
   const sqliteStore=db?createSqliteRecordStore(db,options):null;
   const postgresStore=pool?await createPostgresRecordStore(pool):null;
-  const audioArchive=objects?null:await createAudioArchive({root,db,pool,header:sqliteStore?.header});
-  const audioStore=await createIndexedAudioStore({db,pool,sqliteStore,postgresStore,putAudio:(...args)=>repository.putAudio(...args),committed:(...args)=>notifications.committed(...args)});
+  const audioArchive=objects?null:await createAudioArchive({root,db,pool,header:sqliteStore?.header,compressAudio:options.compressAudio});
+  const audioStore=await createIndexedAudioStore({db,pool,sqliteStore,postgresStore,writeTranscriptProjection,putAudio:(...args)=>repository.putAudio(...args),committed:(...args)=>notifications.committed(...args)});
   const decode = row => {
     const value=row?(typeof row.data==='string'?JSON.parse(row.data):row.data):null;
     return sqliteStore?sqliteStore.decode(value):value;
@@ -210,6 +237,7 @@ export async function createRepository(options = {}) {
     },
     changeSpeech: audioStore.changeSpeech,
     changeLocalAsr: audioStore.changeLocalAsr,
+    commitLiveTranscript: audioStore.commitLiveTranscript,
     inspectLocalAsr: audioStore.inspectLocalAsr,
     localAsrNeedsCleanup: audioStore.localAsrNeedsCleanup,
     localAsrTail: audioStore.localAsrTail,
@@ -346,7 +374,11 @@ export async function createRepository(options = {}) {
         return values;
       } catch(error) { if(ownsRead)db.exec('ROLLBACK');throw error; }
     },
-    async *recoveryRecords({ failedFunasrOnly = false } = {}) {
+    async *recoveryRecords({ failedFunasrOnly = false, pendingOnly = false, learningEnabled = true } = {}) {
+      // A new recovery rule must change this policy. Unversioned legacy rows
+      // are always examined. Never checkpoint an interrupted or changed page.
+      const policy = learningEnabled ? 3 : 2;
+      const check = db && pendingOnly && !failedFunasrOnly;
       // Walk a stable primary-key cursor. Never hold a read transaction while repairing a record.
       let after = '';
       for (;;) {
@@ -356,18 +388,25 @@ export async function createRepository(options = {}) {
             ${failedFunasrOnly ? `AND (jsonb_typeof(data->'sources') IS DISTINCT FROM 'array'
               OR data->'sources' @> '[{"asr":{"provider":"funasr","state":"failed"}}]'::jsonb)` : ''}
             ORDER BY id LIMIT 32`,[after])).rows
-          : db.prepare(`SELECT id FROM aggregates WHERE json_extract(data,'$.kind')='record' AND id>?
+          : db.prepare(`SELECT id,json_extract(data,'$.$version') AS version FROM aggregates WHERE json_extract(data,'$.kind')='record' AND id>?
             AND json_extract(data,'$.deleted') IS NOT 1
+            ${check ? `AND NOT EXISTS(SELECT 1 FROM record_recovery_checked c WHERE c.record_id=aggregates.id
+              AND c.version=json_extract(aggregates.data,'$.$version') AND c.policy=?)` : ''}
             ${failedFunasrOnly ? `AND (json_type(data,'$.sources') IS NOT 'array'
               OR EXISTS(SELECT 1 FROM json_each(aggregates.data,'$.sources') s WHERE json_extract(s.value,'$.asr.provider')='funasr'
                 AND json_extract(s.value,'$.asr.state')='failed'))` : ''}
-            ORDER BY id LIMIT 32`).all(after);
+            ORDER BY id LIMIT 32`).all(after, ...(check ? [policy] : []));
         if (!rows.length) break;
         for (const {id} of rows) {
           after=id;
           const record=await repository.get(id);
           if (record?.kind==='record' && !record.deleted) yield record;
         }
+        // Store only the original versions. A repair or a concurrent commit
+        // changes $version and will therefore be rechecked on the next start.
+        if (check && rows.some(row=>row.version)) db.prepare(`INSERT OR REPLACE INTO record_recovery_checked(record_id,version,policy)
+          SELECT json_extract(value,'$.id'),json_extract(value,'$.version'),? FROM json_each(?) WHERE json_extract(value,'$.version') IS NOT NULL`
+        ).run(policy, JSON.stringify(rows));
       }
     },
     async deleteScreenshotRows(recordId) {

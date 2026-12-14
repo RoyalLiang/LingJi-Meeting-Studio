@@ -311,10 +311,11 @@ export async function runWorkerLane(repo, lane, wakeup, stopped, floor, onError)
   while (!stopped()) {
     while (!stopped() && Date.now() < earliest) {
       const remaining = earliest - Date.now();
-      await wakeup.wait(wakeup.cursor(), remaining, remaining);
+      await wakeup.wait(wakeup.cursor(lane), remaining, remaining, lane);
     }
     if (stopped()) break;
-    const cursor = wakeup.cursor(); earliest = Date.now() + floor;
+    const cursor = wakeup.cursor(lane), allChanges = lane === 'realtime' ? wakeup.cursor() : undefined;
+    earliest = Date.now() + floor;
     let due = Infinity;
     try {
       due = await repo.nextWorkAt(lane);
@@ -324,7 +325,7 @@ export async function runWorkerLane(repo, lane, wakeup, stopped, floor, onError)
         if (lane === 'learning') checkTargetAt = Date.now() + 30000;
         if (!cleanupOnly) due = await repo.nextWorkAt(lane);
       }
-      if (wakeup.cursor() === cursor && due <= Date.now()) {
+      if (wakeup.cursor(lane) === cursor && due <= Date.now()) {
         // No durable progress. Inputs such as model windows may need more
         // packets. A commit wakes this lane immediately, including cross-process.
         due = Date.now() + (lane === 'audio' || lane === 'realtime' ? 2000 : 30000);
@@ -338,10 +339,13 @@ export async function runWorkerLane(repo, lane, wakeup, stopped, floor, onError)
       if (cleanup > Date.now()) checkTargetAt = Math.min(checkTargetAt, cleanup);
       due = Math.min(due, checkTargetAt);
     }
-    // Audio commits also notify background jobs. Coalesce that traffic
-    // without delaying an earlier scheduled deadline or an active capture.
+    // Coalesce repeated deadlines and legacy broadcasts for idle background work.
     const idle = ['learning', 'backup', 'voiceprints', 'workspace'].includes(lane) && due > Date.now() + 1000;
-    await wakeup.wait(cursor, Math.min(30000, Math.max(floor, due - Date.now())), Math.max(idle ? 1000 : 0, earliest - Date.now()));
+    // An open upstream connection must see consent removal or deletion even
+    // if that transaction removes the last realtime deadline.
+    const reconcile = lane === 'realtime' && hasRealtimeSessions(repo);
+    await wakeup.wait(reconcile ? allChanges : cursor, Math.min(30000, Math.max(floor, due - Date.now())),
+      Math.max(idle ? 1000 : 0, earliest - Date.now()), reconcile ? undefined : lane);
   }
 }
 

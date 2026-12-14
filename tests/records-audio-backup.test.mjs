@@ -62,6 +62,42 @@ test('renaming an ended meeting reconciles its saved backup after original audio
   assert.deepEqual(renamed.files,old.files);
 });
 
+test('uncompressible new WAV backup reads each original once and verifies the installed bytes',async t=>{
+  const {randomBytes}=await import('node:crypto');
+  const f=await fixture(t), pcm=randomBytes(96000), {r}=await f.record(pcm);
+  const original=f.repo.readAudio;let reads=0;
+  f.repo.readAudio=async id=>{reads++;return original(id);};
+  await backupAudioRecord(f.repo,r);
+  const {folder,files}=await f.files();
+  assert.equal((await f.repo.get(r.id)).audioBackup.status,'saved');
+  assert.equal(reads,1);
+  assert.match(files[0],/\.wav$/);
+  assert.deepEqual((await readFile(join(folder,files[0]))).subarray(44),pcm);
+});
+
+test('large noisy and tonal sources stream once across the bounded backup probe',async t=>{
+  const {randomBytes}=await import('node:crypto');
+  for (const compressible of [true,false]){
+    const f=await fixture(t),audio=compressible ? Buffer.alloc(32000,3) : randomBytes(32000);
+    const {r}=await f.record(audio);
+    const samples=[audio], chunks=[r.chunks[0]];
+    for(let sequence=1;sequence<12;sequence++){
+      const bytes=compressible ? Buffer.alloc(32000,sequence) : randomBytes(32000);
+      samples.push(bytes);
+      chunks.push({...r.chunks[0],...await f.repo.putAudio(r.id,bytes),sequence,key:'k'+sequence,sampleOffset:16000*sequence});
+    }
+    await f.repo.change(r.id,value=>{value.chunks=chunks;value.sources[0].watermark=11;value.sources[0].lastSequence=11;});
+    const original=f.repo.readAudio;let reads=0;
+    f.repo.readAudio=async key=>{reads++;return original(key);};
+    await backupAudioRecord(f.repo,await f.repo.get(r.id));
+    assert.equal(reads,chunks.length);
+    const {folder,files}=await f.files();
+    assert.equal(files[0].endsWith('.gz'),compressible);
+    const bytes=await readFile(join(folder,files[0]));
+    assert.deepEqual((compressible?gunzipSync(bytes):bytes).subarray(44),Buffer.concat(samples));
+  }
+});
+
 test('large new backups are lossless compressed WAVs and survive retention checks',async t=>{
   const f=await fixture(t,7),pcm=Buffer.alloc(32000);for(let i=0;i<16000;i++)pcm.writeInt16LE(Math.round(12000*Math.sin(i/12)),i*2);
   const {r}=await f.record(pcm),now=Date.now();await backupAudioRecord(f.repo,r,now);

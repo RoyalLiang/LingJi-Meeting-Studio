@@ -32,7 +32,7 @@ final class NativeMicrophone {
     volatile boolean paused, ending, ready, done;
     private RandomAccessFile reader;
     private final Object pauseMonitor = new Object();
-    private boolean retired;
+    private volatile boolean retired;
     private volatile boolean ownsFile;
     private volatile long available;
     private volatile double level;
@@ -108,13 +108,15 @@ final class NativeMicrophone {
         this(context, id, null);
     }
 
+    static File manualFile(Context context, String id) {
+        File old = new File(context.getNoBackupFilesDir(), "recording-" + id + ".pcm");
+        return old.exists() ? old : new File(context.getNoBackupFilesDir(), "recording-" + id + ManualSpool.EXTENSION);
+    }
+
     NativeMicrophone(Context context, String id, String owner) {
         this.owner = owner;
         this.id = id;
-        if (owner == null) {
-            File old = new File(context.getNoBackupFilesDir(), "recording-" + id + ".pcm");
-            file = old.exists() ? old : new File(context.getNoBackupFilesDir(), "recording-" + id + ManualSpool.EXTENSION);
-        } else file = meetingFile(context, owner, id);
+        file = owner == null ? manualFile(context, id) : meetingFile(context, owner, id);
         lock = context.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LingJi:recording");
         lock.setReferenceCounted(false);
     }
@@ -151,7 +153,7 @@ final class NativeMicrophone {
 
     String restore() {
         long length = MeetingCipher.length(file);
-        if (!file.exists() || MeetingCipher.incompleteHeader(file)) return "missing";
+        if (Files.notExists(file.toPath()) || MeetingCipher.incompleteHeader(file)) return "missing";
         if (!file.isFile() || !file.canRead()) return "error";
         boolean isManual = file.getName().endsWith(ManualSpool.EXTENSION);
         if (isManual || file.getName().endsWith(MeetingCipher.EXTENSION)) {
@@ -401,7 +403,7 @@ final class NativeMicrophone {
     }
 
     String status() {
-        if (!ready && done) return failed ? "interrupted" : "end";
+        if (!ready && done) return "status:" + available + ":0:ended";
         return ready ? "status:" + available + ":" + level + (silenced ? ":silenced" : ":active") : "status:starting";
     }
 
@@ -444,6 +446,12 @@ final class NativeMicrophone {
         synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
     }
 
+    void retire() {
+        retired = true;
+        // Do not wait for a large decrypt/read on Android's main thread.
+        CompletableFuture.runAsync(this::closeReader);
+    }
+
     synchronized void closeReader() {
         retired = true;
         try { if (reader != null) reader.close(); } catch (IOException ignored) {}
@@ -455,12 +463,18 @@ final class NativeMicrophone {
         return release();
     }
 
+    synchronized boolean releaseManual(long bytes) {
+        if (owner != null || !done || !readToEnd || bytes != available || retired) return false;
+        if (manual != null ? !manual.matches(bytes, file) : (file.length() & ~1L) != bytes) return false;
+        return release();
+    }
+
     synchronized boolean release() {
         if (!done) return false;
-        if (!ownsFile) return !file.exists();
+        if (!ownsFile) return Files.notExists(file.toPath());
         // Android permits unlinking an open file. If cleanup fails the user
         // must still be able to reattach and read it in this process.
-        if (file.exists() && !file.delete()) return false;
+        if (!Files.notExists(file.toPath()) && (!file.isFile() || !file.delete())) return false;
         closeReader();
         return true;
     }

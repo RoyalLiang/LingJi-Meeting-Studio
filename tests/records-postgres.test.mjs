@@ -86,7 +86,8 @@ test('Postgres notifications commit, suppress rollback, reconnect and index reta
   const {Pool} = await import('pg'), sql = new Pool({connectionString:databaseUrl});
   const record = createRecord('evolution-postgres-test-only');
   const events = new EventEmitter(), changes = [];
-  const unsubscribe = repo.subscribeChanges(ids => {changes.push(ids);events.emit('change',ids);},{all:true});
+  const affected = [];
+  const unsubscribe = repo.subscribeChanges((ids,lanes) => {changes.push(ids);affected.push(lanes);events.emit('change',ids);},{all:true});
   t.after(async()=>{
     unsubscribe(); await sql.query('DELETE FROM record_knowledge WHERE record_id=$1',[record.id]);
     await sql.query('DELETE FROM record_knowledge_state WHERE record_id=$1',[record.id]);
@@ -99,7 +100,9 @@ test('Postgres notifications commit, suppress rollback, reconnect and index reta
     try { while (!changes.some(predicate)) await once(events,'change',{signal:controller.signal}); }
     finally {clearTimeout(timer);}
   };
-  await repo.insert(record); await waitForChange(ids=>ids.includes(record.id)); changes.length=0;
+  await repo.insert(record); await waitForChange(ids=>ids.includes(record.id));
+  assert.deepEqual([...affected[changes.findIndex(ids=>ids.includes(record.id))]],['audio']);
+  changes.length=0;
   const client = await sql.connect();
   try {await client.query('BEGIN');await client.query("UPDATE record_aggregates SET data=jsonb_set(data,'{title}','\"rollback\"') WHERE id=$1",[record.id]);await client.query('ROLLBACK');}
   finally {client.release();}

@@ -19,8 +19,12 @@ final class ManualSpool {
     private static final int SECOND = 32000, MAX = 2000, TAG = 16;
     private final MeetingCipher cipher;
     private final ArrayList<Long> positions = new ArrayList<>();
-    private long logical, physical = MeetingCipher.HEADER;
+    private long logical, physical = MeetingCipher.HEADER, restoredLength;
     boolean partial;
+
+    boolean matches(long bytes, File file) {
+        return logical == bytes && (partial ? file.length() == restoredLength : file.length() == physical);
+    }
 
     ManualSpool(MeetingCipher cipher) { this.cipher = cipher; }
 
@@ -56,6 +60,7 @@ final class ManualSpool {
     long restore(File file) throws IOException {
         try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
             long end = input.length();
+            restoredLength = end;
             if (end > MAX_FILE) throw new IOException("Recording too large");
             while (physical + 2 <= end) {
                 input.seek(physical);

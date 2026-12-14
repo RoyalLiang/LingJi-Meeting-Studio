@@ -1,7 +1,8 @@
-import { hasHeldAudio } from './mobile';
+import { hasPendingPhoneAudio } from './mobile';
 import { databaseOpener, storageError } from '../local-database.ts';
 import { derivePurposeKey, seal, sealBinary, unseal, unsealBinary, type BinaryEnvelope, type EncryptedOperation, type Envelope, type Vault } from './vault';
 import { unpackLocalMobilePcm, wavHeader, WAV_PCM_LIMIT, type PackedLocalMobilePcm } from './mobile-pcm';
+import type { NativeCheckpoint } from './native-recording-checkpoint';
 
 export type MobileRecording = {
   id: string;
@@ -33,6 +34,50 @@ const database = databaseOpener(() => {
   };
   return db;
 });
+
+// A WebView can lose localStorage before it reaches disk. Keep only the
+// original handle and delivery route in a strict transaction before asking
+// native to record. Never store a second unencrypted copy of marks or PCM.
+type ManualHandle = Pick<NativeCheckpoint, 'id' | 'at' | 'delivery'>;
+
+export async function manualRecordingHandle(vaultId: string) {
+  const db = await database();
+  const handle = await request<ManualHandle | undefined>(db.transaction('audio').objectStore('audio').get(['manual', vaultId]));
+  if (!handle) return null;
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(handle.id) ||
+      !Number.isSafeInteger(handle.at) || handle.at < 0 || handle.at > 8.64e15 ||
+      (handle.delivery !== undefined && !['local', 'legacy', 'live', 'held', 'held-legacy'].includes(handle.delivery))) {
+    throw new Error('本机录音恢复信息异常，请保留应用数据');
+  }
+  return { id: handle.id, at: handle.at, delivery: handle.delivery, sequence: 0, offset: 0, marks: [] };
+}
+
+export async function updateManualHandle(vaultId: string, handle: ManualHandle, remove = false) {
+  const db = await database();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('audio', 'readwrite', { durability: 'strict' });
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(storageError(tx.error, '请先恢复并保存上次录音'));
+    const store = tx.objectStore('audio');
+    const index = ['manual', vaultId];
+    const prior = store.get(index);
+    prior.onsuccess = () => {
+      if (prior.result && prior.result.id !== handle.id) {
+        if (!remove) tx.abort();
+        return;
+      }
+      if (remove) store.delete(index);
+      else store.put({ id: handle.id, at: handle.at, delivery: handle.delivery }, index);
+    };
+  });
+}
+
+export async function hasMobilePrefix(vaultId: string, id: string, count: number) {
+  if (!count) return true;
+  const db = await database();
+  const range = IDBKeyRange.bound([vaultId, id, 0], [vaultId, id, count], false, true);
+  return (await request(db.transaction('audio').objectStore('audio').count(range))) === count;
+}
 
 export async function appendRecordingFrames(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording, sequence: number,
     frames: PackedLocalMobilePcm[], offset?: number, key?: CryptoKey) {
@@ -74,7 +119,8 @@ export async function finishMobileRecording(vault: Vault, root: Uint8Array<Array
 }
 
 export async function deleteMobileRecording(vault: Vault, id: string, hide = true) {
-  if (await hasHeldAudio(vault, id)) throw new Error('录音尚未发送，请先在会议详情中发送到电脑');
+  if ((await manualRecordingHandle(vault.id))?.id === id) throw new Error('请先恢复并保存这段录音');
+  if (await hasPendingPhoneAudio(vault, id)) throw new Error('录音尚未发送，请先完成同步或在会议详情中发送到电脑');
   const db = await database();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['recordings', 'audio'], 'readwrite');

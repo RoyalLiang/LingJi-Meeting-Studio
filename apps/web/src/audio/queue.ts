@@ -29,17 +29,21 @@ let permittedRecords = new Set<string>(), uploading = false;
 // The idle status bar is the only reader allowed to reuse an empty count.
 // Quit/update checks, active capture and per-record reads are always fresh.
 let generation = 0, idleEmptyUntil = 0;
-function queueChanged() { generation++; idleEmptyUntil = 0; }
+function queueChanged() {
+  generation++; idleEmptyUntil = 0;
+  if (typeof document !== 'undefined') document.dispatchEvent?.(new Event('meeting:queue-changed'));
+}
 let draining: Promise<void> | undefined;
 let checkTail = false;
 let wakeDrain: (() => void) | undefined;
 const retryLanes = new Map<string, { recordId: string; attempts: number; nextAt: number; error: unknown }>();
 export function resetAudioUploadBackoff() { retryLanes.clear(); }
 export const setQueueRecords = (ids: string[]) => {
-  if (ids.length !== permittedRecords.size || ids.some(id=>!permittedRecords.has(id))) queueChanged();
+  const changed = ids.length !== permittedRecords.size || ids.some(id=>!permittedRecords.has(id));
   permittedRecords = new Set(ids);
+  if (changed) queueChanged();
   for (const [key, retry] of retryLanes) if (!permittedRecords.has(retry.recordId)) retryLanes.delete(key); };
-export const permitQueueRecord = (id: string) => { if (!permittedRecords.has(id)) queueChanged(); permittedRecords.add(id); };
+export const permitQueueRecord = (id: string) => { if (!permittedRecords.has(id)) { permittedRecords.add(id); queueChanged(); } };
 const db = databaseOpener(() => {
   const request = indexedDB.open('meeting-studio-audio', 2);
   request.onupgradeneeded = () => {

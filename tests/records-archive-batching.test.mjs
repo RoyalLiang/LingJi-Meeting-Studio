@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -82,6 +82,46 @@ test('Postgres batches 600 archive offsets and same-turn reads without stale hit
     await files.remove(rows[0].archive);
     assert.equal(await archive.read(record.chunks[1].object),null);
   } finally {await archive.close();}
+});
+
+test('grouped PCM allows reverse seeks across tails and keeps the source if a committed group is damaged',async t=>{
+  const {root,record}=await fixture(t);
+  const db=new DatabaseSync(join(root,'db.sqlite'));
+  db.exec('CREATE TABLE aggregates(id TEXT PRIMARY KEY,data TEXT)');
+  db.prepare('INSERT INTO aggregates VALUES (?,?)').run(record.id,JSON.stringify(record));
+  const options={root,db,header:value=>value,compressAudio:true};
+  let archive=await createAudioArchive(options);
+  t.after(async()=>{await archive.close();db.close();});
+  const originals=[];
+  let offset=0;
+  for(let i=0;i<16;i++){
+    const pcm=Buffer.alloc(i===15?1278:32000);
+    pcm.writeUInt32LE(i+1);const object=record.id+'/'+digest(pcm);
+    await writeFile(join(root,'audio',object),encodeStorage(pcm).bytes);
+    record.chunks.push({object,sequence:12+i,sourceId:'mic',epoch:'one',sampleOffset:offset,sampleCount:pcm.length/2,state:'done'});
+    originals.push(pcm);offset+=pcm.length/2;
+  }
+  assert.equal(await archive.compact(record),true);
+  const rows=db.prepare('SELECT * FROM record_audio_archive_offsets ORDER BY sequence').all();
+  assert.equal(new Set(rows.map(row=>row.byte_offset)).size,2);
+  await archive.close();archive=await createAudioArchive(options);
+  const order=[15,8,8,7,1,0,4,9,5];
+  const values=await Promise.all(order.map(i=>archive.read(rows[i].object)));
+  values[1].fill(0);
+  for(const [i,id] of order.entries())if(i!==1)assert.deepEqual(values[i],originals[id]);
+  assert.deepEqual(await archive.read(rows[8].object),originals[8]);
+  const file=join(root,'audio',rows[0].archive),packed=await readFile(file);
+  assert.equal(packed.toString('ascii',0,4),'LJG1');
+  await writeFile(join(root,'audio',rows[0].object),originals[0]);
+  await rm(file);
+  await assert.rejects(archive.compact(record), {code:'ENOENT'});
+  assert.deepEqual(await readFile(join(root,'audio',rows[0].object)),originals[0]);
+  await writeFile(file,packed);
+  assert.deepEqual(await archive.read(rows[0].object),originals[0]);
+  await writeFile(file,packed.subarray(0,19));
+  await assert.rejects(archive.read(rows[0].object),{code:'audio_object_corrupt'});
+  await assert.rejects(archive.compact(record),{code:'audio_object_corrupt'});
+  assert.deepEqual(await readFile(join(root,'audio',rows[0].object)),originals[0]);
 });
 
 test('a missing archive read retains ENOENT during eviction and does not block row removal', async t => {

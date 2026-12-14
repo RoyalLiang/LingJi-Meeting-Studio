@@ -8,7 +8,7 @@ type MenuState = { authenticated: boolean; recordTitle: string; capture: string;
 type Actions = { pause: () => void; resume: () => void; finish: () => void; settings: () => void; microphone: () => void };
 
 export function useNativeMenuBar(state: MenuState, actions: Actions) {
-  const monitoring=state.recording||state.busy||state.capture==='paused';
+  const monitoring=state.recording||state.busy||state.capture==='paused'||state.capture==='recording';
   const latest = useRef({ state, actions }); latest.current = { state, actions };
   const appearance=useRef<ReturnType<typeof nativeThemeSync>|null>(null);
   if(!appearance.current)appearance.current=nativeThemeSync(theme=>invoke('client_theme',{theme}));
@@ -21,7 +21,15 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
   useEffect(()=>()=>appearance.current?.stop(),[]);
   useEffect(() => {
     if (!isTauri()) return;
-    let live = true, publishing = false;
+    let live = true, publishing = false, changed = false;
+    let delay = monitoring ? 1000 : 3000;
+    let timer = window.setInterval(() => void publish(), delay);
+    function schedule(next: number) {
+      if (next === delay || !live) return;
+      clearInterval(timer);
+      delay = next;
+      timer = window.setInterval(() => void publish(), delay);
+    }
     const publish = async () => {
       if (!live || publishing) return;
       publishing = true;
@@ -31,14 +39,19 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
         if (live) {
           const {theme,...report}=latest.current.state;
           await invoke('client_status', { report: { ...report, pendingCount: pending } });
+          // Only an empty, inactive report has a longer native display TTL.
+          if (!monitoring) schedule(pending ? 3000 : 8000);
         }
-      } catch { /* The native menu marks missing or stale reports as unknown. */ }
-      finally { publishing = false; }
+      } catch { if (!monitoring) schedule(3000); }
+      finally {
+        publishing = false;
+        if (changed && live) { changed = false; void publish(); }
+      }
     };
+    const queueChanged = () => { if (publishing) changed = true; else void publish(); };
+    if (!monitoring) document.addEventListener('meeting:queue-changed', queueChanged);
     void publish();
-    // The native status bar expires reports after five seconds.
-    const timer=window.setInterval(()=>void publish(),monitoring?1000:3000);
-    return()=>{live=false;clearInterval(timer);};
+    return()=>{live=false;clearInterval(timer);document.removeEventListener('meeting:queue-changed', queueChanged);};
   },[monitoring,state.authenticated,state.recordTitle,state.capture,state.connection,state.busy]);
   useEffect(()=>{
     if(!isTauri())return;
