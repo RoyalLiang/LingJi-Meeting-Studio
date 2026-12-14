@@ -11,7 +11,7 @@ export function useMeetingAutomation(config:MeetingAutomationConfig|undefined,re
   useEffect(()=>{
     if(!isTauri())return;
     if(!config?.enabled){engineRef.current=createMeetingAutomation();setNotice(undefined);return;}
-    const token=crypto.randomUUID(),engine=engineRef.current;engine.reconfigure();
+    const token = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`, engine = engineRef.current; engine.reconfigure();
     let active=true,unlisten:(()=>void)|undefined,warned=false,errorSamples=0;
     setNotice(undefined);
     const configure=async()=>{

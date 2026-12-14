@@ -84,7 +84,11 @@ export function MinutesPanel({ contextVisible = false, viewTarget, openTranscrip
   const [focusOpen,setFocusOpen] = useState(contextVisible?false:ended), focusTrigger = useRef<HTMLButtonElement>(null);
   const wasEnded=useRef(ended);
   useEffect(() => { if(!contextVisible||ended&&!wasEnded.current)setFocusOpen(ended);wasEnded.current=ended;setFocusCollapsed(record.capture==='completed'); }, [record.id, ended, contextVisible]);
-  const openFocus = () => { setFocusCollapsed(false); setFocusOpen(true); requestAnimationFrame(()=>document.getElementById(`meeting-highlights-${record.id}`)?.querySelector<HTMLButtonElement>('[aria-label="收起会议重点"]')?.focus({preventScroll:true})); };
+  const openFocus = () => {
+    setFocusCollapsed(false);
+    setFocusOpen(true);
+    requestAnimationFrame(() => document.getElementById(`meeting-highlights-${record.id}`)?.querySelector<HTMLButtonElement>('[aria-label="收起会议重点"]')?.focus({ preventScroll: true }));
+  };
   const closeFocus = () => { setFocusOpen(false); requestAnimationFrame(()=>focusTrigger.current?.focus({preventScroll:true})); };
   const submitting = useRef(false);
   const [generating,setGenerating] = useState(false);
@@ -163,6 +167,6 @@ export function MinutesPanel({ contextVisible = false, viewTarget, openTranscrip
       <ContentFollowAction anchor={follow.root} visible={active && view === 'ai' && !follow.following && Boolean(minutes?.sections.some(section=>section.items.length) || minutes?.topics?.length || minutes?.tables?.length || (showPreview && job?.preview?.length))} resume={follow.resume}/>
     </div></div>
     {typeof document !== 'undefined' ? createPortal(focusPanel,focusTarget || document.body) : focusPanel}
-    {typeof document !== 'undefined' ? createPortal(focusToggle,focusTarget?.parentElement || document.body) : focusToggle}
+    {typeof document !== 'undefined' ? createPortal(focusToggle,focusTarget?.closest('.workspace-reading-row') || focusTarget?.parentElement || document.body) : focusToggle}
     </Container>;
 }

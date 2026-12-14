@@ -17,7 +17,7 @@
 - [当前能力与边界](engineering/current-state.md)：区分源码行为、验证层和仍需现场确认的项目。
 - [运行手册](engineering/runbook.md)、[接口](engineering/api.md)、[Record 传输协议](engineering/record-transport.md)。
 - [存储与性能边界](engineering/storage-and-performance.md)、[飞书与 Git 连接器协议](engineering/connectors.md)。
-- [实现约定](engineering/practices.md)、[桌面运行](engineering/native-client.md)、[更新机制](engineering/client-updates.md)。
+- [实现约定](engineering/practices.md)、[前端 Liquid Glass 代码与渲染规范](engineering/liquid-glass-frontend-spec.md)、[桌面运行](engineering/native-client.md)、[更新机制](engineering/client-updates.md)。
 - [功能与发布回归](engineering/release-regressions.md)、[构建和发布](engineering/local-release-options.md)、[应用签名](engineering/application-signing.md)、[微软商店分发](engineering/microsoft-store.md)、[官网下载运维](engineering/website-downloads.md)。
 - [网络代理](engineering/network-proxy.md)、[macOS TestFlight](engineering/macos-testflight.md)、[iOS TestFlight 构建](engineering/ios-testflight.md)。
 

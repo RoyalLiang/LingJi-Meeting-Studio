@@ -7,6 +7,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { RecordDetail } from '../model';
 import { ExternalLink } from './ExternalLink';
 import { api, ApiError, messageOf } from '../api';
+import { randomId } from '../random-id';
 import { createShareDocument, minutesForShare, shareFilename } from '../share-content';
 import { Button, Modal, downloadBlob } from './ui';
 import { Select } from './Select';
@@ -93,7 +94,7 @@ export function ShareDialog({ record, close, notify }: { record: RecordDetail; l
     request.current = true; setBusy(true); setError('');
     try {
       if (!preview || await shareFingerprint(preview.content) !== fingerprint) { setConfirmed(false); throw new Error('会议内容已变化，请重新核对并确认。'); }
-      attempt.current ||= crypto.randomUUID();
+      attempt.current ||= randomId();
       const share = await api<ShareLink>(`/records/${record.id}/encrypted-shares`, 'POST', { scope: retry?.scope || scope, requestId: retry?.requestId || attempt.current, confirmed: true, fingerprint });
       if (!mounted.current) return;
       setUrl(share.url || ''); setLinks(current => [...current.filter(item => item.id !== share.id), share]); attempt.current = null; setConfirmed(false);

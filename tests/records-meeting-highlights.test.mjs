@@ -8,7 +8,7 @@ import {transform} from 'esbuild';
 
 const source=await readFile(new URL('../apps/web/src/components/MeetingHighlights.tsx',import.meta.url),'utf8');
 const code=(await transform(source.replace(/^import .*$/gm,'').replace('export function','function')+'\nexports.render=MeetingHighlights;',{loader:'tsx'})).code;
-const icon=()=>React.createElement('svg',{'aria-hidden':true}),sandbox={exports:{},React,useState:React.useState,CaretDown:icon,CaretUp:icon,Sparkle:icon,X:icon,Button:({children,variant,...props})=>React.createElement('button',props,children),CloseButton:({label,onClick})=>React.createElement('button',{'aria-label':label,onClick})};
+const icon=()=>React.createElement('svg',{'aria-hidden':true}),sandbox={exports:{},React,useCallback:React.useCallback,useEffect:React.useEffect,useRef:React.useRef,useState:React.useState,CaretDown:icon,CaretUp:icon,Sparkle:icon,X:icon,Button:({children,variant,...props})=>React.createElement('button',props,children),CloseButton:({label,onClick})=>React.createElement('button',{'aria-label':label,onClick})};
 vm.runInNewContext(code,sandbox);
 const minutes={highlights:[{text:'已有重点不因重试失败而丢失。',evidence:[]}],topics:[],sections:[{items:[{kind:'question',text:'仍需核对的规格数据。'}]}],actions:[]};
 const render=props=>renderToStaticMarkup(React.createElement(sandbox.exports.render,{minutes,ended:true,id:'focus-record',busy:false,collapsed:false,toggleCollapsed(){},close(){},retry(){},...props}));
@@ -54,4 +54,9 @@ test('manual expansion reveals final highlights and retained live history',()=>{
  const value={...minutes,title:'最终总结',highlights:[{text:'最终重点',evidence:[]}]},history={...minutes,highlights:[{text:'早期重点仍可查',evidence:[]}]};
  const closed=render({minutes:value,history,collapsed:true});assert.doesNotMatch(closed,/meeting-highlights-content|早期重点仍可查/);
  const expanded=render({minutes:value,history,collapsed:false});assert.match(expanded,/最终重点/);assert.doesNotMatch(expanded,/会中重点历史|早期重点仍可查/);
+});
+
+test('floating draggable attributes render cleanly in SSR without window globals',()=>{
+ const html=render({collapsed:false});
+ assert.match(html,/class="meeting-highlights"[^>]*data-floating="true"[^>]*data-draggable="true"/);
 });

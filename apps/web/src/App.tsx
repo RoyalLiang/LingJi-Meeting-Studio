@@ -152,7 +152,32 @@ function Workspace() {
   useEffect(() => {
     if (!isTauri() || !/Mac/i.test(navigator.platform || navigator.userAgent || '')) return;
     document.documentElement.dataset.macosOverlay = 'true';
-    return () => { delete document.documentElement.dataset.macosOverlay; };
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    let onWindowResize: (() => void) | undefined;
+    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+      const win = getCurrentWindow();
+      const syncFullscreen = async () => {
+        try {
+          const full = await win.isFullscreen();
+          if (!active) return;
+          if (full) document.documentElement.dataset.macosFullscreen = 'true';
+          else delete document.documentElement.dataset.macosFullscreen;
+        } catch { /* ignore unsupported window state reads */ }
+      };
+      onWindowResize = () => { void syncFullscreen(); };
+      window.addEventListener('resize', onWindowResize);
+      await syncFullscreen();
+      if (!active) return;
+      unlisten = await win.onResized(() => { void syncFullscreen(); });
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      if (onWindowResize) window.removeEventListener('resize', onWindowResize);
+      unlisten?.();
+      delete document.documentElement.dataset.macosOverlay;
+      delete document.documentElement.dataset.macosFullscreen;
+    };
   }, []);
   const [transcriptTarget,setTranscriptTarget]=useState<{recordId:string;segmentId:string}|null>(null);
   const [searchMatch,setSearchMatch]=useState<{recordId:string;query:string}|null>(null);

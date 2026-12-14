@@ -102,8 +102,8 @@
     align-items: center;
     justify-content: center;
     position: fixed;
-    top: 2px;
-    left: 74px;
+    top: 4px;
+    left: 76px;
     width: 28px;
     height: 24px;
     min-height: 24px;
@@ -145,6 +145,27 @@
   }
   .app-shell:not(.is-sidebar-collapsed):not(.sidebar-collapsed) .studio-topbar-search { display: none; }
   .app-shell:not(.is-sidebar-collapsed):not(.sidebar-collapsed) .studio-page-tools:not(:has(.context-toggle)) { display: none; }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell > .v10-sidebar {
+    top: 8px;
+    left: 8px;
+    bottom: 8px;
+    border-radius: var(--r-shell, 20px);
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell > .workbench-context.is-open {
+    top: 8px;
+    right: 8px;
+    bottom: 8px;
+    border-radius: var(--r-shell, 20px);
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell > .macos-traffic-rail {
+    display: none;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell:not(.is-sidebar-collapsed):not(.sidebar-collapsed) .v10-sidebar .sidebar-collapse-toggle {
+    display: inline-flex;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell > .macos-sidebar-toggle {
+    display: none;
+  }
 }
 html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select, textarea, [role="button"], .select-trigger) {
   -webkit-app-region: no-drag;
@@ -369,11 +390,19 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   left: auto;
   right: auto;
 }
-.app-shell .workspace[data-inline-header="true"] .workspace-scroll.record-reading {
-  padding-top: 12px;
+.app-shell .workspace[data-inline-header="true"] .workspace-scroll.record-reading,
+html[data-macos-overlay="true"] .app-shell .workspace[data-inline-header="true"] .workspace-scroll.record-reading {
+  padding-top: 10px;
+}
+.app-shell .workspace[data-inline-header="true"] .meeting-highlights-slot,
+html[data-macos-overlay="true"] .app-shell .workspace[data-inline-header="true"] .meeting-highlights-slot {
+  top: 12px;
+}
+.app-shell .workspace > .record-header-host .meeting-header > .meeting-controls {
+  margin-bottom: 10px;
 }
 .app-shell .workspace[data-inline-header="true"] .workspace-reading-row::before {
-  height: 18px;
+  height: 14px;
 }
 .app-shell .workspace .record-header-host .meeting-header,
 .app-shell .workspace .meeting-document-heading {
@@ -761,6 +790,7 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   .meeting-glass-actions { grid-column: 1 / -1; max-width: 100%; }
   .app-shell .workspace .record-header-host { padding-inline: 12px; }
   .app-shell .workspace .workspace-scroll.record-reading { padding-top: 112px; }
+  .app-shell .workspace:not([data-inline-header="true"]) .meeting-highlights-slot { top: 112px; }
   .app-shell .workspace .meeting-heading-row { padding-block: 12px; }
 }
 @media (pointer: coarse) {
@@ -772,12 +802,12 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 .app-shell .minutes-tree.is-compact :is(.branch-point, .branch-summary) {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 6px 14px;
+  gap: 8px 12px;
 }
 .app-shell .minutes-tree.is-compact :is(.branch-point, .branch-summary) > p {
-  flex: 1 1 min(100%, 360px);
+  flex: 1 0 100%;
   min-width: 0;
   order: -1;
   font-size: .96875rem;
@@ -787,12 +817,13 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 }
 .app-shell .minutes-tree.is-compact :is(.branch-point, .branch-summary) > .minute-speakers {
   position: static;
+  order: 2;
+  margin: 0 0 0 auto;
   display: inline-flex;
   align-items: center;
   flex: none;
   height: 22px;
   max-width: 180px;
-  margin: 2px 0 0;
   padding: 0 8px;
   border-radius: var(--r-pill);
   background: var(--bg-subtle);
@@ -802,11 +833,12 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   line-height: 1;
 }
 .app-shell .minutes-tree.is-compact .branch-node .citations {
+  order: 1;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  margin: 1px 0 0;
+  margin: 0;
 }
 .app-shell .minutes-tree.is-compact .branch-node .citations > button {
   height: 24px;
@@ -880,7 +912,7 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   align-items: center;
   gap: 2px;
   box-sizing: border-box;
-  height: 34px;
+  height: auto;
   min-height: 34px;
   padding: 3px 5px;
   border-radius: var(--r-pill);
@@ -891,8 +923,8 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
     align-items: flex-start;
     padding-top: 20px;
     padding-bottom: 4px;
-    padding-left: max(24px, calc((100% - var(--studio-pad-l, 0px) - var(--studio-pad-r, 0px) - var(--studio-stage-w, 1680px) - 6px) / 2));
-    padding-right: max(30px, calc((100% - var(--studio-pad-l, 0px) - var(--studio-pad-r, 0px) - var(--studio-stage-w, 1680px) + 6px) / 2));
+    padding-left: max(24px, calc((100% - var(--studio-stage-w, 1680px) - 6px) / 2));
+    padding-right: max(30px, calc((100% - var(--studio-stage-w, 1680px) + 6px) / 2));
   }
   html[data-macos-overlay="true"] .app-shell:not(.is-sidebar-collapsed):not(.sidebar-collapsed) .workspace > .studio-page-topbar {
     padding-top: 43px;
@@ -990,14 +1022,14 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
     background: transparent;
     padding-top: 43px;
     padding-bottom: 4px;
-    padding-left: max(24px, calc((100% - var(--studio-pad-l, 0px) - var(--studio-pad-r, 0px) - var(--studio-stage-w, 1680px) - 6px) / 2));
-    padding-right: max(30px, calc((100% - var(--studio-pad-l, 0px) - var(--studio-pad-r, 0px) - var(--studio-stage-w, 1680px) + 6px) / 2));
+    padding-left: max(24px, calc((100% - var(--studio-stage-w, 1680px) - 6px) / 2));
+    padding-right: max(30px, calc((100% - var(--studio-stage-w, 1680px) + 6px) / 2));
   }
   html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace > .studio-page-topbar > .topbar-end {
     min-height: 34px;
   }
   html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace > .studio-page-topbar .studio-page-tools {
-    height: 34px;
+    height: auto;
     min-height: 34px;
     padding: 3px 5px;
   }
@@ -1018,9 +1050,10 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
     width: 28px;
   }
   html[data-macos-overlay="true"] .app-shell .meeting-glass-topbar {
-    min-height: 52px;
+    height: auto;
+    min-height: 84px;
     padding-top: 38px;
-    padding-bottom: 8px;
+    padding-bottom: 10px;
   }
   html[data-macos-overlay="true"] .app-shell .meeting-glass-topbar .meeting-topbar-start {
     height: auto;
@@ -1031,13 +1064,39 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
     backdrop-filter: none;
     box-shadow: none;
   }
-  html[data-macos-overlay="true"] .app-shell .workspace-scroll.record-reading {
+  html[data-macos-overlay="true"] .app-shell .workspace:not([data-inline-header="true"]) .workspace-scroll.record-reading {
     padding-top: 96px;
+  }
+  html[data-macos-overlay="true"] .app-shell .workspace:not([data-inline-header="true"]) .meeting-highlights-slot {
+    top: 96px;
   }
   html[data-macos-overlay="true"] .app-shell .settings-page > .surface-heading {
     min-height: auto;
     padding-top: 43px;
     padding-bottom: 12px;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell .workspace > .studio-page-topbar {
+    padding-top: 20px;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell .meeting-glass-topbar {
+    min-height: 52px;
+    padding-top: 10px;
+    padding-bottom: 8px;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell .workspace:not([data-inline-header="true"]) .workspace-scroll.record-reading {
+    padding-top: 68px;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell .workspace:not([data-inline-header="true"]) .meeting-highlights-slot {
+    top: 68px;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell .settings-page > .surface-heading {
+    padding-top: 10px;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace > .studio-page-topbar > .topbar-start {
+    display: inline-flex;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) :is(.meeting-glass-topbar, .settings-page > .surface-heading) .meeting-sidebar-toggle {
+    display: inline-flex;
   }
 }
 .studio-page-topbar .studio-page-tools:empty { display: none; }
@@ -1242,14 +1301,15 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 }
 .meeting-playback-dock:has([data-dock=expanded]) .audio-player { border-top: 0; padding: 0; }
 .app-shell .workspace-reading-row > .minutes-usage {
-  flex: 0 0 34px;
+  flex: 0 0 auto;
   min-height: 34px;
-  height: 34px;
-  width: min(calc(100% - 40px), var(--studio-reading-w, 800px));
+  height: auto;
+  width: min(calc(100% - 44px), var(--studio-reading-w, 800px));
+  box-sizing: border-box;
   margin: 0 auto 10px;
-  padding: 0 4px;
+  padding: 6px 8px;
   justify-content: center;
-  gap: 16px;
+  gap: 8px 16px;
   background: transparent;
   border: 0;
   color: var(--ink-3);
@@ -1268,6 +1328,27 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   .app-shell .studio-section-tabs > button { padding-inline: 8px; font-size: 12px; }
   .studio-note-formats { flex-basis: 100%; }
   .audio-player[data-dock=compact] .player-rate svg { display: none; }
+  .meeting-playback-dock .audio-player[data-dock=compact] {
+    grid-template-columns: 38px minmax(64px, 108px) minmax(84px, 1fr) 48px 34px;
+    gap: 6px;
+  }
+  .meeting-playback-dock .audio-player[data-dock=compact] .player-toggle {
+    width: 38px;
+    min-width: 38px;
+    height: 38px;
+    min-height: 38px;
+    flex-basis: 38px;
+  }
+  .meeting-playback-dock .audio-player[data-dock=compact] .player-rate,
+  .meeting-playback-dock .audio-player[data-dock=compact] .player-rate .select.select-enhanced .select-trigger {
+    width: 48px;
+    min-width: 48px;
+    padding: 0 4px;
+  }
+  .meeting-playback-dock .audio-player[data-dock=compact] .studio-player-expand {
+    width: 34px;
+    min-width: 34px;
+  }
 }
 
 .studio-folder-card-head { display: flex; justify-content: space-between; align-items: center; width: 100%; }
@@ -1326,6 +1407,9 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
     margin-top: 43px;
     padding-top: 0;
     padding-inline: 24px;
+  }
+  html[data-macos-overlay="true"][data-macos-fullscreen="true"] .app-shell .workspace .workspace-scroll:not(.record-reading) {
+    margin-top: 20px;
   }
   html[data-macos-overlay="true"] .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed) .workspace:has(> .studio-page-topbar .context-toggle) .workspace-home[data-view] > .studio-page-heading {
     padding-right: 122px;
@@ -1394,9 +1478,11 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 .studio-source-head .button { color: var(--accent); font: .75rem var(--mono); }
 
 .app-shell .record-header-host .meeting-header > .meeting-controls {
-  max-width: var(--studio-stage-w, 800px);
-  margin: 0 auto 12px;
-  padding: 14px 18px;
+  width: 100%;
+  max-width: var(--studio-reading-w, 800px);
+  box-sizing: border-box;
+  margin: 4px auto 12px;
+  padding: 13px 18px;
   border: 0;
   border-radius: var(--r-sheet);
   background: var(--bg-surface-1);
@@ -1413,14 +1499,16 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   --warn-soft: rgba(245, 195, 119, 0.18);
   --accent: #4cc897;
   --down: #f08a82;
-  max-width: var(--studio-stage-w, 800px);
-  margin: 0 auto 12px;
-  padding: 14px 18px;
+  width: 100%;
+  max-width: var(--studio-reading-w, 800px);
+  box-sizing: border-box;
+  margin: 4px auto 12px;
+  padding: 13px 18px;
   border: 0;
   border-radius: var(--r-sheet);
   background: linear-gradient(164deg, #1f222a 0%, #14161b 100%);
   color: #f3f3f4;
-  box-shadow: 0 20px 48px -16px rgba(5, 6, 9, 0.36), inset 0 1.25px 0 rgba(255, 255, 255, 0.18), inset 0 -0.75px 0 rgba(0, 0, 0, 0.32), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  box-shadow: 0 20px 48px -16px rgba(5, 6, 9, 0.36), inset 0 1.25px 0 rgba(255, 255, 255, 0.18), inset 0 -0.75px 0 rgba(5, 6, 9, 0.32), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
 }
 .app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .source-signal {
   height: 34px;
@@ -1478,11 +1566,14 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 
 
 .workspace-reading-row[data-playback-dock="true"] .record-reading {
-  padding-bottom: 76px;
-  scroll-padding-bottom: 76px;
+  padding-bottom: 156px;
+  scroll-padding-bottom: 140px;
+}
+.meeting-playback-dock {
+  bottom: 52px;
 }
 .workspace.showing-record .workspace-body[data-playback-dock="true"] .content-follow-actions {
-  bottom: 116px;
+  bottom: 120px;
 }
 .app-shell .meeting-header .meeting-glass-actions .meeting-icon[aria-expanded=true],
 .app-shell .workbench-topbar .studio-page-tools .button[aria-expanded=true] {
@@ -1500,8 +1591,28 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 
 
 @media (min-width: 801px) {
-  .app-shell .meeting-glass-topbar { height: 52px; padding-block: 6px; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); }
-  .meeting-glass-topbar .meeting-glass-actions { flex-wrap: nowrap; gap: 2px; }
+  .app-shell .meeting-glass-topbar { min-height: 52px; height: auto; padding-block: 8px; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); }
+  .meeting-glass-topbar .meeting-glass-actions { flex-wrap: nowrap; gap: 2px; height: auto; min-height: 36px; }
+}
+@media (min-width: 1440px) {
+  .app-shell:not([data-context-open]) { --studio-reading-w: 940px; }
+  .app-shell .workspace > .record-header-host .meeting-header > .meeting-glass-topbar {
+    width: 100%;
+    max-width: calc(var(--studio-reading-w, 800px) + 260px);
+    margin-inline: auto;
+  }
+  .meeting-playback-dock { width: min(640px, calc(100% - 48px)); }
+}
+@media (min-width: 1680px) {
+  .app-shell:not([data-context-open]) { --studio-reading-w: 1080px; }
+  .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed):not([data-context-open]) { --studio-reading-w: 1180px; }
+  .app-shell[data-context-open] { --studio-reading-w: 920px; }
+  .meeting-playback-dock { width: min(720px, calc(100% - 48px)); }
+}
+@media (min-width: 2040px) {
+  .app-shell:not([data-context-open]) { --studio-reading-w: 1220px; }
+  .app-shell:is(.is-sidebar-collapsed, .sidebar-collapsed):not([data-context-open]) { --studio-reading-w: 1320px; }
+  .app-shell[data-context-open] { --studio-reading-w: 1060px; }
 }
 @media (min-width: 801px) {
   .meeting-glass-topbar :is(.meeting-icon, .meeting-sidebar-toggle, .meeting-views-slot .select-trigger),
@@ -1535,7 +1646,7 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   padding-inline: max(22px, calc((100% - var(--studio-reading-w, 800px)) / 2));
 }
 @media (max-width: 560px) {
-  .app-shell .workspace-scroll.record-reading { padding-left: 20px; padding-right: 44px; }
+  .app-shell .workspace-scroll.record-reading { padding-inline: 16px; }
 }
 .app-shell .record-header-host { container-type: inline-size; }
 .app-shell .meeting-page-panels .minutes-panel.is-inline { animation: none; }
@@ -1696,10 +1807,10 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   box-shadow: none;
 }
 .app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .button.primary {
-  background: #f3f3f4;
-  background-image: none;
-  color: #121315;
-  box-shadow: none;
+  background: var(--brand);
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--brand-bright) 92%, #ffffff 8%) 0%, var(--brand) 100%);
+  color: var(--on-accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 6px 16px -5px color-mix(in srgb, var(--brand) 48%, transparent);
 }
 .app-shell .record-header-host .meeting-header:is([data-capture=recording],[data-capture=paused]) > .meeting-controls .button:disabled {
   background: rgba(255, 255, 255, 0.11);
@@ -1898,9 +2009,13 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   }
 }
 
-@container (width < 690px) {
-  .app-shell .meeting-glass-topbar .meeting-navigation { width: 188px; }
+@container (width < 780px) {
+  .app-shell .meeting-glass-topbar { column-gap: 8px; }
+  .app-shell .meeting-glass-topbar .meeting-navigation { width: 204px; }
   .app-shell .meeting-glass-actions .context-toggle > span { display: none; }
+}
+@container (width < 640px) {
+  .app-shell .meeting-glass-topbar .meeting-navigation { width: 184px; }
   .meeting-glass-topbar .meeting-glass-actions :is(.meeting-icon, .minutes-document-actions > .button, .scroll-top) {
     width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding-inline: 4px;
   }

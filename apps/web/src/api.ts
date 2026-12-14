@@ -1,4 +1,5 @@
 import {createSettingsCache} from './settings-cache';
+import { randomId } from './random-id';
 import { trace, clearTrace } from './telemetry';
 import type { AudioChunk } from './model';
 import { pcmBase64, pcmBytes } from './audio/pcm';
@@ -229,7 +230,7 @@ function mobileDeviceHeaders(path: string) {
   if (!platform || typeof localStorage === 'undefined') return {};
   try {
     const key = 'lingji:installation:' + platform;
-    const id = localStorage.getItem(key) || crypto.randomUUID();
+    const id = localStorage.getItem(key) || randomId();
     localStorage.setItem(key, id);
     const metadata = (globalThis as typeof globalThis & { lingjiDevice?: { name: string; version: string } }).lingjiDevice;
     return {

@@ -261,21 +261,26 @@ test('Settings and Extensions GlassNavigation menus share geometry and keep rela
 });
 
 test('Option B isolates macOS overlay traffic lights, enables main drag, and fixes overlays/Toasts', async () => {
-  const [mainRs, studioCss, layoutCss, toastCss] = await Promise.all([
+  const [mainRs, studioCss, layoutCss, appTsx, minutesTsx, minutesCss] = await Promise.all([
     readFile(new URL('../apps/desktop/src-tauri/src/main.rs', import.meta.url), 'utf8'),
     readFile(new URL('../apps/web/src/studio.css', import.meta.url), 'utf8'),
     readFile(new URL('../apps/web/src/layout.css', import.meta.url), 'utf8'),
-    readFile(new URL('../apps/web/src/components/Toast.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Minutes.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Minutes.css', import.meta.url), 'utf8'),
   ]);
 
-  assert.match(mainRs, /CapabilityBuilder::new\("local-capture"\)\.window\("main"\)[\s\S]*core:window:allow-start-dragging[\s\S]*core:window:allow-internal-toggle-maximize/);
+  assert.match(mainRs, /CapabilityBuilder::new\("local-capture"\)\.window\("main"\)[\s\S]*core:window:allow-start-dragging[\s\S]*core:window:allow-internal-toggle-maximize[\s\S]*core:window:allow-is-fullscreen/);
   assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.v10-sidebar\s*\{\s*top:\s*32px;/);
   assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.macos-sidebar-toggle/);
   assert.match(studioCss, /width:\s*calc\(var\(--sidebar-w,\s*244px\)\s*\+\s*10px\)/);
   assert.match(studioCss, /\.macos-traffic-rail/);
   assert.doesNotMatch(layoutCss, /\.rail-brand\s+\.brand\s+b\s*\{\s*display:\s*none\s*\}/);
-  assert.match(layoutCss, /\.workspace\s+\.meeting-highlights-slot\s*\{[^}]*inset:\s*72px\s+20px\s+auto\s+auto/);
-  assert.match(toastCss, /bottom:\s*calc\(116px\s*\+/);
+  assert.match(layoutCss, /\.workspace\s+\.meeting-highlights-slot\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*72px 20px auto auto/);
+  assert.match(layoutCss, /\.workspace\s+\.workspace-reading-row\s*>\s*\.workspace-scroll\s*\{\s*flex:\s*1 1 0%;\s*height:\s*auto/);
+  assert.match(appTsx, /className="workspace-reading-row"[^>]*><div className="meeting-highlights-slot" ref=\{setFocusTarget\}\/><div ref=\{scrollRoot\} className=/);
+  assert.match(minutesTsx, /createPortal\(focusToggle,\s*focusTarget\?\.closest\('\.workspace-reading-row'\)/);
+  assert.match(minutesCss, /\.toast\.feedback-toast\.minutes-failure-toast\s*\{[^}]*color-mix\(in srgb,\s*var\(--warn\)\s*10%,\s*color-mix\(in srgb,\s*var\(--bg-elev,\s*var\(--bg\)\)\s*94%,\s*transparent\)\)/);
 });
 
 test('Direct 1-click quick record, tooltip visibility checks, and dark recording card tokens', async () => {
@@ -403,7 +408,7 @@ test('Feishu/Git automation parity, unclipped Liquid Glass topbar, and deep perf
 
   // 2. Liquid Glass topbar unclipped, aligned controls, disabled contrast, portal glass tokens, searchable select chevron, sibling Toast fix, Button tooltip placement, meeting-learning moved to more-actions popover
   assert.match(studioCss, /\.app-shell \.workspace \.record-header-host \.meeting-header[\s\S]*?overflow:\s*visible/);
-  assert.match(studioCss, /\.app-shell \.record-header-host \.meeting-header\s*>\s*\.meeting-controls\s*\{[^}]*max-width:\s*var\(--studio-stage-w,\s*800px\)/);
+  assert.match(studioCss, /\.app-shell \.record-header-host \.meeting-header\s*>\s*\.meeting-controls\s*\{[^}]*max-width:\s*var\(--studio-reading-w,\s*800px\)/);
   assert.match(studioCss, /\.meeting-glass-topbar\s*\{[^}]*padding-block:\s*10px/);
   assert.doesNotMatch(appTsx, /className="meeting-heading-title">[\s\S]*?meeting-learning[\s\S]*?<\/div><div className="record-meta"/);
   assert.match(appTsx, /<MeetingActionsPopover>[\s\S]*?className="meeting-icon meeting-learning"[\s\S]*?删除本次记录[\s\S]*?<\/MeetingActionsPopover>/);
@@ -666,7 +671,7 @@ test('Workspace dropdown transparent scrollbar, full-year single-row TokenActivi
   assert.match(appSidebarTsx, /className="sidebar-collapse-toggle"/);
   assert.match(studioCss, /\.app-shell\s+:is\(\.workbench-page-identity,\s*\.meeting-project-identity\)\s*>\s*\.brand\s*\{\s*display:\s*none;/);
   assert.match(studioCss, /\.app-shell\s+\.workspace\s*>\s*\.studio-page-topbar\s+\.workbench-page-identity\s*\{\s*display:\s*none;/);
-  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.macos-sidebar-toggle\s*\{[^}]*top:\s*2px;\s*left:\s*74px;/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s*>\s*\.macos-sidebar-toggle\s*\{[^}]*top:\s*4px;\s*left:\s*76px;/);
   assert.match(studioCss, /\.app-shell\s+\.workspace\s*>\s*\.studio-page-topbar\s*\{[^}]*min-height:\s*48px;[^}]*border:\s*0;/);
   assert.match(studioCss, /\.app-shell:not\(\.is-sidebar-collapsed\):not\(\.sidebar-collapsed\)\s+\.workspace\s*>\s*\.studio-page-topbar\s*>\s*\.topbar-start\s*\{\s*display:\s*none;/);
   assert.match(studioCss, /\.app-shell:is\(\.is-sidebar-collapsed,\s*\.sidebar-collapsed\)\s+\.workspace\s*>\s*\.studio-page-topbar\s*>\s*\.topbar-start/);
@@ -706,4 +711,61 @@ test('Workspace dropdown transparent scrollbar, full-year single-row TokenActivi
   assert.match(settingsTsx, /<SectionNavigation\s+tabs=\{settingsTabs\}/);
   assert.match(agentTsx, /<SectionNavigation\s+tabs=\{navigation\}/);
   assert.match(homeCss, /\.app-shell\s+\.workspace-home\[data-view="overview"\]\s*>\s*\.directory-charts\s*>\s*section[\s\S]*?padding:\s*20px 22px;/);
+
+  // d) Upgraded desktop alignment, non-overlapping highlights, zoom/wide-viewport resilience, fullscreen toggle/padding, and dock clearance
+  assert.doesNotMatch(studioCss, /\.app-shell\s+\.meeting-glass-topbar\s*\{\s*height:\s*52px\b/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\[data-macos-fullscreen="true"\]\s+\.app-shell\s*>\s*\.v10-sidebar/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\[data-macos-fullscreen="true"\]\s+\.app-shell\s*>\s*\.macos-sidebar-toggle\s*\{\s*display:\s*none;/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\[data-macos-fullscreen="true"\]\s+\.app-shell\s+\.workspace:not\(\[data-inline-header="true"\]\)\s+\.workspace-scroll\.record-reading\s*\{\s*padding-top:\s*68px;/);
+  assert.match(studioCss, /\.workspace-reading-row\[data-playback-dock="true"\]\s+\.record-reading\s*\{[^}]*padding-bottom:\s*156px;/);
+  assert.doesNotMatch(studioCss, /calc\(\(100%\s*-\s*var\(--studio-pad-l,\s*0px\)\s*-\s*var\(--studio-pad-r,\s*0px\)\s*-\s*var\(--studio-stage-w/);
+  assert.match(studioCss, /\.app-shell\s+\.minutes-tree\.is-compact\s+:is\(\.branch-point,\s*\.branch-summary\)\s*>\s*p\s*\{[^}]*flex:\s*1 0 100%;/);
+
+  // e) v5.4 spec alignment: zero pure black, empty-slot hiding, single-line dock status, opaque Toast, right-paired Notes toolbar, Dark brand CTA, flat account KPI tiles, and safe randomId
+  const [layoutCssV54, toastCssV54, privateSyncCss, randomIdTs, appTsxV54, minutesCssV54, highlightsTsxV54] = await Promise.all([
+    readFile(new URL('../apps/web/src/layout.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Toast.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/PrivateSyncSettings.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/random-id.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/App.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/Minutes.css', import.meta.url), 'utf8'),
+    readFile(new URL('../apps/web/src/components/MeetingHighlights.tsx', import.meta.url), 'utf8'),
+  ]);
+  for (const css of [studioCss, tokensCss, materialCss]) {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.doesNotMatch(stripped, /#000000\b|rgba\(\s*0\s*,\s*0\s*,\s*0\s*,/);
+  }
+  assert.match(layoutCssV54, /\.workspace\s+\.meeting-highlights-slot:empty\s*\{\s*display:\s*none\s*\}/);
+  assert.match(appTsxV54, /className="workspace-reading-row"[^>]*><div className="meeting-highlights-slot" ref=\{setFocusTarget\}\/><div ref=\{scrollRoot\} className=/);
+  assert.match(minutesCssV54, /\.meeting-highlights-slot\s*\{[^}]*position:\s*absolute;/);
+  assert.match(layoutCssV54, /\.workspace\s+\.meeting-highlights-slot\s*\{[^}]*position:\s*absolute;/);
+  assert.match(studioCss, /\.app-shell\s+\.workspace\[data-inline-header="true"\]\s+\.meeting-highlights-slot[\s\S]*?top:\s*12px;/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\s+\.app-shell\s+\.workspace:not\(\[data-inline-header="true"\]\)\s+\.meeting-highlights-slot\s*\{\s*top:\s*96px;/);
+  assert.match(studioCss, /html\[data-macos-overlay="true"\]\[data-macos-fullscreen="true"\]\s+\.app-shell\s+\.workspace:not\(\[data-inline-header="true"\]\)\s+\.meeting-highlights-slot\s*\{\s*top:\s*68px;/);
+  assert.match(highlightsTsxV54, /setPointerCapture/);
+  assert.match(highlightsTsxV54, /onPointerDown=\{onHeaderPointerDown\}/);
+  assert.match(highlightsTsxV54, /onPointerMove=\{onHeaderPointerMove\}/);
+  assert.match(highlightsTsxV54, /onLostPointerCapture=\{finishDrag\}/);
+  assert.match(highlightsTsxV54, /onDoubleClick=\{onHeaderDoubleClick\}/);
+  assert.match(highlightsTsxV54, /\.record-header-host \.meeting-controls/);
+  assert.match(highlightsTsxV54, /event\.altKey/);
+  assert.match(highlightsTsxV54, /data-floating="true"/);
+  assert.match(highlightsTsxV54, /data-draggable="true"/);
+  const pointerMoveBody = highlightsTsxV54.slice(
+    highlightsTsxV54.indexOf('const onHeaderPointerMove'),
+    highlightsTsxV54.indexOf('const finishDrag'),
+  );
+  assert.doesNotMatch(pointerMoveBody, /getBoundingClientRect/);
+  assert.match(playerCss, /\.player-wave-status\s*\{[^}]*white-space:\s*nowrap;[^}]*text-overflow:\s*ellipsis;/);
+  assert.match(toastCssV54, /\.toast\.feedback-toast\s*\{[^}]*color-mix\(in srgb,\s*var\(--bg-elev,\s*var\(--glass-strong\)\)\s*93%,\s*transparent\)/);
+  assert.match(toastCssV54, /\.toast\.feedback-toast\.is-warning\s*\{[^}]*color-mix\(in srgb,\s*var\(--bg-elev,\s*var\(--bg\)\)\s*94%,\s*transparent\)/);
+  assert.match(notesCss, /\.app-shell\s+\.notes-workbench\s+\.notes-toolbar\s+\.notes-mode\s*\{\s*margin-left:\s*auto;/);
+  assert.match(notesCss, /\.app-shell\s+\.notes-workbench\s+\.notes-toolbar\s+\.notes-save\s*\{\s*margin-left:\s*0;/);
+  assert.match(studioCss, /\.record-header-host\s+\.meeting-header:is\(\[data-capture=recording\],\[data-capture=paused\]\)\s*>\s*\.meeting-controls\s+\.button\.primary\s*\{\s*background:\s*var\(--brand\);/);
+  assert.match(studioCss, /--studio-reading-w:\s*1080px;/);
+  assert.match(studioCss, /--studio-reading-w:\s*1220px;/);
+  assert.match(studioCss, /\.app-shell\s+\.workspace\s*>\s*\.record-header-host\s+\.meeting-header\s*>\s*\.meeting-glass-topbar\s*\{[^}]*max-width:\s*calc\(var\(--studio-reading-w,\s*800px\)\s*\+\s*260px\);/);
+  assert.match(toastCssV54, /\.app-shell\[data-showing-meeting="true"\]\[data-has-playback="true"\]\s+\.toast\.feedback-toast\s*\{\s*bottom:\s*calc\(124px\s*\+/);
+  assert.match(privateSyncCss, /\.account-panel\.is-plain\s*\{\s*padding:\s*0;/);
+  assert.match(randomIdTs, /export function randomId\(/);
 });

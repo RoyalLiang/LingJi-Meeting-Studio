@@ -15,7 +15,7 @@
   overflow: visible;
   border: 0;
   border-radius: var(--r-pill, 999px);
-  background: var(--lg-menu, var(--glass-strong));
+  background: color-mix(in srgb, var(--bg-elev, var(--glass-strong)) 93%, transparent);
   color: var(--ink-1);
   font-size: 13px;
   font-weight: 530;
@@ -37,10 +37,10 @@
 }
 
 .app-shell[data-showing-meeting="true"][data-has-playback="true"] .toast.feedback-toast {
-  bottom: calc(116px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(124px + env(safe-area-inset-bottom, 0px));
 }
 .app-shell[data-showing-meeting="true"][data-has-follow-actions="true"] .toast.feedback-toast {
-  bottom: calc(168px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(176px + env(safe-area-inset-bottom, 0px));
 }
 
 .toast.feedback-toast:popover-open ~ .toast.feedback-toast:popover-open,
@@ -136,7 +136,12 @@
 .toast-action:disabled { opacity: 0.5; }
 
 .toast.feedback-toast.is-warning {
-  background: var(--lg-menu, var(--glass-strong));
+  background: color-mix(in srgb, var(--warn) 10%, color-mix(in srgb, var(--bg-elev, var(--bg)) 94%, transparent));
+  box-shadow: var(--lg-shadow-menu), inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.65)), inset 0 0 0 1px color-mix(in srgb, var(--warn) 18%, transparent);
+}
+:root[data-theme=dark] .toast.feedback-toast.is-warning {
+  background: color-mix(in srgb, var(--warn) 14%, color-mix(in srgb, var(--bg-elev, var(--bg)) 94%, transparent));
+  box-shadow: var(--lg-shadow-menu), inset 0 1px 0 var(--lg-rim-top, rgba(255, 255, 255, 0.14)), inset 0 0 0 1px color-mix(in srgb, var(--warn) 26%, transparent);
 }
 
 .toast.feedback-toast.is-warning > svg { color: var(--warn); }

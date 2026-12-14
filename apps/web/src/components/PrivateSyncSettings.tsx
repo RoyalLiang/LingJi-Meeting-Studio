@@ -36,10 +36,10 @@ const accountTabs = [
 
 type DesktopAccountTab = 'overview' | 'account' | 'sync' | 'devices' | 'security' | 'space';
 
-function AccountSection({ title, children }: { title: string; children: ReactNode }) {
+function AccountSection({ title, plain = false, children }: { title: string; plain?: boolean; children: ReactNode }) {
   return <section className="account-section">
     <header><h2>{title}</h2></header>
-    <div className="account-panel">{children}</div>
+    <div className={plain ? 'account-panel is-plain' : 'account-panel'}>{children}</div>
   </section>;
 }
 
@@ -713,7 +713,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
   }
 
   const feedback = error ? <FeedbackNotice key={error} message={error} error/> : notice ? <FeedbackNotice key={notice} message={notice} warning={false}/> : null;
-  const localSpace = localRecords && <AccountSection title="本机资料">
+  const localSpace = localRecords && <AccountSection title="本机资料" plain>
     <dl className="account-metrics">
       <div><dt>当前范围会议</dt><dd>{localRecords.length}</dd></div>
       <div><dt>工作空间</dt><dd>{directories?.length || 0}</dd></div>

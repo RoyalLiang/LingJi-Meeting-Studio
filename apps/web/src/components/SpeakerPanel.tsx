@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, MagnifyingGlass, Plus, X } from '@phosphor-icons/react';
 import { api, messageOf } from '../api';
+import { randomId } from '../random-id';
 import type { RecordDetail, Segment } from '../model';
 import { Button } from './ui';
 import { FeedbackNotice } from './FeedbackNotice';
@@ -23,7 +24,7 @@ export function SpeakerPanel({recordId,segment,playable,unavailable,onSaved,clos
   const [error,setError] = useState(''), [libraryError,setLibraryError] = useState(''), [notice,setNotice] = useState(''), [job,setJob] = useState<Job|null>(null);
   const sample = useRef(segment), input = useRef<HTMLInputElement>(null), alive = useRef(false), pending = useRef(false);
   const nameId=useId();
-  const personRequest = useRef(crypto.randomUUID()), learnRequest = useRef(crypto.randomUUID());
+  const personRequest = useRef(randomId()), learnRequest = useRef(randomId());
   useEffect(() => {
     const controller = new AbortController();
     alive.current = true;
@@ -53,7 +54,7 @@ export function SpeakerPanel({recordId,segment,playable,unavailable,onSaved,clos
   const selected=bank?.people.find(person=>person.id===choice);
   const people=(bank?.people||[]).filter(person=>person.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const choices=searching?people:[...(selected?[selected]:[]),...people.filter(person=>person.id!==choice)].slice(0,3);
-  const resetLearning=()=>{setConsent(false);setJob(null);learnRequest.current=crypto.randomUUID();};
+  const resetLearning=()=>{setConsent(false);setJob(null);learnRequest.current=randomId();};
   const choose=(id:string,personName?:string)=>{
     setChoice(choice===id?'':id);
     if(choice!==id&&personName)setName(personName);
@@ -77,7 +78,7 @@ export function SpeakerPanel({recordId,segment,playable,unavailable,onSaved,clos
       if(alive.current)setNotice(personId?'已关联到本场说话人':'称谓已保存');
       onSaved(current,saved);
       if(create){
-        personRequest.current=crypto.randomUUID();
+        personRequest.current=randomId();
         if(alive.current)setChoice(saved.personId||'');
       }
       if(learn&&saved.personId){

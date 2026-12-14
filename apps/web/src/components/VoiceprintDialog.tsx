@@ -153,7 +153,7 @@ export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?
                     <span>{statusLabel}</span>
                   </span>
                 </span>
-                <small className="voice-person-count" aria-label={`${value.samples} 段声音`}>{value.samples}</small>
+                <small className="voice-person-count" aria-label={`${value.samples ?? 0} 段声音`}>{value.samples ?? 0}</small>
               </button>;
             })}
             {bank&&people.length===0&&<div className="voice-list-empty">{trimmedQuery||statusFilter!=='all'?'未找到匹配人物':'暂无人物'}</div>}
@@ -171,7 +171,7 @@ export function VoiceprintDialog({close,open}:{scope:string;close:()=>void;open?
                 <span className="voice-person-avatar voice-person-avatar-lg" aria-hidden="true">{Array.from(person.name)[0]}</span>
                 <div>
                   <h3>{person.name}</h3>
-                  <span className="voice-person-summary">{person.samples} 段声音来源</span>
+                  <span className="voice-person-summary">{person.samples ?? 0} 段声音来源</span>
                 </div>
               </div>
               <div className="actions">
