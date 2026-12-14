@@ -2,7 +2,7 @@ import {withModelUsage} from './model-usage.mjs';
 import { roleModelConfig } from './model-roles.mjs';
 import { randomUUID } from 'node:crypto';
 import { analysisMessages, inputHash, retainedRecords, validateWorkspaceAnalysis } from '../../../packages/records/src/workspaces.mjs';
-import { completeJson, providerStatus } from './providers.mjs';
+import { completeJson, providerFeatures } from './providers.mjs';
 
 export async function processWorkspaceAnalysis(repo, config, providers = {}) {
   const jobs = await repo.listDueJobs('workspace-analysis');
@@ -30,7 +30,7 @@ export async function processWorkspaceAnalysis(repo, config, providers = {}) {
       return current?.fence === fence && current.status === 'running' && inputHash(retainedRecords(await repo.listAnalysisInputs(candidate.owner), candidate.owner, candidate.scope)) === candidate.inputHash;
     };
     try {
-      if (!providers.completeJson && !providerStatus(config).textMinutes) throw Object.assign(new Error('minutes_not_configured'), { code: 'minutes_not_configured' });
+      if (!providers.completeJson && !providerFeatures(config).textMinutes) throw Object.assign(new Error('minutes_not_configured'), { code: 'minutes_not_configured' });
       timer = setInterval(async () => {
         if (checking) return; checking = true;
         try { if (!(await valid())) controller.abort(); } catch { controller.abort(); } finally { checking = false; }

@@ -65,7 +65,8 @@ export function privateSyncOrigin(value) {
   return url;
 }
 
-export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = process.env }) {
+export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = process.env,
+  offerOrderedAudio = process.env.RECORD_SYNC_ORDERED_AUDIO === 'true' }) {
   const rpID = origin.hostname;
   const iceConfig = directIceConfig(iceEnv);
   const webauthn = () => import('@simplewebauthn/server');
@@ -147,7 +148,10 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       const hasPasskey = vault && (await store.credentials(owner)).length > 0;
       const emptyUpgrade = !user.opaqueRecord && vault && await store.emptyUpgradeAvailable(owner);
       send(res, 200, { vault, account, legacy: !user.opaqueRecord, ...(hasPasskey ? { hasPasskey } : {}), ...(emptyUpgrade ? { emptyUpgrade } : {}), liveAudio: true, liveAudioV2: true,
-        ...(url.searchParams.get('claims') === '1' ? {importClaims: true} : {}) });
+        ...(url.searchParams.get('claims') === '1' ? {importClaims: true} : {}),
+        // An old client restoring a pre-upgrade outbox cannot prove its counter.
+        // Opt in only after coordinating clients. Keep accepting retries during rollback.
+        ...(url.searchParams.get('uploads') === '1' ? {orderedAudio: offerOrderedAudio === true} : {}) });
     } else if (route === 'import-claim' && method === 'POST') {
       const { vault, item, finish = false, inspect = false, prepare = false, release = false } = await readBody(req, 512);
       const device = req.headers['x-lingji-device-id'];
@@ -177,7 +181,10 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       requireThat(validId(id) && /^\d{1,15}$/.test(before) && (Number(before) > 0 || ops.length > 0), 'sync_invalid_cursor', 400);
       send(res, 200, await store.acknowledgeAudio(owner + ':' + route, id, Number(before), owner, ops));
     } else if ((route === 'delta' || audioStream || large) && method === 'POST') {
-      const { vault, operations } = await readBody(req, large ? LARGE_SYNC_BYTES : SYNC_PAGE_BYTES);
+      const { vault, operations: legacyOps, upload } = await readBody(req, large ? LARGE_SYNC_BYTES : SYNC_PAGE_BYTES);
+      requireThat(upload === undefined || (route === 'live-audio-v2' && legacyOps === undefined &&
+        validId(upload?.sender) && Number.isSafeInteger(upload?.first) && upload.first > 0), 'sync_invalid_operations', 400);
+      const operations = upload ? upload.operations : legacyOps;
       requireThat(validId(vault) && Array.isArray(operations) && operations.length >= 1 && operations.length <= (large ? 1 : 64), 'sync_invalid_operations', 400);
       const batch = operations.map(operation => {
         requireThat(validId(operation?.id) && base64url(operation?.nonce, 16) && base64url(operation?.body, 22, large ? LARGE_SYNC_BYTES - 1024 : 256 * 1024), 'sync_invalid_operation', 400);
@@ -193,7 +200,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
           catch (error) { if (error?.code !== 'sync_vault_exists') throw error; }
         }
       }
-      send(res, 200, await store.push(stream, vault, batch, audioStream || large ? owner : undefined));
+      send(res, 200, await store.push(stream, vault, batch, audioStream || large ? owner : undefined, upload));
     } else if (route === 'pair/start' && method === 'POST') {
       const { id, proof, direct = false } = await readBody(req, 1024);
       requireThat(validId(id) && base64url(proof, 43) && typeof direct === 'boolean', 'sync_invalid_pair', 400);

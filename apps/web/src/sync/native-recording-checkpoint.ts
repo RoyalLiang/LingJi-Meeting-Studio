@@ -2,6 +2,16 @@ import { MOBILE_PCM_BYTES, WAV_PCM_LIMIT } from './mobile-pcm';
 
 export type PhoneDelivery = 'local' | 'legacy' | 'live' | 'held' | 'held-legacy';
 
+// Keep an unknown server retryable when offline, but never create a cloud
+// queue after that vault explicitly reported no upload support.
+export function phoneDelivery(held: boolean, legacy: boolean, live: boolean, online: boolean,
+  ready: boolean, localOnly: boolean): PhoneDelivery {
+  if (held) return legacy ? 'held-legacy' : 'held';
+  if (legacy) return 'legacy';
+  if (live) return 'live';
+  return localOnly || (online && ready) ? 'local' : 'live';
+}
+
 export type NativeCheckpoint = { id: string; at: number; offset: number; sequence: number; marks: number[]; meeting?: true; delivery?: PhoneDelivery };
 
 // A short block can only be the final one. Replaying from the middle
@@ -14,6 +24,17 @@ export function meetingRecoveryIssue(saved: NativeCheckpoint, bytes: number): st
     return '临时文件长度与保存进度不符，已暂停恢复。请保留应用数据并检查已保存的回听';
   }
   return '';
+}
+
+// A missing file at attach can salvage a verified prefix. Both mobile
+// readers also return read:<offset>:interrupted at EOF after an input
+// failure. A bare interruption or one before the last known byte is unsafe.
+export function recoveryStoppedEarly(event: string, attaching: boolean, captured: number,
+  expected: number, readReply = false) {
+  if (event === 'permission') return true;
+  if (event === 'missing') return !attaching;
+  if (event === 'interrupted' && (!readReply || !captured)) return true;
+  return (event === 'end' || event === 'interrupted') && (attaching || captured < expected);
 }
 
 export function readNativeCheckpoint(key: string): NativeCheckpoint | null {

@@ -63,6 +63,8 @@ test('native updater menu listener shares dropdown preferences and rechecks the 
   const activity = { authenticated: true, recording: false, paused: false, busy: false };
   let status = { phase: 'idle', currentVersion: '1.0.0', downloaded: 0 };
   const document=new EventTarget();document.documentElement={dataset:{theme:undefined}};
+  const delays = [], cancelled = [];
+  document.getElementById = () => ({ toggleAttribute() {}, removeAttribute() {} });
   const sandbox = {
     document, ...engineModule, exports: {}, isTauri: () => true,
     useRef: current => { const ref={current};refs.push(ref);return ref; },
@@ -74,12 +76,28 @@ test('native updater menu listener shares dropdown preferences and rechecks the 
     listen: async (name, listener) => { listeners.set(name, listener); return () => removed.push(name); },
     updateQueueState: async () => ({ pendingBytes: 0, pendingCount: 0, queueBusy: false }),
     localStorage: { getItem: () => JSON.stringify({ autoCheck: false, autoDownload: true, autoInstall: true }), setItem: (_key, value) => saved.push(JSON.parse(value)) },
-    window: { setInterval: callback => { timers.push(callback); return timers.length; }, setTimeout: () => 1 }, clearInterval() {}, clearTimeout() {},
-    document: { getElementById: () => ({ toggleAttribute() {}, removeAttribute() {} }) }, addEventListener() {}, removeEventListener() {}
+    window: { setInterval: (callback,delay) => { timers.push(callback); delays.push(delay); return timers.length; }, setTimeout: () => 1 }, clearInterval(id) {cancelled.push(id);}, clearTimeout() {},
+    addEventListener() {}, removeEventListener() {}
   };
   vm.runInNewContext(hook + '\nexports.useClientUpdates=useClientUpdates;', sandbox);
   const updates = sandbox.exports.useClientUpdates(activity);
   await new Promise(resolve => setImmediate(resolve));
+  const reports = () => calls.filter(call => call.command === 'update_activity').length;
+  assert.equal(reports(), 1, 'startup must not double-read the queue');
+  assert.deepEqual(delays, [30000, 2500]);
+  document.dispatchEvent(new Event('meeting:queue-changed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reports(), 2);
+  document.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(cancelled, [2]);
+  document.dispatchEvent(new Event('meeting:queue-changed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reports(), 2);
+  document.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reports(), 3, 'foreground must request a fresh safety reading');
   assert.equal(updates.settings.autoInstall, false);
   assert.equal(updates.settings.autoDownload, false);
   const event = listeners.get('client-menu-action');

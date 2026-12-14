@@ -113,8 +113,9 @@ export class ClientUpdates {
       this.apply({ ...status, error: error instanceof Error ? error.message : String(error) });
     } finally { this.operating = false; this.dependencies.freeze(false); }
   }
-  async activityChanged() {
+  async activityChanged(current: () => boolean = () => true) {
     const queue = await this.dependencies.queue();
+    if (!current()) return '';
     const activity = { ...this.dependencies.activity(), ...queue };
     await this.dependencies.invoke('update_activity', { activity, autoDownload: this.dependencies.preferences().autoDownload });
     return updateBlockReason(activity);

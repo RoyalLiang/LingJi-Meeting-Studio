@@ -69,9 +69,9 @@ async function savedConfig(root, cache) {
   savedConfigs.set(root, entry);
   return entry.value;
 }
-export async function readConfig(root, env = process.env, {cache = false, role} = {}) {
+export async function readConfig(root, env = process.env, {cache = false, role, probeLocal = false} = {}) {
   const values = { ...env, ...await savedConfig(root, cache) };
-  const checkLocal = values.LINGJI_LOCAL_ASR_DIR && (values.ASR_PROVIDER === 'sensevoice-local'
+  const checkLocal = values.LINGJI_LOCAL_ASR_DIR && (probeLocal || values.ASR_PROVIDER === 'sensevoice-local'
     || !(values.ASR_PROVIDER || values.DEEPGRAM_API_KEY || values.ASR_API_URL || values.DOUBAO_API_KEY));
   const available = checkLocal ? await localAsrAvailable(values) : undefined;
   const saved = normalizeConfig(values, available);
@@ -80,8 +80,8 @@ export async function readConfig(root, env = process.env, {cache = false, role} 
   const config=role ? roleModelConfig(enriched, role) : enriched;
   return withLocalAsrStatus({...config,LLM_MODEL_FACTS:await readModelFacts(root,config),LLM_CONFIG_READ_AT:new Date().toISOString()}, available);
 }
-export function publicConfig(config) {
-  return { ...Object.fromEntries(fields.map(key => [key, secretFields.has(key) ? configured(config[key]) : config[key] || ''])), LOCAL_ASR_AVAILABLE: localAsrConfigured(config), LOCAL_ASR_MODEL }; 
+export function publicConfig(config, localAvailable = localAsrConfigured(config)) {
+  return { ...Object.fromEntries(fields.map(key => [key, secretFields.has(key) ? configured(config[key]) : config[key] || ''])), LOCAL_ASR_AVAILABLE: localAvailable, LOCAL_ASR_MODEL };
 }
 export function canConfigure(user, env = process.env) {
   return (env.NODE_ENV !== 'production' && user.seededConfigAdmin === true) ||
@@ -114,7 +114,8 @@ async function persistConfig(root, input, env) {
   const learningTarget=learningServiceTarget(next);
   requireThat((!learningTarget.host && !learningTarget.remoteBase) || validLearningServiceTarget(learningTarget),'invalid_learning_service_config',400);
   requireThat(['doubao', 'deepgram', 'openai-compatible', 'funasr', 'sensevoice-local'].includes(next.ASR_PROVIDER), 'invalid_asr_provider', 400);
-  requireThat(next.ASR_PROVIDER !== 'sensevoice-local' || await localAsrAvailable(next), 'local_asr_assets_missing', 503);
+  const available = await localAsrAvailable(next);
+  requireThat(next.ASR_PROVIDER !== 'sensevoice-local' || available, 'local_asr_assets_missing', 503);
   requireThat(['chat-completions', 'responses'].includes(next.LLM_PROTOCOL), 'invalid_llm_protocol', 400);
   requireThat(['auto','text-model','doubao-seed'].includes(next.TRANSLATION_PROVIDER), 'invalid_translation_provider', 400);
   requireThat(reasoningEfforts.includes(next.LLM_REASONING_EFFORT), 'invalid_llm_reasoning_effort', 400);
@@ -137,7 +138,7 @@ async function persistConfig(root, input, env) {
   const disk = await providerFile(root);
   const previous = await openProviderFile(root, disk);
   const needsMigration = [...secretFields].some(key => typeof disk[key] === 'string' && disk[key].length > 0);
-  if (!needsMigration && Object.entries(values).every(([key, value]) => previous[key] === value)) return publicConfig(next);
+  if (!needsMigration && Object.entries(values).every(([key, value]) => previous[key] === value)) return publicConfig(next,available);
   const stored = { ...previous, ...values };
   let store;
   for (const key of secretFields) {
@@ -153,7 +154,7 @@ async function persistConfig(root, input, env) {
   await rename(temporary, join(root, 'providers.json'));
   savedConfigs.delete(root);
   if(['LLM_API_URL','LLM_API_KEY','LLM_MODEL','LLM_PROTOCOL'].some(key=>Object.hasOwn(input,key)&&next[key]!==current[key]))await discoverModelFacts(root,next);
-  return publicConfig(next);
+  return publicConfig(next,await localAsrAvailable(next));
 }
 
 export const minutesModelVersion = config => config.MINUTES_MODE === 'openai-realtime' ? `openai-realtime:${config.OPENAI_REALTIME_MODEL}` : doubaoAudioEnabled(config) ? `${config.MINUTES_MODE}:${config.LLM_MODEL}` : config.LLM_MODEL;

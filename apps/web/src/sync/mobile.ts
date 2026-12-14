@@ -332,26 +332,107 @@ export async function heldAudio(vault: Vault, id: string, sequence: number) {
   return current ? { operation: current, v2: true } : legacy ? { operation: legacy, v2: false } : undefined;
 }
 
-export async function releaseHeldAudio(vault: Vault, id: string, fallback: boolean) {
+export async function releaseHeldAudio(vault: Vault, id: string,
+  action: { fallback: true; v2: boolean } | { fallback: false; v2: boolean; sequence: number; operationId: string }) {
   await change(['live-outbox'], tx => {
     const store = tx.objectStore('live-outbox');
-    for (const lane of ['phone', 'phone-v2']) {
-      const range = IDBKeyRange.bound([vault.id, 'held-' + lane, id], [vault.id, 'held-' + lane, id, []]);
-      const scan = store.openCursor(range);
-      scan.onsuccess = () => {
-        const row = scan.result;
-        if (!row) return;
-        if (fallback) store.put(row.value, [vault.id, lane, id, (row.key as IDBValidKey[])[3]]);
-        row.delete();
-        row.continue();
+    const lane = action.v2 ? 'phone-v2' : 'phone';
+    const start = [vault.id, 'held-' + lane, id];
+    const range = IDBKeyRange.bound(start, [...start, []]);
+    if (!action.fallback) {
+      // A late final receipt cannot release a replacement or another protocol.
+      const last = store.openCursor(range, 'prev');
+      last.onsuccess = () => {
+        const row = last.result;
+        if (!row || (row.key as IDBValidKey[])[3] !== action.sequence || row.value.id !== action.operationId) {
+          tx.abort();
+          return;
+        }
+        store.delete(range);
       };
+      return;
     }
+    const scan = store.openCursor(range);
+    scan.onsuccess = () => {
+      const row = scan.result;
+      if (!row) return;
+      const target = [vault.id, lane, id, (row.key as IDBValidKey[])[3]];
+      store.put(row.value, target);
+      row.delete();
+      row.continue();
+    };
   });
 }
 
-async function pushLive(path: string, vault: Vault, operations: EncryptedOperation[], signal: AbortSignal) {
+type UploadPage = { sender: string; first: number; keys: IDBValidKey[]; operations: EncryptedOperation[] };
+const uploadCursor = (vault: Vault) => [vault.id, 'ordered-upload-v1'];
+
+// Keep one immutable page until its acknowledgement and queue deletion
+// commit together. Other tabs and restarted sessions see the same counters.
+async function stageUpload(vault: Vault, range: IDBKeyRange, limit: number) {
+  let page: UploadPage | undefined;
+  await change(['live-outbox', 'live-cursor'], tx => {
+    const cursor = tx.objectStore('live-cursor');
+    const previous = cursor.get(uploadCursor(vault));
+    previous.onsuccess = () => {
+      const prior: UploadPage | undefined = previous.result;
+      if (prior?.operations.length) { page = prior; return; }
+      const queue = tx.objectStore('live-outbox');
+      const keys = queue.getAllKeys(range, limit);
+      const rows = queue.getAll(range, limit);
+      rows.onsuccess = () => {
+        if (!rows.result.length) return;
+        const sender = prior?.sender ?? crypto.randomUUID(), first = prior?.first ?? 1;
+        const count = uploadCount(vault, rows.result, {sender, first});
+        if (!count) return tx.abort();
+        page = {sender, first, keys: keys.result.slice(0, count), operations: rows.result.slice(0, count)};
+        cursor.put(page, uploadCursor(vault));
+      };
+    };
+  });
+  return page;
+}
+
+function uploadCount(vault: Vault, operations: EncryptedOperation[], order?: Pick<UploadPage, 'sender' | 'first'>) {
+  // UUID and base64url fields are ASCII. Include all framing and commas.
+  let bytes = JSON.stringify(uploadBody(vault, [], order)).length;
+  let count = 0;
+  for (const operation of operations) {
+    bytes += JSON.stringify(operation).length + Number(count > 0);
+    if (bytes > LIVE_UPLOAD_BYTES) break;
+    count++;
+  }
+  return count;
+}
+
+function uploadBody(vault: Vault, operations: EncryptedOperation[], order?: Pick<UploadPage, 'sender' | 'first'>) {
+  return order ? { vault: vault.id, upload: { sender: order.sender, first: order.first, operations } }
+    : { vault: vault.id, operations };
+}
+
+function advanceUpload(tx: IDBTransaction, vault: Vault, page: UploadPage, count: number) {
+  const cursor = tx.objectStore('live-cursor');
+  const read = cursor.get(uploadCursor(vault));
+  read.onsuccess = () => {
+    const current: UploadPage | undefined = read.result;
+    // A delayed response from another tab may acknowledge a smaller or
+    // larger prefix. Never move backwards or truncate a subsequent page.
+    if (!current || current.sender !== page.sender || current.first < page.first) return;
+    const overlap = page.first + count - current.first;
+    if (overlap <= 0) return;
+    if (overlap > current.operations.length ||
+        current.operations.slice(0, overlap).some((op, i) => op.id !== page.operations[current.first - page.first + i].id)) {
+      tx.abort();
+      return;
+    }
+    cursor.put({ sender: current.sender, first: current.first + overlap, keys: current.keys.slice(overlap),
+      operations: current.operations.slice(overlap) }, uploadCursor(vault));
+  };
+}
+
+async function pushLive(path: string, vault: Vault, operations: EncryptedOperation[], signal: AbortSignal, page?: UploadPage) {
   const { acknowledgements } = await api<{ acknowledgements: { id: string; seq: number }[] }>(
-    path, 'POST', { vault: vault.id, operations }, signal
+    path, 'POST', uploadBody(vault, operations, page), signal
   );
   if (acknowledgements.length !== operations.length || acknowledgements.some((ack, i) =>
     ack.id !== operations[i].id || !Number.isSafeInteger(ack.seq) || ack.seq <= 0
@@ -362,33 +443,35 @@ export function liveV2FlushThreshold(vault: Vault) {
   return Math.min(LIVE_AUDIO_FLUSH_THRESHOLD, liveV2UploadLimits.get(vault) ?? LIVE_V2_UPLOAD_LIMIT);
 }
 
-export async function pushLiveAudio(vault: Vault, receiver: 'phone' | 'phone-v2' | 'desktop', signal: AbortSignal, force = false) {
+export async function pushLiveAudio(vault: Vault, receiver: 'phone' | 'phone-v2' | 'desktop', signal: AbortSignal, force = false, ordered = false) {
   const pendingReceipt = receiver === 'desktop' ? pendingDesktopReceipts.get(vault.id) : undefined;
   if (receiver === 'desktop' && !force && !pendingReceipt) return [];
   const db = await database();
-  const store = db.transaction('live-outbox').objectStore('live-outbox');
   const range = IDBKeyRange.bound([vault.id, receiver], [vault.id, receiver, []]);
   const limit = receiver === 'phone-v2' ? liveV2UploadLimits.get(vault) ?? LIVE_V2_UPLOAD_LIMIT : LIVE_AUDIO_FLUSH_THRESHOLD;
-  const [keys, operations] = await Promise.all([
-    request(store.getAllKeys(range, limit)),
-    request<EncryptedOperation[]>(store.getAll(range, limit)),
-  ]);
-  let count = operations.length;
-  if (count && receiver === 'phone-v2') {
-    // UUID and base64url fields are ASCII. Budget the JSON envelope as well as the encrypted audio.
-    let bytes = JSON.stringify({ vault: vault.id, operations: [] }).length;
-    count = 0;
-    for (const operation of operations) {
-      bytes += JSON.stringify(operation).length + 1;
-      if (bytes > LIVE_UPLOAD_BYTES) break;
-      count++;
+  let page: UploadPage | undefined;
+  if (receiver === 'phone-v2') {
+    // Resume an interrupted numbered page even before capability refresh.
+    const current = db.transaction('live-cursor').objectStore('live-cursor');
+    const saved = await request<UploadPage | undefined>(current.get(uploadCursor(vault)));
+    if (saved?.operations.length) page = saved;
+    else if (ordered || saved) {
+      if (!await request(db.transaction('live-outbox').objectStore('live-outbox').getKey(range))) return [];
+      page = await stageUpload(vault, range, limit);
+      if (!page) return [];
     }
-    if (!count) throw new Error('实时录音分片超过同步上限');
   }
+  const store = page ? undefined : db.transaction('live-outbox').objectStore('live-outbox');
+  const [keys, operations] = page ? [page.keys, page.operations] : await Promise.all([
+    request(store!.getAllKeys(range, limit)),
+    request<EncryptedOperation[]>(store!.getAll(range, limit)),
+  ]);
+  const count = page ? Math.min(limit, operations.length) : receiver === 'phone-v2' ? uploadCount(vault, operations) : operations.length;
+  if (operations.length && !count) throw new Error('实时录音分片超过同步上限');
   const sent = keys.slice(0, count);
   if (count) {
     try {
-      await pushLive(receiver === 'desktop' ? receiptEndpoint : receiver === 'phone-v2' ? liveV2Endpoint : liveEndpoint, vault, operations.slice(0, count), signal);
+      await pushLive(receiver === 'desktop' ? receiptEndpoint : receiver === 'phone-v2' ? liveV2Endpoint : liveEndpoint, vault, operations.slice(0, count), signal, page);
     } catch (error) {
       if (receiver === 'phone-v2' && count > 1 && !signal.aborted && error instanceof ApiError &&
         ([413, 502, 504].includes(error.status) || (error.cause as Error | undefined)?.name === 'TimeoutError')) {
@@ -400,7 +483,8 @@ export async function pushLiveAudio(vault: Vault, receiver: 'phone' | 'phone-v2'
     if (receiver === 'phone-v2' && count === limit && limit < LIVE_V2_UPLOAD_LIMIT && liveV2UploadLimits.get(vault) === limit) {
       liveV2UploadLimits.set(vault, limit + 1);
     }
-    await change(['live-outbox'], tx => {
+    await change(page ? ['live-outbox', 'live-cursor'] : ['live-outbox'], tx => {
+      if (page) advanceUpload(tx, vault, page, count);
       const outbox = tx.objectStore('live-outbox');
       // A retry or direct-to-cloud handoff can refill the same sequence
       // while the request is in flight. Its new envelope was not ACKed.

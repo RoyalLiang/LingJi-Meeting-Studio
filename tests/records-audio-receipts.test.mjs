@@ -23,7 +23,7 @@ for (const postgres of [false, true]) {
         await store?.close();
         db?.close();
         if (pool) {
-          for (const table of ['sync_audio_receipt_pages', 'sync_audio_retired_ops', 'sync_audio_confirmed',
+          for (const table of ['sync_audio_window', 'sync_audio_receipt_pages', 'sync_audio_retired_ops', 'sync_audio_confirmed',
             'sync_audio_retention', 'sync_delta', 'sync_vaults']) {
             await pool.query('DELETE FROM ' + table + ' WHERE owner IN ($1,$2)', [owner, stream]);
           }
@@ -71,10 +71,38 @@ for (const postgres of [false, true]) {
       await store.reclaimConfirmedAudio(owner);
       assert.equal(await count('sync_delta'), 1);
       assert.equal((await push([ops[3584]])).acknowledgements[0].seq, 3585);
+      const sender = randomUUID();
+      const page = Array.from({ length: 97 }, (_, i) => ({ id:randomUUID(), body:'numbered'+i }));
+      const ordered = (first, ops) => store.push(stream,id,ops,owner,{sender,first});
+      const start = await ordered(1,page.slice(0,32));
+      assert.deepEqual(await ordered(1,page.slice(0,32)),start);
+      await assert.rejects(ordered(32,[page[1]]), /sync_operation_conflict/);
+      await assert.rejects(ordered(34,[page[33]]), /sync_upload_out_of_order/);
+      const overlap = await ordered(17,page.slice(16,64));
+      assert.deepEqual(overlap.acknowledgements.slice(0,16),start.acknowledgements.slice(16));
+      const end=await ordered(65,page.slice(64));
+      await store.acknowledgeAudio(stream,id,end.acknowledgements.at(-1).seq,owner);
+      const old=await count('sync_audio_retired_ops');
+      await store.reclaimConfirmedAudio(owner);
+      assert.equal(await count('sync_audio_retired_ops'),old+1);
+      assert.equal(await count('sync_delta'),0);
+      await store.close();store=await createPrivateSyncStore({root,pool});
+      await assert.rejects(ordered(1,[page[0]]),/sync_upload_out_of_order/);
+      const recent=await ordered(34,page.slice(33));
+      assert.equal(recent.acknowledgements.length,64);
+      assert.deepEqual(recent.acknowledgements.slice(-33),end.acknowledgements);
+      assert.equal(await count('sync_audio_window'),64);
+      assert.deepEqual(await push(page.slice(33)),recent);
+      await assert.rejects(push([{...page[96],body:'replaced'}]),/sync_operation_conflict/);
+      const alternate = randomUUID();
+      assert.deepEqual(await store.push(stream,id,page.slice(64),owner,{sender:alternate,first:1}),end);
+      assert.equal(await count('sync_audio_window'),97);
+      assert.deepEqual(await ordered(65,page.slice(64)),end);
+      assert.equal(await count('sync_delta'),0);
       if (db) {
         db.prepare('UPDATE sync_audio_receipt_pages SET entries=zeroblob(88) WHERE owner=?').run(stream);
         await assert.rejects(push([ops[0]]), /Invalid audio receipt page/);
-        assert.equal(await count('sync_delta'), 1);
+        assert.equal(await count('sync_delta'), 0);
       }
     });
 }

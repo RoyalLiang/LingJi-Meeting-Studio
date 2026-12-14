@@ -14,16 +14,22 @@ public final class MeetingCallListener extends NotificationListenerService {
         "com.ss.android.lark", "com.larksuite.suite", "com.microsoft.teams", "us.zoom.videomeetings", "com.tencent.wemeet.app"
     ));
     private static final Set<String> calls = ConcurrentHashMap.newKeySet();
-    private static volatile boolean connected, watching;
+    private static volatile boolean watching;
+    // Never reuse a binding, even if Android reconnects the same service
+    // object between two 250 ms polls of the recorder.
+    private static volatile Object binding;
     private static MeetingCallListener listener;
 
     static void watch(boolean enabled) {
         watching = enabled;
+        binding = null;
         calls.clear();
         if (enabled && listener != null) listener.refresh();
     }
 
-    static boolean connected() { return connected; }
+    static Object binding() { return binding; }
+    static boolean connected() { return binding != null; }
+    static boolean connected(Object expected) { return expected != null && binding == expected; }
     static boolean inMeeting() { return !calls.isEmpty(); }
 
     static boolean accessGranted(android.content.Context context) {
@@ -34,32 +40,48 @@ public final class MeetingCallListener extends NotificationListenerService {
     }
 
     static void reconnect(android.content.Context context) {
-        if (connected || !accessGranted(context)) return;
+        if (connected() || !accessGranted(context)) return;
         try { requestRebind(new android.content.ComponentName(context, MeetingCallListener.class)); }
         catch (RuntimeException ignored) { /* Only onListenerConnected can confirm the binding. */ }
     }
 
     @Override public void onListenerConnected() {
         listener = this;
+        binding = null;
         if (watching) refresh();
     }
 
     private void refresh() {
+        binding = null;
         calls.clear();
-        connected = false;
+        if (!accessGranted(this)) return;
         StatusBarNotification[] active;
         try { active = getActiveNotifications(); }
-        catch (SecurityException denied) { return; }
-        if (active == null) return;
-        for (StatusBarNotification notification : active) onNotificationPosted(notification);
-        connected = true;
+        catch (RuntimeException unavailable) { return; }
+        publishSnapshot(active);
     }
 
-    @Override public void onListenerDisconnected() {
-        if (listener != this) return;
-        listener = null;
-        connected = false;
+    void publishSnapshot(StatusBarNotification[] active) {
+        if (listener != this || !watching) return;
+        binding = null;
         calls.clear();
+        if (active == null) return;
+        for (StatusBarNotification notification : active) onNotificationPosted(notification);
+        binding = new Object();
+    }
+
+    private void disconnected() {
+        if (listener != this) return;
+        binding = null;
+        listener = null;
+        calls.clear();
+    }
+
+    @Override public void onListenerDisconnected() { disconnected(); }
+
+    @Override public void onDestroy() {
+        disconnected();
+        super.onDestroy();
     }
 
     @Override public void onNotificationPosted(StatusBarNotification entry) {

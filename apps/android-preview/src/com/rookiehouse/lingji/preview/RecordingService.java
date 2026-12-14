@@ -16,13 +16,55 @@ public final class RecordingService extends Service {
     private static volatile NativeMicrophone capture;
     private static volatile String rejected, denied;
     private boolean foreground;
+    private NativeMicrophone owned;
+    private String session;
+    private static String authorized, requestedId;
+    private static boolean started, attached;
+
+    // The bridge commands remain compatible. A page must own the start or
+    // explicitly reattach to the same recording to control this service.
+    static synchronized String reserve(String id) {
+        if (authorized != null || releasing || capture != null && !capture.done) return null;
+        requestedId = id;
+        started = false;
+        attached = true;
+        return authorized = java.util.UUID.randomUUID().toString();
+    }
+
+    static synchronized String sessionFor(String id) {
+        return id != null && id.equals(requestedId) ? authorized : null;
+    }
+
+    static synchronized String reattach(String id) {
+        String ticket = sessionFor(id);
+        if (ticket != null) attached = true;
+        return ticket;
+    }
+
+    static synchronized boolean owns(String ticket) {
+        return ticket != null && ticket.equals(authorized);
+    }
+
+    static synchronized boolean revoke(String ticket, boolean pendingOnly) {
+        if (!owns(ticket) || pendingOnly && started) return false;
+        authorized = requestedId = null;
+        return true;
+    }
+
+    static synchronized boolean detach(String ticket) {
+        if (!owns(ticket)) return false;
+        attached = false;
+        // An active microphone can outlive its page. A queued start or
+        // already sealed file must not strand a foreground service.
+        return !started || requestedId == null || capture == null || capture.ending || capture.done;
+    }
 
     private static boolean releasing;
 
     static NativeMicrophone.MeetingWriter openMeeting(NativeMicrophone next) throws java.io.IOException {
         NativeMicrophone previous;
         synchronized (RecordingService.class) {
-            if (releasing || capture != null && !capture.done) throw new java.io.IOException("Recording busy");
+            if (authorized != null || releasing || capture != null && !capture.done) throw new java.io.IOException("Recording busy");
             previous = capture;
             capture = next; // Reserve the slot before any file publication.
         }
@@ -84,6 +126,7 @@ public final class RecordingService extends Service {
         NativeMicrophone previous;
         synchronized (RecordingService.class) {
             if (releasing) return "error";
+            if (!started && owner == null && sessionFor(id) != null) return "status:starting";
             previous = capture;
             if (previous != null && (previous.id.equals(id) || !previous.done)) {
                 return previous.id.equals(id) && java.util.Objects.equals(previous.owner, owner) ? previous.status() : "error";
@@ -145,18 +188,41 @@ public final class RecordingService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        String ticket = intent == null ? null : intent.getStringExtra("recordingSession");
+        if (!owns(ticket)) {
+            if (!foreground) stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        if (intent.getBooleanExtra("endManual", false)) {
+            if (ticket.equals(session) && owned != null) {
+                owned.stop();
+                // A live WebView still needs foreground time to drain and
+                // confirm the save. A detached one can recover from disk.
+                if (!attached) {
+                    revoke(ticket, false);
+                    stopSelf(startId);
+                }
+            }
+            return START_NOT_STICKY;
+        }
         if (intent != null && intent.hasExtra("paused")) {
             boolean paused = intent.getBooleanExtra("paused", false);
             if (!foreground) {
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
-            NativeMicrophone current = capture;
+            if (!ticket.equals(session)) return START_NOT_STICKY;
+            NativeMicrophone current = owned;
             if (current != null && current.owner == null && !current.done) current.pause(paused);
             updateNotification(this, 1, paused, intent.getIntExtra("elapsed", 0), null);
             return START_NOT_STICKY;
         }
-        String id = intent == null ? null : intent.getStringExtra("capture");
+        String id = intent.getStringExtra("capture");
+        synchronized (RecordingService.class) {
+            if (started || !java.util.Objects.equals(requestedId, id)) return START_NOT_STICKY;
+            started = true;
+            session = ticket;
+        }
         if (!foreground) {
             try {
                 Notification notice = notification(this, false, 0, null);
@@ -165,6 +231,7 @@ public final class RecordingService extends Service {
                 foreground = true;
             } catch (RuntimeException failure) {
                 denied = id;
+                revoke(ticket, false);
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
@@ -174,20 +241,22 @@ public final class RecordingService extends Service {
         try { next = new NativeMicrophone(this, id); }
         catch (RuntimeException failure) {
             rejected = id;
+            revoke(ticket, false);
             stopSelf(startId);
             return START_NOT_STICKY;
         }
         NativeMicrophone previous;
         synchronized (RecordingService.class) {
-            if (capture != null && capture.id.equals(id)) return START_NOT_STICKY;
-            if (releasing || capture != null && !capture.done) {
+            if (releasing || capture != null && (capture.id.equals(id) || !capture.done)) {
                 // A different session still owns the mic. Return a terminal result to the new caller.
                 rejected = id;
+                revoke(ticket, false);
+                stopSelf(startId);
                 return START_NOT_STICKY;
             }
             rejected = denied = null;
             previous = capture;
-            capture = next;
+            capture = owned = next;
         }
         try {
             next.start(getApplicationContext());
@@ -195,6 +264,7 @@ public final class RecordingService extends Service {
         } catch (RuntimeException failure) {
             synchronized (RecordingService.class) { if (capture == next) capture = previous; }
             rejected = id;
+            revoke(ticket, false);
             stopSelf(startId);
         }
         return START_NOT_STICKY;
@@ -202,7 +272,8 @@ public final class RecordingService extends Service {
 
     @Override public void onDestroy() {
         synchronized (RecordingService.class) {
-            if (foreground && capture != null && capture.owner == null) capture.stop();
+            revoke(session, false);
+            if (foreground && owned != null && capture == owned) owned.stop();
             foreground = false;
             // Keep the stopped spool available until the page confirms its durable save.
         }
@@ -241,12 +312,17 @@ public final class RecordingService extends Service {
             .setShowWhen(waiting == null && !paused)
             .setWhen(System.currentTimeMillis() - 1000L * elapsed)
             .setUsesChronometer(waiting == null && !paused);
-        if (service instanceof MeetingCaptureService) {
-            Intent stop = ((MeetingCaptureService) service).stopIntent();
-            if (stop != null) notification.addAction(new Notification.Action.Builder(
+        Intent stop = null;
+        if (service instanceof MeetingCaptureService) stop = ((MeetingCaptureService) service).stopIntent();
+        else if (service instanceof RecordingService) {
+            String ticket = ((RecordingService) service).session;
+            if (owns(ticket) && requestedId != null) stop = new Intent(service, RecordingService.class)
+                .setAction("com.rookiehouse.lingji.STOP_MANUAL." + ticket)
+                .putExtra("recordingSession", ticket).putExtra("endManual", true);
+        }
+        if (stop != null) notification.addAction(new Notification.Action.Builder(
                 android.graphics.drawable.Icon.createWithResource(service, android.R.drawable.ic_media_pause),
                 "结束录音", PendingIntent.getService(service, 2, stop, PendingIntent.FLAG_IMMUTABLE)).build());
-        }
         if (Build.VERSION.SDK_INT >= 31) {
             notification.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }

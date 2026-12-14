@@ -172,7 +172,10 @@ impl StatusBar {
         let mut last = self.report.lock().unwrap();
         let changed = last.as_ref().is_none_or(|(prior, time)| *prior != report || time.elapsed() >= prior.display_ttl(false));
         *last = Some((report, Instant::now()));
-        if changed { self.changed.notify_one(); }
+        if changed { self.request_refresh(); }
+    }
+    pub fn request_refresh(&self) {
+        self.changed.notify_one();
     }
     pub fn fresh_idle(&self) -> bool {
         self.report.lock().unwrap().as_ref().is_some_and(|(report, time)|
@@ -184,7 +187,7 @@ impl StatusBar {
             match last.as_ref() {
                 Some((report, time)) if report.idle() => {
                     let remaining = report.display_ttl(false).saturating_sub(time.elapsed());
-                    if remaining.is_zero() { Duration::from_secs(6) } else { remaining.min(Duration::from_secs(6)) }
+                    if remaining.is_zero() { Duration::from_secs(13) } else { remaining }
                 }
                 _ => Duration::from_secs(2),
             }

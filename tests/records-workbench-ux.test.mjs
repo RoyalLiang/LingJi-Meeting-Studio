@@ -235,8 +235,9 @@ test('mobile direct transfer queues encrypted fallback only when the peer cannot
   const classifier = direct.slice(direct.indexOf('export function isDirectUnavailable'), direct.indexOf('function pending<')).replace('export ', '');
   class ApiError extends Error { constructor(code, status) { super(code); this.code = code; this.status = status; } }
   class DirectUnavailableError extends Error {}
-  for (const [failure, expected] of [
+  for (const [failure, expected, allowed = true] of [
     [new ApiError('sync_pair_unavailable'), true],
+    [new DirectUnavailableError('unsupported cloud'), false, false],
     [new ApiError('network_unavailable', 0), true],
     [new ApiError('sync_pair_replay', 409), false],
     [new DirectUnavailableError('no ICE candidate'), true],
@@ -254,12 +255,13 @@ test('mobile direct transfer queues encrypted fallback only when the peer cannot
         signal.throwIfAborted();
         throw failure;
       },
-      async releaseHeldAudio(_vault, id, fallback) { released.push([id, fallback]); },
+      supported: { current: allowed }, v2: true,
+      async releaseHeldAudio(_vault, id, action) { released.push([id, action.fallback, action.v2]); },
       dispatchEvent: event => events.push(event.type),
     };
     vm.runInNewContext(transpileTypeScript(classifier + send) + '\nexports.send = send;', box);
     await box.exports.send(true);
-    assert.deepEqual(released, expected ? [['fixture', true]] : []);
+    assert.deepEqual(released, expected ? [['fixture', true, true]] : []);
     assert.deepEqual(events, expected ? ['lingji:live-audio-ready'] : []);
     assert.equal(notices.at(-1).includes('已排入加密同步队列'), expected);
   }

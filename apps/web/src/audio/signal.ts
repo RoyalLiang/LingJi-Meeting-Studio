@@ -1,6 +1,6 @@
 import type { Source, SourceKind } from '../model';
 export interface CaptureSignal {
-  sourceId: string; kind: SourceKind; label: string; rms: number; seconds: number;
+  sourceId: string; kind: SourceKind; label: string; rms: number; seconds: number; application?: boolean;
   status: 'checking' | 'audible' | 'quiet' | 'silent' | 'muted' | 'suspended' | 'ended'; message: string;
 }
 export function pcmSignal(buffer: ArrayBuffer) {

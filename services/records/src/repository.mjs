@@ -9,7 +9,7 @@ import {createSqliteRecordStore,sqliteMetadataSource,sameRecordSnapshot,backupLe
 import {audioBackupNeedsWork,audioBackupReady} from './audio-backup.mjs';
 import { canStartSpeechSource } from './asr-recovery.mjs';
 import { analysisInput, workspaceOverviewInput } from '../../../packages/records/src/workspaces.mjs';
-import {flushAudioObject} from './audio-storage-sync.mjs';
+import {createAudioWriter} from './audio-storage-sync.mjs';
 import {learningWorkAt} from '../../../packages/records/src/learning.mjs';
 import { cursorKey, deriveProjection, visibleSnapshot } from './projections.mjs';
 import { automaticMinutesAt, updateMinutesPreview } from '../../../packages/records/src/automation.mjs';
@@ -86,6 +86,7 @@ export async function createRepository(options = {}) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   let db, pool;
   const objects = await createS3Objects(options.s3);
+  const writeAudioObject = createAudioWriter();
   const audioStaging = join(root, 'audio', '.pending');
   if (!objects) await mkdir(audioStaging, { recursive: true, mode: 0o700 });
   const databaseUrl = options.databaseUrl ?? process.env.RECORD_DATABASE_URL;
@@ -572,20 +573,21 @@ export async function createRepository(options = {}) {
       const digest = createHash('sha256').update(bytes).digest(), hash = digest.toString('hex');
       const directory = join(root, 'audio', recordId); await mkdir(directory, { recursive: true, mode: 0o700 });
       const file = join(directory, hash);
-      const temporary = join(audioStaging, `.tmp-${randomUUID()}`);
-      try {
-        const stored = options.compressAudio ? (await encodeAudioStorage(bytes, digest)).bytes : bytes;
-        const handle = await open(temporary, 'wx', 0o600);
-        try { await handle.writeFile(stored); await handle.sync(); } finally { await handle.close(); }
-        try { await link(temporary, file); }
-        catch (error) {
-          if (error.code !== 'EEXIST') throw error;
-          let original;
-          try { original = await decodeAudioStorage(await readFile(file), hash); } catch { throw new DomainError('audio_object_corrupt', 500); }
-          requireThat(original.equals(bytes), 'audio_object_corrupt', 500);
-        }
-      } finally { await rm(temporary, { force: true }); }
-      await flushAudioObject(file,directory);
+      await writeAudioObject(directory,file,bytes,async () => {
+        const temporary = join(audioStaging, `.tmp-${randomUUID()}`);
+        try {
+          const stored = options.compressAudio ? (await encodeAudioStorage(bytes, digest)).bytes : bytes;
+          const handle = await open(temporary, 'wx', 0o600);
+          try { await handle.writeFile(stored); await handle.sync(); } finally { await handle.close(); }
+          try { await link(temporary, file); }
+          catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+            let original;
+            try { original = await decodeAudioStorage(await readFile(file), hash); } catch { throw new DomainError('audio_object_corrupt', 500); }
+            requireThat(original.equals(bytes), 'audio_object_corrupt', 500);
+          }
+        } finally { await rm(temporary, { force: true }); }
+      });
       return { digest: hash, object: `${recordId}/${hash}` };
     },
     async archiveAudio(record) {

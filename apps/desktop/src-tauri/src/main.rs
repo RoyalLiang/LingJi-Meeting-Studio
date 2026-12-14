@@ -399,10 +399,9 @@ fn update_activity(
     if std::env::var_os("TTS_UPDATE_TEST_CASE").is_some() {
         return Ok(());
     }
-    state.updates.gate.report(activity);
-    if let Some(enabled) = auto_download {
-        state.updates.set_auto_download(enabled);
-    }
+    let changed = state.updates.gate.report(activity);
+    let preference = auto_download.is_some_and(|enabled| state.updates.set_auto_download(enabled));
+    if changed || preference { state.menu_bar.request_refresh(); }
     Ok(())
 }
 #[tauri::command]
@@ -411,7 +410,10 @@ async fn update_check(
     state: State<'_, Client>,
 ) -> Result<updates::Status, String> {
     authorize(&window, &state)?;
-    state.updates.check(window.app_handle()).await
+    state.menu_bar.request_refresh();
+    let result = state.updates.check(window.app_handle()).await;
+    state.menu_bar.request_refresh();
+    result
 }
 #[tauri::command]
 async fn update_download(
@@ -419,7 +421,10 @@ async fn update_download(
     state: State<'_, Client>,
 ) -> Result<updates::Status, String> {
     authorize(&window, &state)?;
-    state.updates.download(window.app_handle()).await
+    state.menu_bar.request_refresh();
+    let result = state.updates.download(window.app_handle()).await;
+    state.menu_bar.request_refresh();
+    result
 }
 #[tauri::command]
 async fn update_install(window: WebviewWindow, state: State<'_, Client>) -> Result<(), String> {

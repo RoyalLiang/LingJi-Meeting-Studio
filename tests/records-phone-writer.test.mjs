@@ -154,7 +154,7 @@ for (const legacy of [false, true]) {
       sent.push(operation.id);
       if (sent.length === 1) {
         await mobile.phoneWriter(vault, legacy, true, false)(root, entry, 0, 0, data);
-        await mobile.releaseHeldAudio(vault, entry.id, true);
+        await mobile.releaseHeldAudio(vault, entry.id, { fallback:true, v2:!legacy });
       }
       return Response.json({ acknowledgements: [{ id: operation.id, seq: sent.length }] });
     });
@@ -169,6 +169,47 @@ for (const legacy of [false, true]) {
     assert.equal(await mobile.mobilePlayback(vault, root, entry.id), null);
   });
 }
+
+
+test('native restore authenticates saved frames even with the expected row count and checks the short tail', async () => {
+  const { vault, root } = await mobile.createVault();
+  const entry = { id: randomUUID(), at: Date.now(), seconds: 17, title: '恢复完整性', marks: [] };
+  const writer = mobile.phoneWriter(vault, false, false, false, true);
+  const frames = Array.from({length: 17}, (_,i)=>new Uint8Array(i===16 ? 404 : 32000).fill(i));
+  const samples = 16*16000 + 202;
+  for(let i=0;i<frames.length;i+=8) await writer(root, entry, i, i*16000, frames.slice(i,i+8));
+  const check = (signal, length=samples) => mobile.verifyMobilePrefix(vault, root, entry.id, 17, length, signal);
+  assert.equal(await check(),true);
+  assert.equal(await check(undefined,samples-1),false);
+  await assert.rejects(check(AbortSignal.abort()),{name:'AbortError'});
+  await assert.rejects(mobile.verifyMobilePrefix(vault, new Uint8Array(32), entry.id, 17, samples), /资料库/);
+  const db = await new Promise((resolve,reject)=>{
+    const req = indexedDB.open('lingji-mobile-library');
+    req.onsuccess = ()=>resolve(req.result);
+    req.onerror = ()=>reject(req.error);
+  });
+  const update = (sequence, transform) => new Promise((resolve,reject)=>{
+    const tx=db.transaction('audio','readwrite');
+    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    const store=tx.objectStore('audio'),key=[vault.id,entry.id,sequence],read=store.get(key);
+    read.onsuccess=()=>store.put(transform(read.result),key);
+  });
+  try {
+    await update(15, envelope=>{ new Uint8Array(envelope.body)[5]^=1; return envelope; });
+    assert.equal(await mobile.hasMobilePrefix(vault.id,entry.id,17),true);
+    await assert.rejects(mobile.mobilePlayback(vault,root,entry.id));
+    assert.equal(await check(),false);
+    await writer(root,entry,15,15*16000,[frames[15]]);
+    assert.equal(await check(),true);
+    const invalid = await mobile.sealBinary(root,vault,'phone-pcm/2',entry.id+':16',new Uint8Array([1,1,148,1,2,3]));
+    await update(16,()=>invalid);
+    assert.equal(await check(),false);
+    await writer(root,entry,16,16*16000,[frames[16]]);
+    assert.equal(await check(),true);
+    const playback=await mobile.mobilePlayback(vault,root,entry.id);
+    assert.deepEqual(Buffer.from(await playback.arrayBuffer()).subarray(44),Buffer.concat(frames));
+  } finally {db.close();}
+});
 
 test('a strict manual recording handle survives a lost web checkpoint and refuses a foreign release', async () => {
   const { vault, root } = await mobile.createVault();
@@ -193,4 +234,41 @@ test('a strict manual recording handle survives a lost web checkpoint and refuse
   await mobile.updateManualHandle(vault.id, first, true);
   assert.equal(await mobile.manualRecordingHandle(vault.id), null);
   await mobile.deleteMobileRecording(vault, entry.id);
+});
+
+test('numbered upload retries the exact same page after local ACK transaction abort', async t => {
+  const {vault,root}=await mobile.createVault(), id=randomUUID();
+  await mobile.queueLiveAudio(vault,root,id,'同步恢复',{kind:'finish',sequence:0});
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async (_,options)=>{
+    const {upload}=JSON.parse(options.body);
+    sent.push(upload);
+    return Response.json({acknowledgements:[{id:upload.operations[0].id,seq:1}]});
+  });
+  const send=()=>mobile.pushLiveAudio(vault,'phone-v2',new AbortController().signal,false,true);
+  const del=IDBObjectStore.prototype.delete;
+  const fault=t.mock.method(IDBObjectStore.prototype,'delete',function(...args){
+    const result=del.apply(this,args);
+    if(this.name==='live-outbox')this.transaction.abort();
+    return result;
+  });
+  try {await assert.rejects(send());} finally {fault.mock.restore();}
+  assert.equal(await mobile.hasPendingPhoneAudio(vault,id),true);
+  await send();
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent[0],sent[1]);
+  assert.equal(await mobile.hasPendingPhoneAudio(vault,id),false);
+});
+
+test('direct ACK releases only its own final packet and transport generation',async()=>{
+  const {vault,root}=await mobile.createVault(), id=randomUUID();
+  for(const legacy of [false,true])await mobile.queueLiveAudio(vault,root,id,'直传',{kind:'finish',sequence:0},legacy,true);
+  const packet=await mobile.heldAudio(vault,id,0);
+  assert.equal(packet.v2,true);
+  const proof={fallback:false,v2:true,sequence:0,operationId:packet.operation.id};
+  await assert.rejects(mobile.releaseHeldAudio(vault,id,{...proof,sequence:1}));
+  await mobile.releaseHeldAudio(vault,id,proof);
+  assert.equal((await mobile.heldAudio(vault,id,0)).v2,false);
+  await assert.rejects(mobile.releaseHeldAudio(vault,id,proof));
+  assert.equal(await mobile.hasHeldAudio(vault,id),true);
 });

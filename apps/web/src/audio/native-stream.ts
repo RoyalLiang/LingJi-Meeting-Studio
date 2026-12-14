@@ -1,5 +1,5 @@
 export type NativeInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-export type NativeProgress = { sampleEnd: number; acknowledgedSampleEnd: number; bufferedBytes: number };
+export type NativeProgress = { applicationWaiting?: boolean; sampleEnd: number; acknowledgedSampleEnd: number; bufferedBytes: number };
 export type NativePacket = { sequence: number; sampleOffset: number; buffer: ArrayBuffer };
 export type NativeStream = { id: string; label: string; done: Promise<void>; stop: (discard?: boolean) => Promise<void> };
 

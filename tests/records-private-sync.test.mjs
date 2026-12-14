@@ -1506,6 +1506,84 @@ test('desktop uploads a newer receipt queued while an older upload is in flight'
   assert.equal((await signed('/private-sync/live-receipts?vault=' + vault.id)).data.cursor, 2);
 });
 
+
+test('numbered V2 sender retries its committed page after restart, replacement, shrink, reclaim and concurrent tabs', async t => {
+  const bundled = await build({ entryPoints: ['apps/web/src/sync/mobile.ts'], bundle: true, write: false, format: 'esm' });
+  const url = 'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64');
+  const first = await import(url + '#numbered');
+  const options = {offerOrderedAudio:false};
+  const server = await cloud(t,'',options);
+  const signed = await server.account('numbered-audio@example.test');
+  const { vault, root } = await createVault();
+  const id = randomUUID(), signal = new AbortController().signal;
+  const path = '/private-sync/live-audio-v2';
+  assert.equal((await signed('/private-sync/vault','PUT',vault)).status,201);
+  assert.equal((await signed('/private-sync/vault?uploads=1')).data.orderedAudio,false);
+  assert.equal((await signed('/private-sync/vault')).data.orderedAudio,undefined);
+  options.offerOrderedAudio=true;
+  await server.restart();
+  assert.equal((await signed('/private-sync/vault?uploads=1')).data.orderedAudio,true);
+  const pcm = {codec:'pcm', length:32000, bytes:new Uint8Array(32000).fill(89)};
+  for(let sequence=0;sequence<26;sequence++) {
+    await first.queueLiveAudio(vault,root,id,'测试录音',{kind:'pcm',sequence,offset:sequence*16000,pcm});
+  }
+  const posted=[];
+  t.mock.method(globalThis,'fetch',async (_,options)=>{
+    const input=JSON.parse(options.body);
+    assert.ok(Buffer.byteLength(options.body)<=512*1024);
+    assert.equal(input.operations,undefined);
+    posted.push(input);
+    const attempt=posted.length;
+    const response=await signed(path,'POST',input);
+    assert.equal(response.status,200);
+    if(attempt===1)throw new TypeError('response lost');
+    if(attempt===2)throw new DOMException('upload deadline expired','TimeoutError');
+    return Response.json(response.data);
+  });
+  const send = mod=>mod.pushLiveAudio(vault,'phone-v2',signal,false,true);
+  await assert.rejects(send(first),e=>e.status===0);
+  const batch=posted[0].upload, n=batch.operations.length;
+  assert.equal(batch.first,1);
+  assert.ok(n>=4);
+  const pull=await signed(path+'?vault='+vault.id);
+  assert.equal(pull.data.operations.length,n);
+  assert.equal((await signed(path+'?vault='+vault.id+'&before='+n,'DELETE')).status,200);
+  assert.ok((await signed('/private-sync/usage/reclaim-audio','POST',{})).data.reclaimed>0);
+  options.offerOrderedAudio=false;
+  await server.restart();
+  assert.equal((await signed('/private-sync/vault?uploads=1')).data.orderedAudio,false);
+  const legacyRetry=await signed(path,'POST',{vault:vault.id,operations:batch.operations});
+  assert.equal(legacyRetry.status,200);
+  assert.deepEqual(legacyRetry.data.acknowledgements,batch.operations.map(({id},i)=>({id,seq:i+1})));
+  const second=await import(url+'#restart');
+  await assert.rejects(second.pushLiveAudio(vault,'phone-v2',signal,false,false),e=>e.cause?.name==='TimeoutError');
+  assert.deepEqual(posted[1],posted[0]);
+  const small=await send(second);
+  assert.equal(small.length,Math.floor(n/2));
+  assert.deepEqual(posted[2].upload.operations,batch.operations.slice(0,small.length));
+  await Promise.all([send(first),send(second)]);
+  for (let i=0;i<26;i++) if (!(await send(second)).length) break;
+  assert.ok(posted.every(p=>p.upload.sender===batch.sender));
+  assert.equal(await second.hasPendingPhoneAudio(vault,id),false);
+  let cursor=n;
+  const ids=new Set();
+  for(;;) {
+    const page=(await signed(path+'?vault='+vault.id+'&after='+cursor)).data;
+    for(const operation of page.operations)ids.add(operation.id);
+    cursor=page.cursor;
+    if(!page.more)break;
+  }
+  assert.equal(cursor,26);
+  assert.equal(ids.size,26-n);
+  assert.equal((await signed(path,'POST',{...posted[0],operations:batch.operations})).status,413);
+  const conflict=structuredClone(posted[0]);
+  conflict.upload.operations[0].id=randomUUID();
+  assert.equal((await signed(path,'POST',conflict)).status,409);
+  assert.equal((await signed(path,'POST',{...posted[0],operations:[]})).status,400);
+  assert.equal((await signed('/private-sync/delta','POST',posted[0])).status,400);
+  assert.equal((await signed(path,'POST',{vault:vault.id,upload:{...batch,first:1000}})).status,409);
+});
+
 test('phone bounds V2 upload size, retries lost acknowledgements by ID, and reduces the batch on timeout', async t => {
   const bundled = await build({ entryPoints: ['apps/web/src/sync/mobile.ts'], bundle: true, write: false, format: 'esm' });
   const { queueLiveAudio, pushLiveAudio } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
@@ -1716,7 +1794,11 @@ test('a crash between the two durable phone writes can retry without losing held
   const wav=await replay.mobilePlayback(vault,root,entry.id);
   assert.deepEqual(Buffer.from(await wav.arrayBuffer()).subarray(44),Buffer.concat(frames));
   assert.ok(await replay.heldAudio(vault,entry.id,8));
-  await replay.releaseHeldAudio(vault,entry.id,false);
+  const finish=await replay.heldAudio(vault,entry.id,8);
+  const proof={fallback:false,v2:true,sequence:8,operationId:finish.operation.id};
+  await assert.rejects(replay.releaseHeldAudio(vault,entry.id,{...proof,operationId:randomUUID()}));
+  assert.equal((await replay.heldAudio(vault,entry.id,0)).operation.id,original.operation.id);
+  await replay.releaseHeldAudio(vault,entry.id,proof);
   await replay.deleteMobileRecording(vault,entry.id);
   assert.equal(await replay.mobilePlayback(vault,root,entry.id),null);
 });
@@ -1789,7 +1871,7 @@ test('phone audio becomes a source-linked transcript and final minutes in its or
   const receive = desktopJournal.createMobileAudioReceiver(vault, signal);
   assert.deepEqual(await receive(frame), {next: 1, done: false, stored: true});
   assert.equal((await signed('/private-sync/live-audio-v2?vault=' + vault.id)).data.operations.length, 0);
-  await phoneJournal.releaseHeldAudio(vault, sourceId, true);
+  await phoneJournal.releaseHeldAudio(vault, sourceId, { fallback:true, v2:true });
   assert.equal(await phoneJournal.heldAudio(vault, sourceId, 0), undefined);
   await phoneJournal.pushLiveAudio(vault, 'phone-v2', signal);
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: desktopDb });

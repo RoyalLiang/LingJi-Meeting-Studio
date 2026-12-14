@@ -506,7 +506,7 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
           const final = await openLiveAudio(vault, root, packet.operation, packet.v2);
           if (final.kind === 'pcm') final.pcm.bytes.fill(0);
           if (final.kind !== 'finish' || receipt.next !== sequence) throw new Error('桌面结束回执不连续');
-          await releaseHeldAudio(vault, id, false);
+          await releaseHeldAudio(vault, id, { fallback: false, v2: packet.v2, sequence, operationId: packet.operation.id });
           guestProofs.delete(room.id);
           saveProofs();
           try { await wire.send('received'); await wire.read<string>(2500); } catch { /* The durable receipt is already validated. */ }

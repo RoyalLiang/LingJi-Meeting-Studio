@@ -162,11 +162,11 @@ async function controllerHarness({ beforeStart, capacityFailure = false, direct 
     makeChunk: async (id, epoch, sequence, offset, buffer, sessionId) => ({ sourceId: id, epoch, sequence, sampleOffset: offset, sampleCount: buffer.byteLength / 2, sessionId }),
     restoreNativeDirect: () => { throw new Error("unexpected restore"); }, controlNativeRecord: async () => {}, setNativeKind:async()=>{}, stoppedNativeManifest:async id=>({sourceId:id,sessionId:"restored-session",epoch:"restored-epoch",lastSequence:5,sampleEnd:80079}),
     nativeAudioDirect: () => direct,
-    startNativeDirect: async (recordId, kind, deviceId, onError) => {
+    startNativeDirect: async (recordId, kind, deviceId, onError, onProgress) => {
       starts.push({recordId,kind,deviceId}); await beforeStart?.({kind,deviceId});
       const source = {id:`direct-${sourceId++}`,sessionId:'direct-session',epoch:'direct-epoch',kind,label:'synthetic',watermark:-1,lastSequence:null};
       const stream = {id:source.id,label:source.label,source,done:Promise.resolve(),stop:async()=>{stream.manifest={sourceId:source.id,sessionId:source.sessionId,epoch:source.epoch,lastSequence:2,sampleEnd:32079};}};
-      sessions.set(source.id,{notify:onError}); return stream;
+      sessions.set(source.id,{notify:onError, progress:onProgress}); return stream;
     },
     startNativeStream: (kind, device, onPacket, onError) => openNativeStream(invoke, kind, device, onPacket, onError),
   };
@@ -181,8 +181,9 @@ async function controllerHarness({ beforeStart, capacityFailure = false, direct 
     .replace("import { startNativeStream, startNativeDirect, restoreNativeDirect, controlNativeRecord, stoppedNativeManifest, setNativeKind, nativeAudioDirect } from './native-runtime';", 'const { startNativeStream, startNativeDirect, restoreNativeDirect, controlNativeRecord, stoppedNativeManifest, setNativeKind, nativeAudioDirect } = globalThis.nativeControllerFixture;');
   const module = await import(`data:text/javascript;base64,${Buffer.from(code + `\n// fixture ${Math.random()}`).toString('base64')}`);
   const errors = [];
-  const controller = new module.NativeCaptureController('record', () => {}, error => errors.push(error), () => {}, () => {});
-  return { controller, starts, uploads, errors, sessions };
+  const signals = [];
+  const controller = new module.NativeCaptureController('record', () => {}, error => errors.push(error), () => {}, () => {}, values => signals.push(values));
+  return { controller, starts, uploads, errors, sessions, signals };
 }
 
 test('native controller deduplicates starts and defaults to system output plus microphone', async () => {
@@ -502,4 +503,42 @@ test('native application selection remains explicit and a stale app never falls 
  globalThis.nativeControllerFixture.preferredPlayback=()=> 'app:123:1700000000000012';
  const issues=await h.controller.startMeeting();assert.equal(issues[0].kind,'display');assert.match(issues[0].message,/重新选择/);
  assert.deepEqual(h.starts.filter(item=>item.kind==='display').map(item=>item.deviceId),['app:123:1700000000000012']);assert.deepEqual(h.controller.sources.map(source=>source.kind),['microphone']);await h.controller.stop();
+});
+
+test('application audio stays scoped while waiting for attributed output and fresh audible PCM',async()=>{
+  const h=await controllerHarness({direct:true});
+  const device='app:123:1700000000000012';
+  const source=await h.controller.start('display',device);
+  const progress=h.sessions.get(source.id).progress;
+  const signal=()=>h.signals.at(-1)[0];
+  assert.equal(signal().status,'checking');
+  progress({sampleEnd:16000,rms:0.75,quietSeconds:0,applicationWaiting:true});
+  assert.equal(signal().rms,0);
+  assert.notEqual(signal().status,'audible');
+  progress({sampleEnd:16000,rms:0.75,quietSeconds:0,applicationWaiting:false});
+  assert.notEqual(signal().status,'audible','old RMS cannot become a positive result on reprobe');
+  progress({sampleEnd:96000,rms:0,quietSeconds:5,applicationWaiting:true});
+  assert.equal(signal().status,'silent');
+  assert.match(signal().message,/所选应用.*重新选择应用/);
+  assert.equal(h.controller.active,true);
+  progress({sampleEnd:112000,rms:0.1,quietSeconds:0,applicationWaiting:false});
+  assert.equal(signal().status,'audible');
+  assert.deepEqual(h.starts.map(item=>item.deviceId),[device]);
+  await h.controller.stop();
+});
+
+test('a late native interruption still returns one durable manifest and one warning on concurrent stop',async()=>{
+  const notices=[];
+  let stops=0;
+  const stream=await openNativeDirect(async command=>{
+    if(command==='capture_direct_start')return{id:'native',label:'synthetic',source:{id:'source'}};
+    if(command==='capture_direct_stop'){stops++;return{sourceId:'source',sessionId:'session',epoch:'epoch',lastSequence:2,sampleEnd:32079,captureInterrupted:true};}
+    throw Error('unexpected poll');
+  },'record','display','app:123:1700000000000012',(error,retaining)=>notices.push({error,retaining}),()=>{});
+  await Promise.all([stream.stop(),stream.stop()]);
+  assert.equal(stops,1);
+  assert.equal(notices.length,1);
+  assert.match(notices[0].error.message,/尾段可能不完整/);
+  assert.equal(notices[0].retaining,true);
+  assert.deepEqual(stream.manifest,{sourceId:'source',sessionId:'session',epoch:'epoch',lastSequence:2,sampleEnd:32079});
 });

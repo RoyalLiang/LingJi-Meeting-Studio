@@ -5,9 +5,9 @@ import { authenticateAccount, openAccountVault, wrapAccountVault } from '../sync
 import { readDeviceVault, rememberDeviceVault, type DeviceVault } from '../sync/device';
 import { annotateMeeting, clearJournalCache, loadMeetingCopy, meetingCopies, syncMeetings, type CopySummary, type MeetingAnnotations } from '../sync/journal';
 import { LIVE_AUDIO_FLUSH_THRESHOLD, liveV2FlushThreshold, pullLiveAudio, pushLiveAudio, pushMobileRecordings, queueLiveAudio } from '../sync/mobile';
-import { clearMobileLibraryCache, deleteMobileRecording, finishMobileRecording, hiddenMobileRecordings, mobilePlaybackWindow, mobileRecordings, type MobileRecording } from '../sync/mobile-library';
+import { verifyMobilePrefix, clearMobileLibraryCache, deleteMobileRecording, finishMobileRecording, hiddenMobileRecordings, mobilePlaybackWindow, mobileRecordings, type MobileRecording } from '../sync/mobile-library';
 import { phoneWriter } from '../sync/phone-writer';
-import { deferredCheckpointKey, readNativeCheckpoint, type PhoneDelivery } from '../sync/native-recording-checkpoint';
+import { deferredCheckpointKey, phoneDelivery, readNativeCheckpoint } from '../sync/native-recording-checkpoint';
 import { ShieldCheck } from '@phosphor-icons/react';
 import { Button } from './ui';
 import { FeedbackNotice } from './FeedbackNotice';
@@ -52,6 +52,23 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
   const [vault, setVault] = useState<Vault>();
   const [liveAudio, setLiveAudio] = useState(false);
   const [liveAudioV2, setLiveAudioV2] = useState(false);
+  const [orderedVault, setOrderedVault] = useState('');
+  const [localOnlyVault, setLocalOnlyVault] = useState('');
+  function applyAudioSupport(id: string, remote: { liveAudio?: boolean; liveAudioV2?: boolean; orderedAudio?: boolean }) {
+    setOrderedVault(remote.orderedAudio ? id : '');
+    const v2 = remote.liveAudioV2 === true;
+    const supported = remote.liveAudio === true || v2;
+    setLiveAudio(supported);
+    setLiveAudioV2(v2);
+    setLocalOnlyVault(supported ? '' : id);
+    try {
+      localStorage.setItem('lingji:live-audio', supported ? id : '');
+      localStorage.setItem('lingji:live-audio-v2', v2 ? id : '');
+      const key = 'lingji:audio-local-only:' + id;
+      if (supported) localStorage.removeItem(key);
+      else localStorage.setItem(key, '1');
+    } catch { /* In-memory capabilities still apply when persistent storage is full. */ }
+  }
   const [liveIssue, setLiveIssue] = useState('');
   const activeLive = useRef({ id: '', uploaded: false, received: false, complete: false, finishedAt: 0 });
   const [liveStatus, setLiveStatus] = useState('');
@@ -80,15 +97,6 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
   const pending = useRef<AbortController | null>(null);
   const background = useRef<Promise<void> | null>(null);
   const archivePush = useRef<Promise<void> | null>(null);
-
-  useEffect(() => {
-    if (unlocked && liveAudio && vault) {
-      try {
-        localStorage.setItem('lingji:live-audio', vault.id);
-        localStorage.setItem('lingji:live-audio-v2', liveAudioV2 ? vault.id : '');
-      } catch {}
-    }
-  }, [unlocked, liveAudio, liveAudioV2, vault]);
 
   useEffect(() => {
     if (!vault || !unlocked || !secret.current) return;
@@ -212,8 +220,11 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
       signal.throwIfAborted();
       if (local) {
         try {
-          setLiveAudio(localStorage.getItem('lingji:live-audio') === local.vault.id);
-          setLiveAudioV2(localStorage.getItem('lingji:live-audio-v2') === local.vault.id);
+          const localOnly = localStorage.getItem('lingji:audio-local-only:' + local.vault.id) === '1';
+          setLocalOnlyVault(localOnly ? local.vault.id : '');
+          const live = !localOnly && localStorage.getItem('lingji:live-audio') === local.vault.id;
+          setLiveAudio(live);
+          setLiveAudioV2(live && localStorage.getItem('lingji:live-audio-v2') === local.vault.id);
         } catch {}
         await enter({ vault: local.vault, root: local.root.slice(), kit: local.kit }, signal);
       }
@@ -221,7 +232,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
         setReady(true);
         return;
       }
-      const getVault = () => api<{ vault: Vault | null; account?: Envelope; legacy: boolean; emptyUpgrade?: boolean; liveAudio?: boolean; liveAudioV2?: boolean }>('/private-sync/vault', 'GET', undefined, signal);
+      const getVault = () => api<{ vault: Vault | null; account?: Envelope; legacy: boolean; emptyUpgrade?: boolean; liveAudio?: boolean; liveAudioV2?: boolean; orderedAudio?: boolean }>('/private-sync/vault?uploads=1', 'GET', undefined, signal);
       let remote = await getVault();
       let cloud = remote.vault;
       signal.throwIfAborted();
@@ -255,9 +266,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
       }
       if (!cloud) return;
       signal.throwIfAborted();
-      setLiveAudio(remote.liveAudio === true || remote.liveAudioV2 === true);
-      setLiveAudioV2(remote.liveAudioV2 === true);
-      try { localStorage.setItem('lingji:live-audio', remote.liveAudio || remote.liveAudioV2 ? cloud.id : ''); } catch {}
+      applyAudioSupport(cloud.id, remote);
       setLegacyAccount(remote.legacy);
       setEmptyUpgrade(remote.emptyUpgrade === true);
       setVault(cloud);
@@ -436,11 +445,10 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
     if ((liveAudio && liveAudioV2) || !online || !vault || !unlocked) return;
     const controller = new AbortController();
     const probe = () => {
-      void api<{ vault: Vault | null; liveAudio?: boolean; liveAudioV2?: boolean }>('/private-sync/vault', 'GET', undefined, controller.signal)
+      void api<{ vault: Vault | null; liveAudio?: boolean; liveAudioV2?: boolean; orderedAudio?: boolean }>('/private-sync/vault?uploads=1', 'GET', undefined, controller.signal)
         .then(remote => {
           if (!controller.signal.aborted && remote.vault?.id === vault.id) {
-            setLiveAudio(remote.liveAudio === true || remote.liveAudioV2 === true);
-            if (remote.liveAudioV2) setLiveAudioV2(true);
+            applyAudioSupport(vault.id, remote);
           }
         }).catch(() => {});
     };
@@ -478,7 +486,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
       try {
         const [legacy, pushed, pulled] = await Promise.allSettled([
           pushLiveAudio(localVault, 'phone', signal),
-          liveAudioV2 ? pushLiveAudio(localVault, 'phone-v2', signal) : [],
+          liveAudioV2 ? pushLiveAudio(localVault, 'phone-v2', signal, false, orderedVault === localVault.id) : [],
           liveAudioV2 && capture.id && !capture.complete && (!capture.received || capture.finishedAt)
             ? pullLiveAudio(localVault, key, 'phone', signal, frame => {
               if (frame.kind === 'received' && frame.id === activeLive.current.id && !signal.aborted) {
@@ -514,9 +522,12 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
         if (signal.aborted) return;
         if (failure instanceof ApiError && failure.status === 401) sessionExpired();
         networkFailure = failure instanceof ApiError && failure.status === 0;
-        retryAt = Date.now() + (failure instanceof ApiError && failure.status === 429
+        const conflict = failure instanceof ApiError && failure.status === 409 &&
+          ['sync_upload_out_of_order', 'sync_operation_conflict'].includes(failure.code);
+        retryAt = Date.now() + (conflict ? 60_000 : failure instanceof ApiError && failure.status === 429
           ? 15_000 : Math.min(8000, 1000 * 2 ** Math.min(failures++, 3)));
-        setLiveIssue(failure instanceof ApiError && failure.status === 413
+        setLiveIssue(conflict ? '同步进度冲突，已保留手机录音。请检查同步服务版本和资料库备份'
+          : failure instanceof ApiError && failure.status === 413
           ? '云空间已满，录音将保存在手机'
           : failure instanceof ApiError && failure.status === 401 ? '登录已过期，录音将保存在手机' : '音频待同步 · 自动重试');
       } finally {
@@ -543,7 +554,7 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
       removeEventListener('lingji:network-changed', onNetworkChange);
       document.removeEventListener('visibilitychange', wakeup);
     };
-  }, [ready, online, unlocked, vault, liveAudio, liveAudioV2, recording]);
+  }, [ready, online, unlocked, vault, liveAudio, liveAudioV2, orderedVault, recording]);
 
   function upgradeAccount(event: FormEvent<HTMLFormElement>, replaceEmpty = false) {
     event.preventDefault();
@@ -646,14 +657,19 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
   const directSupported = /\bLingJi-(?:Android|iOS)\b/.test(navigator.userAgent) && typeof RTCPeerConnection === 'function';
   const holdForDirect = directSupported && preferDirect;
   const iosShell = /\bLingJi-iOS\//.test(navigator.userAgent);
-  const delivery: PhoneDelivery = holdForDirect ? (legacyLive ? 'held-legacy' : 'held')
-    : legacyLive ? 'legacy' : !online || liveAudio || !ready ? 'live' : 'local';
+  const delivery = phoneDelivery(holdForDirect, legacyLive, liveAudio, online, ready, localOnlyVault === vault?.id);
   // QuickMobileRecording captures the callbacks from the render that starts this recording.
   let writer: ReturnType<typeof phoneWriter> | undefined;
   const recorder = vault && unlocked && !legacyAccount ? <QuickMobileRecording key={vault.id} vaultId={vault.id} lockedSave={lockedSave} delivery={delivery}
     visible={mobilePage === 'record'}
     showRecorder={() => { setMobilePage('record'); window.scrollTo(0, 0); }}
-    status={holdForDirect ? '结束后可选择发送到电脑' : !online ? '离线保存，回网自动同步' : !liveAudio ? '录音保存在本机' : liveIssue || (activeLive.current.id ? liveStatus : '') || mobileStatus}
+    status={holdForDirect ? '结束后可选择发送到电脑' : delivery === 'local' ? '录音保存在本机' : !online ? '离线保存，回网自动同步' : liveIssue || (activeLive.current.id ? liveStatus : '') || mobileStatus}
+    verifyPrefix={async (id, count, samples, signal) => {
+      if (!secret.current) throw new Error('资料库未解锁');
+      const key = secret.current.slice();
+      try { return await verifyMobilePrefix(vault, key, id, count, samples, signal); }
+      finally { key.fill(0); }
+    }}
     append={async (entry, sequence, offset, frames, route = delivery) => {
       if (!secret.current) throw new Error('资料库未解锁');
       const key = secret.current.slice();
@@ -749,7 +765,8 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
           setPreferDirect(enabled);
           setError(previous => previous === errorMessage ? '' : previous);
         },
-        send: entry => <MobileDirectSend vault={vault} secret={secret} entry={entry} online={online}/>,
+        send: entry => <MobileDirectSend vault={vault} secret={secret} entry={entry} online={online}
+          cloud={localOnlyVault === vault.id ? 'none' : legacyLive ? 'legacy' : 'v2'}/>,
       } : undefined} copies={copies} saved={phoneCopies}
       syncProgress={activeLive.current.id ? { id: activeLive.current.id, status: online ? liveIssue || liveStatus : '离线，联网后继续同步' } : undefined} hidden={hidden} recorder={recorder} account={account}
       read={readMobileMeeting} saveAnnotations={saveMobileAnnotations} play={playMobileRecording}

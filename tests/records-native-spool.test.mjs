@@ -250,7 +250,9 @@ test('dual-source SQLite native packets each commit the durable source and lease
       await service.idle();
     }
   } finally { unsubscribe(); trace.mock.restore(); }
-  assert.equal(writes, 8);
+  // Four rounds, each durably committed before the next. Concurrent sources
+  // can share a transaction when their linked audio is ready together.
+  assert.ok(writes >= 4 && writes <= 8);
   const current = await repo.get(record.id);
   assert.equal(current.chunks.length, 8);
   for (const binding of bindings) {
@@ -300,3 +302,63 @@ test('SQLite abort after native checkpoint rolls back lease and source, then rep
   assert.equal((await repo.get(id)).watermark, 0);
   assert.equal((await repo.get(record.id)).chunks.length, 1);
 }));
+
+test('dual native commit isolates a bad lease, rolls back both on COMMIT failure and publishes in cursor order',async t=>{
+  const {DatabaseSync}=await import('node:sqlite'),{mkdtemp,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os'),{join}=await import('node:path');
+  const {createRepository}=await import('../services/records/src/repository.mjs');
+  const root=await mkdtemp(join(tmpdir(),'native-atomic-pair-')),repo=await createRepository({root,databaseUrl:''});
+  t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});
+  const record=createRecord('paired'),sources=[addSource(record,{kind:'microphone'}),addSource(record,{kind:'display'})];
+  const leaseIds=sources.map(source=>'native-capture:'+source.id);
+  await repo.insert(record);
+  for (const id of leaseIds) await repo.insert({id,recordId:record.id,kind:'native-capture',owner:record.owner,watermark:-1});
+  const notify=[],exec=DatabaseSync.prototype.exec,write=repo.putAudio.bind(repo);
+  const off=repo.subscribeChanges(ids=>notify.push(ids),{all:true});t.after(off);
+  let commits=0,failCommit=false;
+  t.mock.method(DatabaseSync.prototype,'exec',function(sql){
+    if(sql==='BEGIN IMMEDIATE')commits++;
+    if(sql==='COMMIT'&&failCommit&&this.isTransaction){
+      const active=this.prepare("SELECT count(*) AS n FROM record_collections WHERE field='chunks'").get().n;
+      if(active===2)throw new Error('injected COMMIT failure');
+    }
+    return exec.call(this,sql);
+  });
+  // Release pre-synced objects on the same microtask, independent of disk timing.
+  async function pair(sequence,failLease) {
+    const ready=Promise.withResolvers();let count=0;
+    repo.putAudio=async(...args)=>{const object=await write(...args);if(++count===2)ready.resolve();await ready.promise;return object;};
+    return Promise.allSettled(sources.map((source,i)=>{
+      const pcm=Buffer.alloc(32000,i+1+sequence*2);
+      return repo.ingestAudio(record.owner,record.id,{sourceId:source.id,epoch:source.epoch,sessionId:source.sessionId,
+        sequence,sampleOffset:16000*sequence,sampleCount:16000,sampleRate:16000,digest:digest(pcm)},pcm,
+        {id:leaseIds[i],advance(lease){if(i===failLease)throw new Error('lease rejected');lease.watermark=sequence;}});
+    }));
+  }
+  failCommit=true;
+  const failed=await pair(0);
+  assert.equal(commits,1);
+  assert.ok(failed.every(result=>result.status==='rejected'&&/injected COMMIT/.test(result.reason.message)));
+  assert.equal((await repo.get(record.id)).chunks.length,0);
+  for (const id of leaseIds)assert.equal((await repo.get(id)).watermark,-1);
+  assert.deepEqual(notify,[]);
+  failCommit=false;
+  const ok=await pair(0);
+  assert.equal(commits,2);
+  assert.ok(ok.every(result=>result.status==='fulfilled'&&result.value.durable&&result.value.watermark===0));
+  const events=(await repo.eventsAfter(record.id,record.cursor)).events;
+  assert.equal(events.length,2);
+  assert.equal(events[1].delta.baseCursor,events[0].cursor);
+  assert.deepEqual(notify,events.map(event=>[record.id,'native-capture:'+event.payload.sourceId]));
+  assert.equal((await repo.get(record.id)).chunks.length,2);
+  for(const id of leaseIds)assert.equal((await repo.get(id)).watermark,0);
+  notify.length=0;
+  const mixed=await pair(1,0);
+  assert.equal(commits,3);
+  assert.equal(mixed[0].reason.message,'lease rejected');
+  assert.equal(mixed[1].value.watermark,1);
+  assert.deepEqual(notify,[[record.id,leaseIds[1]]]);
+  assert.equal((await repo.get(leaseIds[0])).watermark,0);
+  assert.equal((await repo.get(leaseIds[1])).watermark,1);
+  assert.equal((await repo.get(record.id)).chunks.length,3);
+});

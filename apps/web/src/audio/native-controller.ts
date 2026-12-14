@@ -9,6 +9,14 @@ import { pcmSignal, signalMessage, type CaptureSignal } from './signal';
 import { startNativeStream, startNativeDirect, restoreNativeDirect, controlNativeRecord, stoppedNativeManifest, setNativeKind, nativeAudioDirect } from './native-runtime';
 import type { NativeStream } from './native-stream';
 
+function waitingForApplication(signal: CaptureSignal, seconds: number) {
+  signal.rms = 0;
+  signal.status = seconds >= 5 ? 'silent' : 'checking';
+  signal.message = seconds >= 5
+    ? '连续 5 秒未收到可归属到所选应用的声音。请播放会议声音，若仍无声请重新选择应用。未切换到系统音频。'
+    : '正在等待所选应用播放声音，其他应用的声音不会接入。';
+}
+
 export class NativeCaptureController {
   sources: Source[] = []; active = false;
   nativeManifests: NativeManifest[] = [];
@@ -40,6 +48,8 @@ export class NativeCaptureController {
     let resolveSource!: (source: Source) => void, rejectSource!: (error: unknown) => void;
     const ready = new Promise<Source>((resolve, reject) => { resolveSource = resolve; rejectSource = reject; });
     void ready.catch(() => {});
+    const application = kind === 'display' && deviceId.startsWith('app:');
+    let lastSound = performance.now(), waiting = false;
     let quiet = 0, dropped = false, persistenceFailed = false, failure: Error | undefined;
     const stream = await startNativeStream(kind, deviceId, async packet => {
       const source = await ready;
@@ -49,8 +59,11 @@ export class NativeCaptureController {
       if (signal) {
         signal.rms = rms; signal.seconds = Math.max(signal.seconds, (packet.sampleOffset + packet.buffer.byteLength / 2) / 16000); quiet = rms >= 0.0005 ? 0 : quiet + seconds;
         Object.assign(signal, signalMessage(signal, quiet, false, 'running'));
-        if (kind === 'display' && quiet >= 5) signal.message = '连续 5 秒没有收到系统播放声音，请播放会议声音并检查系统音频权限。';
-        this.args[1](rms); this.report();
+        if (application) {
+          if (!waiting && signal.status === 'audible') lastSound = performance.now();
+          else waitingForApplication(signal, Math.max(quiet, (performance.now() - lastSound) / 1000));
+        } else if (kind === 'display' && quiet >= 5) signal.message = '连续 5 秒没有收到系统播放声音，请播放会议声音并检查系统音频权限。';
+        this.args[1](signal.rms); this.report();
       }
       try {
         const chunk = await makeChunk(source.id, source.epoch, packet.sequence, packet.sampleOffset, packet.buffer, source.sessionId);
@@ -73,12 +86,18 @@ export class NativeCaptureController {
       const signal = this.streams.get(kind)?.signal;
       if (!signal) return;
       signal.seconds = Math.max(signal.seconds, progress.sampleEnd / 16000);
+      if (application) {
+        waiting = progress.applicationWaiting === true;
+        const elapsed = (performance.now() - lastSound) / 1000;
+        if (waiting || elapsed >= 5) waitingForApplication(signal, Math.max(quiet, elapsed));
+      }
       this.report();
     });
     try {
       const source = await api<Source>(`/records/${recordId}/sources`, 'POST', { kind, label: stream.label });
       if (failure) throw failure;
       const signal: CaptureSignal = { sourceId: source.id, kind, label: source.label, rms: 0, seconds: 0, status: 'checking', message: '原生音源已接入，正在检查声音' };
+      if (application) { signal.application = true; lastSound = performance.now(); waitingForApplication(signal, 0); }
       // The closure flag also prevents a hash/persistNativeChunk finishing after microphone disconnect.
       const entry = { stream, source, signal, get dropped() { return dropped; }, set dropped(value: boolean) { dropped = value; } };
       this.streams.set(kind, entry); this.sources.push(source); this.active = true; resolveSource(source); this.report(); return source;
@@ -115,16 +134,33 @@ export class NativeCaptureController {
       if (!this.active) this.args[4]();
       if (error) this.args[2](error, this.active);
     };
+    const application = kind === 'display' && (selected.startsWith('app:') || existing?.label.startsWith('应用声音 · '));
+    let lastSound = performance.now(), lastEnd = 0, audibleEnd = 0;
     const onProgress = (progress: DirectProgress) => {
       const signal = this.streams.get(kind)?.signal; if (!signal) return;
       signal.rms = progress.rms; signal.seconds = progress.sampleEnd / 16000;
       Object.assign(signal, signalMessage(signal, progress.quietSeconds, false, 'running'));
-      this.args[1](progress.rms); this.report();
+      if (application || typeof progress.applicationWaiting === 'boolean') {
+        signal.application = true;
+        const now = performance.now();
+        if (progress.sampleEnd > lastEnd && !progress.applicationWaiting && signal.status === 'audible') {
+          lastSound = now;
+          audibleEnd = progress.sampleEnd;
+        }
+        const quiet = Math.max(progress.quietSeconds, (now - lastSound) / 1000);
+        if (progress.applicationWaiting || signal.status !== 'audible' || quiet >= 5 || !audibleEnd || audibleEnd !== progress.sampleEnd) {
+          audibleEnd = 0;
+          waitingForApplication(signal, quiet);
+        }
+        lastEnd = progress.sampleEnd;
+      }
+      this.args[1](signal.rms); this.report();
     };
     const stream = existing ? restoreNativeDirect(existing, onError, onProgress) : await startNativeDirect(recordId, kind, selected, onError, onProgress);
     if (kind === 'microphone' && !this.microphoneEnabled) { await stream.stop(); this.retainManifest(stream); throw new Error('已取消麦克风接入'); }
     const source = stream.source;
     const signal: CaptureSignal = { sourceId: source.id, kind, label: source.label, rms: 0, seconds: 0, status: 'checking', message: '正在确认音源' };
+    if (application) { signal.application = true; lastSound = performance.now(); waitingForApplication(signal, 0); }
     this.streams.set(kind, { stream, source, signal, dropped: false }); this.sources.push(source); this.active = true; this.report(); return source;
   }
   async disconnect(kind: CaptureKind) {

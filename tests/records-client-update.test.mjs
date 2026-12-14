@@ -298,3 +298,15 @@ test('release notes stay concise and exclude validation commentary',()=>{
 test('release change whitelist excludes validation and boundary commentary',()=>{
  assert.deepEqual(updateReleaseItems('## 更新内容\n- 新增多个 Skill。\n- 本轮验证 931 项通过，真实租户尚待验收。\n- 当前仅完成本地检查。\n- 修复私有仓库安装。'),['新增多个 Skill','修复私有仓库安装']);
 });
+
+
+test('an obsolete queue read cannot refresh the native update gate', async () => {
+  const h = engineFixture();
+  let live = true;
+  const pending = h.engine.activityChanged(() => live);
+  live = false;
+  await pending;
+  assert.deepEqual(h.order, ['queue']);
+  await h.engine.activityChanged();
+  assert.deepEqual(h.order, ['queue','queue','update_activity']);
+});

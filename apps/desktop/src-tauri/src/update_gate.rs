@@ -50,13 +50,16 @@ pub struct InstallPermit {
 }
 
 impl Gate {
-    pub fn report(&self, activity: Activity) {
+    pub fn report(&self, activity: Activity) -> bool {
         let mut state = self.0.lock().unwrap();
-        if state.activity != activity {
+        let changed = state.activity != activity;
+        let stale = state.reported.is_none_or(|time| time.elapsed() > Duration::from_secs(4));
+        if changed {
             state.generation += 1;
         }
         state.activity = activity;
         state.reported = Some(Instant::now());
+        changed || stale
     }
     pub fn capture(&self) -> Result<CapturePermit, String> {
         let mut state = self.0.lock().unwrap();
@@ -161,6 +164,17 @@ mod tests {
             authenticated: true,
             ..Default::default()
         }
+    }
+    #[test]
+    fn repeated_idle_reports_renew_the_gate_without_waking_the_menu() {
+        let gate = Gate::default();
+        assert!(gate.report(idle()));
+        assert!(!gate.report(idle()));
+        gate.0.lock().unwrap().reported = Some(Instant::now() - Duration::from_secs(5));
+        assert!(gate.install(false).is_err());
+        assert!(gate.report(idle()));
+        assert!(gate.report(Activity { queue_busy: true, ..idle() }));
+        assert!(gate.install(false).is_err());
     }
     #[test]
     fn rejects_every_unsafe_state_and_stale_renderer() {

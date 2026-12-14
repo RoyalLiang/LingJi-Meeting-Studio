@@ -568,3 +568,39 @@ test('a fatal retention failure closes job handles even if closing the parent re
   assert.equal(kernel.resources().handles,0);
   await assert.rejects(runtime.list('owner'),{code:'agent_runtime_closed'});
 });
+
+for(const mode of ['cancel','revoke'])test('SIGKILL restart after 17-shard '+mode+' never replays inference or leaks revoked context', {timeout:18000},async t=>{
+  const f=await fixture(t),records=[...f.records];
+  while(records.length<17) {
+    const next={...records[0],id:randomUUID()};await f.repo.insert(next);records.push(next);
+  }
+  const child=spawn(process.execPath,['--input-type=module','--eval',`
+    import {createMeetingAgentRuntime} from './services/records/src/meeting-agent.mjs';
+    import {createRepository} from './services/records/src/repository.mjs';
+    import {createModels} from '@earendil-works/pi-ai/models';
+    import {fauxProvider} from '@earendil-works/pi-ai/providers/faux';
+    const repo=await createRepository({root:process.env.ROOT,databaseUrl:''});
+    const provider=${provider.toString()},model=${JSON.stringify(model)},entered=Promise.withResolvers();
+    const p=provider(Array.from({length:17},()=>async()=>{entered.resolve();await new Promise(()=>{});}));
+    const runtime=await createMeetingAgentRuntime({repo,...p,retentionPollMs:20});
+    const input=${JSON.stringify(request(records))},task=await runtime.request('owner',input);
+    await entered.promise;
+    if(process.env.MODE==='cancel')await runtime.cancel('owner',task.id);
+    else await repo.change(input.recordIds[0],r=>{r.deleted=true;});
+    setInterval(()=>{},60000);
+    process.send({id:task.id,status:(await runtime.get('owner',task.id)).status});
+  `],{env:{ROOT:f.root,MODE:mode,PATH:process.env.PATH,TMPDIR:tmpdir()},stdio:['ignore','ignore','inherit','ipc']});
+  try {
+    const [before]=await once(child,'message',{signal:AbortSignal.timeout(10000)});
+    assert.equal(before.status,mode==='cancel'?'cancelling':'blocked');
+    assert.equal((await piFiles(f.root)).length,18);
+    const exit=once(child,'exit');child.kill('SIGKILL');assert.equal((await exit)[1],'SIGKILL');
+    const p=provider(),runtime=await f.open({...p,retentionPollMs:20});
+    assert.equal((await settled(runtime,before.id)).status,mode==='cancel'?'cancelled':'blocked');
+    if(mode==='cancel')await f.repo.change(records[0].id,r=>{r.deleted=true;});
+    await waitUntil(async()=>(await piFiles(f.root)).length===0);
+    const hidden=await runtime.get('owner',before.id);
+    assert.equal(hidden.status,'blocked');assert.equal(hidden.prompt,'');assert.deepEqual(hidden.sources,[]);
+    assert.equal(p.fake.state.callCount,0);
+  }finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}
+});

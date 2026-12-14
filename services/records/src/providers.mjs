@@ -24,11 +24,18 @@ import { DomainError, requireThat, validateMinutes } from '../../../packages/rec
 
 import { realtimeConfigured, realtimeEnabled } from './realtime-minutes.mjs';
 
+const fixtureProvider = env => env.RECORD_PROVIDER === 'fixture' && env.NODE_ENV !== 'production';
 export function providerStatus(input = process.env) {
   const env = normalizeConfig(input);
   const asr = env.MINUTES_MODE === 'doubao-audio-only' ? doubaoAudioConfigured(env) : env.ASR_PROVIDER === 'doubao' ? configured(env.DOUBAO_API_KEY) : env.ASR_PROVIDER === 'sensevoice-local' ? localAsrConfigured(input) : env.ASR_PROVIDER === 'funasr' ? funasrConfigured(env) : env.ASR_PROVIDER === 'deepgram' ? configured(env.DEEPGRAM_API_KEY) : Boolean(env.ASR_API_URL && configured(env.ASR_API_KEY));
+  return { ...providerFeatures(env), asr };
+}
+
+// Callers already holding a normalized config can query non-ASR features
+// inside a transaction without probing the local model directory.
+export function providerFeatures(env) {
   const translation = translationConnection(env);
-  return { translation: Boolean(translation.url && configured(translation.key) && translation.model), asr, asrProvider: env.MINUTES_MODE === 'doubao-audio-only' ? 'doubao-audio-only' : env.ASR_PROVIDER, minutesMode: env.MINUTES_MODE, textMinutes: Boolean(env.LLM_API_URL && configured(env.LLM_API_KEY) && env.LLM_MODEL), minutes: realtimeEnabled(env) ? realtimeConfigured(env) : doubaoAudioEnabled(env) ? doubaoAudioConfigured(env) : Boolean(env.LLM_API_URL && configured(env.LLM_API_KEY) && env.LLM_MODEL), fixture: env.RECORD_PROVIDER === 'fixture' && env.NODE_ENV !== 'production' };
+  return { translation: Boolean(translation.url && configured(translation.key) && translation.model), asrProvider: env.MINUTES_MODE === 'doubao-audio-only' ? 'doubao-audio-only' : env.ASR_PROVIDER, minutesMode: env.MINUTES_MODE, textMinutes: Boolean(env.LLM_API_URL && configured(env.LLM_API_KEY) && env.LLM_MODEL), minutes: realtimeEnabled(env) ? realtimeConfigured(env) : doubaoAudioEnabled(env) ? doubaoAudioConfigured(env) : Boolean(env.LLM_API_URL && configured(env.LLM_API_KEY) && env.LLM_MODEL), fixture: fixtureProvider(env) };
 }
 
 async function checkedFetch(url, options, timeout = 45000) {
@@ -41,7 +48,7 @@ async function checkedFetch(url, options, timeout = 45000) {
   return JSON.parse(text);
 }
 export async function transcribe(bytes, record, chunk, env = process.env) {
-  if (providerStatus(env).fixture) return '开发测试音频片段，请勿作为真实识别结果。';
+  if (fixtureProvider(env)) return '开发测试音频片段，请勿作为真实识别结果。';
   env = normalizeConfig(env);
   if (env.MINUTES_MODE === 'doubao-audio-only') {
     requireThat(record.realtimeAudioConsent, 'realtime_audio_consent_required', 403);
@@ -88,7 +95,7 @@ export async function generateMinutes(job, env = process.env, options = {}) {
   }
   env = minutesRoleConfig(job, env);
 
-  if (providerStatus(env).fixture) return { title: '开发测试纪要', sections: [{ heading: '测试摘要', items: job.summaries ? job.summaries.flatMap(summary=>summary.sections.flatMap(section=>section.items)).slice(0,8) : job.snapshot.filter(s=>!s.contextOnly).slice(0, 8).map(s => ({ text: s.text, evidence: [{ segmentId: s.id, revision: s.revision }] })) }], actions: [] };
+  if (fixtureProvider(env)) return { title: '开发测试纪要', sections: [{ heading: '测试摘要', items: job.summaries ? job.summaries.flatMap(summary=>summary.sections.flatMap(section=>section.items)).slice(0,8) : job.snapshot.filter(s=>!s.contextOnly).slice(0, 8).map(s => ({ text: s.text, evidence: [{ segmentId: s.id, revision: s.revision }] })) }], actions: [] };
   const wire=compactMinutesPayload(job);
   wire.payload=await withMinutesVocabulary(wire.payload,job);
   requireThat(JSON.stringify(wire.payload).length < 180000, 'transcript_exceeds_model_budget', 422);

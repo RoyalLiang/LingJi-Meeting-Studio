@@ -26,6 +26,7 @@ public final class MeetingCaptureService extends Service {
     private static final int RATE = 16000;
     private static final int SAMPLES = RATE / 4;
     static Consumer<String> messages;
+    private java.lang.ref.WeakReference<Consumer<String>> recipient;
     private static volatile MeetingCaptureService active;
     // Android can destroy the Service while its worker still owns AudioRecord
     // or is syncing the last encrypted frame. Only that worker clears this flag.
@@ -35,8 +36,11 @@ public final class MeetingCaptureService extends Service {
     private final byte[] bytes = new byte[SAMPLES * 2];
     private long sent;
     private static String authorized;
+    private static boolean authorizationIssued;
     private static long generation;
     private long session;
+    private Object binding;
+    private long nextAccessCheck;
     private boolean opening;
     private String captureId, owner;
     private NativeMicrophone recording;
@@ -44,15 +48,16 @@ public final class MeetingCaptureService extends Service {
     private int latestStart;
 
     static synchronized boolean authorize(String id) {
-        if (active != null || monitoring) return false;
+        if (authorizationIssued || active != null || monitoring) return false;
         generation++;
+        authorizationIssued = true;
         authorized = id;
         return true;
     }
 
     static synchronized boolean keepRecording() {
         return active != null && active.running && (active.writer != null || active.opening)
-            && active.captureId != null && active.captureId.equals(authorized);
+            && active.captureId != null && accepts(active.captureId, active.session);
     }
 
     static boolean monitoring() { return monitoring; }
@@ -70,11 +75,12 @@ public final class MeetingCaptureService extends Service {
     static synchronized long generation() { return generation; }
 
     static synchronized boolean accepts(String id, long token) {
-        return token != 0 && token == generation && java.util.Objects.equals(authorized, id);
+        return authorizationIssued && token != 0 && token == generation && java.util.Objects.equals(authorized, id);
     }
 
     static synchronized boolean revoke(String id) {
-        if (!java.util.Objects.equals(id, authorized)) return false;
+        if (!authorizationIssued || !java.util.Objects.equals(id, authorized)) return false;
+        authorizationIssued = false;
         authorized = null;
         generation++;
         return active != null && active.opening;
@@ -83,14 +89,14 @@ public final class MeetingCaptureService extends Service {
     private boolean openMeeting() throws IOException {
         if (owner == null || NativeMicrophone.findMeeting(this, owner) != null) throw new IOException("Recover previous meeting first");
         synchronized (MeetingCaptureService.class) {
-            if (!running || !accepts(captureId, session) || !MeetingCallListener.connected()) return false;
+            if (!running || !accepts(captureId, session) || !MeetingCallListener.connected(binding)) return false;
             opening = true;
         }
         // Publication may block on storage. While it is outstanding,
         // cancellation must keep the recovery handle even if stat says ENOENT.
         try {
             writer = RecordingService.openMeeting(recording);
-            return running && !finishing && accepts(captureId, session) && MeetingCallListener.connected();
+            return running && !finishing && accepts(captureId, session) && stillConnected();
         } finally {
             synchronized (MeetingCaptureService.class) { opening = false; }
         }
@@ -114,7 +120,7 @@ public final class MeetingCaptureService extends Service {
 
     static void finish() {
         if (active != null) active.finishing = true;
-        else send("system-audio-ended");
+        else if (messages != null) messages.accept("system-audio-ended");
     }
 
     // A user can stop a detached meeting without reopening the WebView.
@@ -122,7 +128,8 @@ public final class MeetingCaptureService extends Service {
     Intent stopIntent() {
         if (captureId == null || writer == null) return null;
         return new Intent(this, MeetingCaptureService.class)
-            .setAction("com.rookiehouse.lingji.STOP_MEETING." + captureId)
+            .setAction("com.rookiehouse.lingji.STOP_MEETING." + captureId + "." + session)
+            .putExtra("generation", session)
             .putExtra("stopMeeting", captureId);
     }
 
@@ -141,7 +148,8 @@ public final class MeetingCaptureService extends Service {
         latestStart = startId;
         if (intent != null && intent.hasExtra("stopMeeting")) {
             if (!running) stopSelf(startId);
-            else if (captureId != null && captureId.equals(intent.getStringExtra("stopMeeting"))) finishing = true;
+            else if (captureId != null && captureId.equals(intent.getStringExtra("stopMeeting"))
+                    && session == intent.getLongExtra("generation", 0)) finishing = true;
             return START_NOT_STICKY;
         }
         if (running) return START_NOT_STICKY;
@@ -151,11 +159,13 @@ public final class MeetingCaptureService extends Service {
             stopSelf(startId);
             return START_NOT_STICKY;
         }
+        recipient = new java.lang.ref.WeakReference<>(messages);
         try {
             android.app.Notification notice = RecordingService.notification(this, false, 0, "等待会议通话");
             if (Build.VERSION.SDK_INT >= 30) startForeground(2, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             else startForeground(2, notice);
         } catch (RuntimeException denied) {
+            if (accepts(captureId, session)) revoke(captureId);
             send("system-audio-error:请回到聆记并允许麦克风权限后重试");
             stopSelf(startId);
             return START_NOT_STICKY;
@@ -178,6 +188,17 @@ public final class MeetingCaptureService extends Service {
         return MeetingCallListener.inMeeting() && audio.getMode() == AudioManager.MODE_IN_COMMUNICATION;
     }
 
+    // Android can revoke listener access without first notifying the app.
+    // Recheck on the worker, never on each audio sample or under a class lock.
+    private boolean stillConnected() {
+        if (!MeetingCallListener.connected(binding)) return false;
+        long now = SystemClock.elapsedRealtime();
+        if (now < nextAccessCheck) return true;
+        if (!MeetingCallListener.accessGranted(this)) return false;
+        nextAccessCheck = now + 1000;
+        return MeetingCallListener.connected(binding);
+    }
+
     private void monitor() {
         int calls = 0;
         try {
@@ -192,17 +213,23 @@ public final class MeetingCaptureService extends Service {
                 }
             }
             if (!awaitConnection()) return;
-            main.post(() -> { if (running) send("system-audio-armed"); });
-            while (running && !finishing && calls < 4) {
-                if (!MeetingCallListener.connected()) {
+            main.post(() -> { if (running && accepts(captureId, session) && MeetingCallListener.connected()) send("system-audio-armed"); });
+            while (running && !finishing && accepts(captureId, session)) {
+                if (!MeetingCallListener.connected(binding)) {
                     calls = 0;
                     if (!awaitConnection()) return;
                 }
+                if (!stillConnected()) break;
                 calls = inMeeting(audio) ? calls + 1 : 0;
                 SystemClock.sleep(250);
+                if (calls >= 4) {
+                    if (!MeetingCallListener.connected(binding) || !inMeeting(audio)) { calls = 0; continue; }
+                    nextAccessCheck = 0;
+                    if (stillConnected() && running && !finishing && accepts(captureId, session)) capture(audio);
+                    break;
+                }
             }
-            if (running && !finishing && accepts(captureId, session) && MeetingCallListener.connected()) capture(audio);
-            if (running && !MeetingCallListener.connected()) report("system-audio-error:通话通知连接中断，已停止录音，请检查授权");
+            if (running && !finishing && !stillConnected()) report("system-audio-error:通话通知连接中断，已停止录音，请检查授权");
         } catch (IOException | RuntimeException failure) {
             if (running) {
                 if (captureId != null && lowSpace(getNoBackupFilesDir().getUsableSpace())) {
@@ -222,13 +249,16 @@ public final class MeetingCaptureService extends Service {
     }
 
     private boolean awaitConnection() {
+        nextAccessCheck = 0;
         for (int attempt = 0; attempt < 2 && running && !finishing && accepts(captureId, session); attempt++) {
-            if (MeetingCallListener.connected()) return true;
+            binding = MeetingCallListener.binding();
+            if (binding != null && stillConnected()) return true;
             MeetingCallListener.reconnect(this);
             for (int i = 0; i < 10 && running && !finishing && !MeetingCallListener.connected(); i++) SystemClock.sleep(250);
         }
         if (!running || finishing || !accepts(captureId, session)) return false;
-        if (MeetingCallListener.connected()) return true;
+        binding = MeetingCallListener.binding();
+        if (binding != null && stillConnected()) return true;
         report("system-audio-error:通话通知检测尚未连接，请检查授权后重试");
         return false;
     }
@@ -276,7 +306,7 @@ public final class MeetingCaptureService extends Service {
         boolean started = false, warned = false, micPaused = false;
         long endedAt = 0;
         try {
-            if (!running) return;
+            if (!running || finishing || !stillConnected()) return;
             if (NoiseSuppressor.isAvailable()) {
                 try {
                     noise = NoiseSuppressor.create(recorder.getAudioSessionId());
@@ -285,7 +315,8 @@ public final class MeetingCaptureService extends Service {
             }
             recorder.startRecording();
             if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Cannot start meeting microphone");
-            while (running && !finishing && (recording == null || !recording.ending) && MeetingCallListener.connected()) {
+            while (running && !finishing && (recording == null || !recording.ending)
+                    && accepts(captureId, session) && stillConnected()) {
                 if (paused && writer != null) {
                     if (!micPaused) {
                         recorder.stop();
@@ -312,7 +343,7 @@ public final class MeetingCaptureService extends Service {
                     if (count <= 0) throw new IllegalStateException("Audio read interrupted");
                     size += count;
                 }
-                if (!running || finishing || recording != null && recording.ending || !MeetingCallListener.connected()) break;
+                if (!running || finishing || recording != null && recording.ending || !accepts(captureId, session) || !stillConnected()) break;
                 if (spool != null) drain(spool);
                 if (!inMeeting(audio)) {
                     long now = SystemClock.elapsedRealtime();
@@ -395,8 +426,10 @@ public final class MeetingCaptureService extends Service {
 
     private void report(String message) { main.post(() -> { if (running) send(message); }); }
 
-    private static void send(String message) {
-        if (messages != null) messages.accept(message);
+    private void send(String message) {
+        // The page that happens to be visible now may own a different vault.
+        // Never deliver a previous meeting's frames or terminal events to it.
+        if (messages != null && recipient != null && messages == recipient.get()) messages.accept(message);
     }
 
     @Override public void onDestroy() {

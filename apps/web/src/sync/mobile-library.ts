@@ -1,7 +1,7 @@
 import { hasPendingPhoneAudio } from './mobile';
 import { databaseOpener, storageError } from '../local-database.ts';
 import { derivePurposeKey, seal, sealBinary, unseal, unsealBinary, type BinaryEnvelope, type EncryptedOperation, type Envelope, type Vault } from './vault';
-import { unpackLocalMobilePcm, wavHeader, WAV_PCM_LIMIT, type PackedLocalMobilePcm } from './mobile-pcm';
+import { MOBILE_PCM_BYTES, unpackLocalMobilePcm, wavHeader, WAV_PCM_LIMIT, type PackedLocalMobilePcm } from './mobile-pcm';
 import type { NativeCheckpoint } from './native-recording-checkpoint';
 
 export type MobileRecording = {
@@ -77,6 +77,53 @@ export async function hasMobilePrefix(vaultId: string, id: string, count: number
   const db = await database();
   const range = IDBKeyRange.bound([vaultId, id, 0], [vaultId, id, count], false, true);
   return (await request(db.transaction('audio').objectStore('audio').count(range))) === count;
+}
+
+// Only a resumed recording pays this cost. A row count cannot distinguish
+// an intact prefix from corrupted ciphertext. Bound decrypted data to one
+// page, and keep the native recovery handle on cancellation or storage errors.
+export async function verifyMobilePrefix(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string,
+  count: number, samples: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(samples) || samples < 0 || samples * 2 > WAV_PCM_LIMIT ||
+      count !== Math.ceil(samples * 2 / MOBILE_PCM_BYTES)) return false;
+  if (!count) return true;
+  const db = await database();
+  const metadata = await request<EncryptedOperation | undefined>(
+    db.transaction('recordings').objectStore('recordings').get([vault.id, id]));
+  if (metadata) {
+    // Do not overwrite existing frames under a different vault key.
+    try {
+      const bytes = await unseal(root, vault, 'phone-recording/1', id, metadata);
+      bytes.fill(0);
+    } catch { throw new Error('无法验证资料库密钥或录音信息，请保留本机数据并重新解锁'); }
+  }
+  if (!await hasMobilePrefix(vault.id, id, count)) return false;
+  const key = await derivePurposeKey(root, vault, 'phone-pcm/2');
+  for (let first = 0; first < count; first += 16) {
+    signal?.throwIfAborted();
+    const end = Math.min(first + 16, count);
+    const range = IDBKeyRange.bound([vault.id, id, first], [vault.id, id, end], false, true);
+    const frames = await request<BinaryEnvelope[]>(db.transaction('audio').objectStore('audio').getAll(range, end - first));
+    if (frames.length !== end - first) return false;
+    const valid = await Promise.all(frames.map(async (envelope, i) => {
+      const sequence = first + i;
+      try {
+        const packet = await unsealBinary(root, vault, 'phone-pcm/2', id + ':' + sequence, envelope, key);
+        try {
+          const expected = Math.min(MOBILE_PCM_BYTES, samples * 2 - sequence * MOBILE_PCM_BYTES);
+          if (packet.length < 4 || packet[0] > 2 || new DataView(packet.buffer, packet.byteOffset).getUint16(1) !== expected) return false;
+          const pcm = await unpackLocalMobilePcm({ codec: packet[0] === 2 ? 'delta-gzip' : packet[0] ? 'gzip' : 'pcm',
+            length: expected, bytes: packet.subarray(3) });
+          pcm.fill(0);
+          return true;
+        } finally { packet.fill(0); }
+      } catch { return false; }
+    }));
+    signal?.throwIfAborted();
+    if (!valid.every(Boolean)) return false;
+  }
+  return true;
 }
 
 export async function appendRecordingFrames(vault: Vault, root: Uint8Array<ArrayBuffer>, entry: MobileRecording, sequence: number,

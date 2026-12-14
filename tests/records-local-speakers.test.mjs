@@ -641,3 +641,37 @@ test('a manual enrollment of a revised segment is distinct from an automatic sam
   await assert.rejects(library.revoke('owner','all',input.requestId,1),{code:'voiceprint_library_changed'});
   assert.equal((await library.list('owner','all')).entries.length,2);
 }));
+
+test('voiceprint lists, enrollment, settings and worker feature checks use no synchronous manifest I/O',async()=>fixture(async({root,repo,input})=>{
+  const {syncBuiltinESMExports}=await import('node:module');
+  const {default:fs}=await import('node:fs');
+  const {saveConfig,readConfig,publicConfig}=await import('../services/records/src/config.mjs');
+  const {providerFeatures}=await import('../services/records/src/providers.mjs');
+  const {migrateBundledAsr}=await import('../services/records/src/desktop-backend.mjs');
+  const library=voiceprints(repo,{infer:async()=>({embedding:vector(0)})}),manifest=join(root,'manifest.json');
+  const originals={existsSync:fs.existsSync,statSync:fs.statSync,readFileSync:fs.readFileSync},probes=[];
+  try {
+    for(const [name,original] of Object.entries(originals)) fs[name]=function(path,...args){
+      if(path===manifest) probes.push(name);
+      return original.call(this,path,...args);
+    };
+    syncBuiltinESMExports();
+    assert.equal((await library.list('owner','inbox')).available,true);
+    assert.equal((await library.list('owner','all')).available,true);
+    await library.enroll('owner','inbox',input);
+    const config=await readConfig(root,{LINGJI_LOCAL_ASR_DIR:root,ASR_PROVIDER:'sensevoice-local'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(providerFeatures(config).asrProvider,'sensevoice-local');
+    const env={LINGJI_LOCAL_ASR_DIR:root,ASR_PROVIDER:'funasr'};
+    assert.equal((await saveConfig(root,{ASR_PROVIDER:'funasr'},env)).LOCAL_ASR_AVAILABLE,true);
+    assert.equal(publicConfig(await readConfig(root,env,{probeLocal:true})).LOCAL_ASR_AVAILABLE,true);
+    assert.equal(await migrateBundledAsr(repo),true);
+    await writeFile(manifest,'{}');
+    assert.equal((await library.list('owner','all')).available,false);
+    await rm(manifest);
+    assert.equal((await library.list('owner','inbox')).available,false);
+    await writeFile(manifest,JSON.stringify({speakerModels:{model:LOCAL_SPEAKER_MODEL}}));
+    assert.equal((await library.list('owner','all')).available,true);
+    assert.deepEqual(probes,[]);
+  }finally{Object.assign(fs,originals);syncBuiltinESMExports();}
+}));

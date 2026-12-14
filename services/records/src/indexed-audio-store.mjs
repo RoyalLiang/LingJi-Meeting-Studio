@@ -51,6 +51,45 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
     } catch(error) {await client.query('ROLLBACK');throw error;} finally {client.release();}
   }
   const transaction=pool?pgTransaction:sqliteTransaction;
+  // Only native packets ready for the same recording in this microtask
+  // share the FULL commit. No timer, file I/O or user callback awaits in a
+  // transaction. A rejected lease cannot undo another valid source.
+  const readyNative = new Map();
+  function nativeTransaction(id,operation) {
+    const packet = {...Promise.withResolvers(),operation};
+    const ready = readyNative.get(id);
+    if (ready) ready.push(packet);
+    else {
+      const batch = [packet];
+      readyNative.set(id,batch);
+      queueMicrotask(()=>{
+        readyNative.delete(id);
+        try {
+          if (batch.length===1) return packet.resolve(sqliteTransaction(operation));
+          db.exec('BEGIN IMMEDIATE');
+          for (const entry of batch) {
+            db.exec('SAVEPOINT native_packet');
+            try { entry.value=synchronous(entry.operation); }
+            catch(error) {
+              entry.error=error;
+              db.exec('ROLLBACK TO native_packet');
+            }
+            db.exec('RELEASE native_packet');
+          }
+          db.exec('COMMIT');
+          for (const entry of batch) {
+            if ('error' in entry) entry.reject(entry.error);
+            else entry.resolve(entry.value);
+          }
+        } catch(error) {
+          try { if (db.isTransaction) db.exec('ROLLBACK'); }
+          catch (rollback) { error = new AggregateError([error,rollback],'native_transaction_rollback_failed'); }
+          for (const entry of batch) entry.reject(error);
+        }
+      });
+    }
+    return packet.promise;
+  }
   const raw=row=>pool?row.data:JSON.parse(row.data);
   const storedHeader=row=>pool?row?.data:sqliteStore.header(row?JSON.parse(row.data):null);
   function* getHeader(id,lock=false){return storedHeader((yield select(`SELECT data FROM ${pool?'record_aggregates':'aggregates'} WHERE id=$1${pool&&lock?' FOR UPDATE':''}`,[id]))[0]);}
@@ -125,7 +164,7 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
       const preview=await transaction((function*(){return yield* inspect(owned(yield* getHeader(id),owner),chunk);})(),true);
       if(!preview.accepted)return preview.result;
       const object=await putAudio(id,bytes);
-      const outcome=await transaction((function*(){
+      const commit = (function*(){
         const header=owned(yield* getHeader(id,true),owner);
         let result;
       const baseCursor=header.cursor,baseVersion=header.$version,counts={...header.$counts},offsets={...header.$offsets},cacheRows=[];
@@ -169,7 +208,8 @@ export async function createIndexedAudioStore({db,pool,sqliteStore,postgresStore
           yield* stats(header,summary);
         }
         return {header,result,lease,changed:Boolean(checked.accepted)};
-      })());
+      })();
+      const outcome = await (nativeCheckpoint && db ? nativeTransaction(id,commit) : transaction(commit));
       if(outcome.changed)committed(outcome.lease ? [outcome.header, outcome.lease] : [outcome.header],outcome.result);
       const result=outcome.result;
       return result;

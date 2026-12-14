@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { requireThat, digest } from '../../../packages/records/src/record.mjs';
 import { createSecretStore } from './integrations/secret-store.mjs';
 import { readConfig } from './config.mjs';
-import { LOCAL_SPEAKER_MODEL, localSpeakersConfigured, transcribeLocalAsr } from './local-asr.mjs';
+import { LOCAL_SPEAKER_MODEL, localAsrCapabilities, transcribeLocalAsr } from './local-asr.mjs';
 import { normalizedVoice, voiceSimilarity } from './local-speakers.mjs';
 
 const registries = new WeakMap(), uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -41,6 +41,7 @@ async function clipFor(repo, {record, segment}) {
   }
   requireThat(offset === end, 'voiceprint_audio_unavailable', 409); return pcm;
 }
+const speakersAvailable = async config => Boolean((await localAsrCapabilities(config)).speakers);
 export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
   if (registries.has(repo)) return registries.get(repo);
   let secrets;
@@ -58,7 +59,7 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
     return value;
   }
   async function embedding(owner, scope, input, source) {
-    const config = await readConfig(repo.root); requireThat(localSpeakersConfigured(config), 'voiceprint_unavailable', 503);
+    const config = await readConfig(repo.root); requireThat(await speakersAvailable(config), 'voiceprint_unavailable', 503);
     const pcm = await clipFor(repo, source ?? await ownedSegment(repo, owner, scope, input));
     const result = await infer(pcm, config, { metadata: true, embedding: true }), vector = normalizedVoice(result.embedding);
     requireThat(vector, 'voiceprint_unavailable', 503);
@@ -68,7 +69,7 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
   const globalId=voiceprintEntryId;
   const globalEntry=(bank,entry)=>({...publicEntry(entry),id:globalId(bank,entry),global:!entry.recognitionDisabled&&(bank.scope==='all'||entry.consentVersion===2)});
   const findGlobal=async(owner,id)=>{for(const bank of await banks(owner)){const entry=bank.entries.find(entry=>globalId(bank,entry)===id);if(entry)return {bank,entry};}return null;};
-  async function listGlobal(owner){const global=await vault(owner,'all',true),values=await banks(owner),config=await readConfig(repo.root);return {available:localSpeakersConfigured(config),revision:global.revision||0,disabledPeople:global.disabledPeople||[],deletedPeople:global.deletedPeople||[],entries:values.flatMap(bank=>bank.entries.map(entry=>globalEntry(bank,entry)))};}
+  async function listGlobal(owner){const global=await vault(owner,'all',true),values=await banks(owner),config=await readConfig(repo.root);return {available:await speakersAvailable(config),revision:global.revision||0,disabledPeople:global.disabledPeople||[],deletedPeople:global.deletedPeople||[],entries:values.flatMap(bank=>bank.entries.map(entry=>globalEntry(bank,entry)))};}
   async function confirmGlobal(owner,id,input){
     requireThat(uuid.test(id)&&input?.consent===true&&Number.isSafeInteger(input.libraryRevision),'voiceprint_consent_required',400);
     const global=await vault(owner,'all',true),found=await findGlobal(owner,id);requireThat(found,'voiceprint_not_found',404);
@@ -141,7 +142,7 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
     async list(owner, scope) {
       if(scope==='all')return listGlobal(owner);
       const value = await vault(owner, scope), config = await readConfig(repo.root);
-      return { available: localSpeakersConfigured(config), revision: value?.revision || 0, entries: (value?.entries || []).map(publicEntry) };
+      return { available: await speakersAvailable(config), revision: value?.revision || 0, entries: (value?.entries || []).map(publicEntry) };
     },
     async enroll(owner, scope, input, {autoLearnKey}={}) {
       requireThat(input && typeof input === 'object' && !Array.isArray(input) && input.consent === true, 'voiceprint_consent_required', 400);

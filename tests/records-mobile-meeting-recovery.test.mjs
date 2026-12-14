@@ -10,7 +10,7 @@ test('meeting recovery accepts complete packets and a short tail only at their o
     write: false, bundle: true, format: 'iife', globalName: 'checkpoint',
   });
   const values = new Map();
-  const { readNativeCheckpoint, meetingRecoveryIssue } = runInNewContext(outputFiles[0].text + '\ncheckpoint', {
+  const { readNativeCheckpoint, meetingRecoveryIssue, recoveryStoppedEarly } = runInNewContext(outputFiles[0].text + '\ncheckpoint', {
     localStorage: { getItem: key => values.get(key) },
   });
   const key = 'lingji:native-recording:test';
@@ -30,6 +30,21 @@ test('meeting recovery accepts complete packets and a short tail only at their o
   assert.match(meetingRecoveryIssue(tail, 247998), /进度不符/);
   assert.match(meetingRecoveryIssue(tail, Number.NaN), /无法确认/);
   assert.match(meetingRecoveryIssue(tail, 2 ** 32), /无法确认/);
+  for (const event of ['permission','interrupted','end']) {
+    assert.equal(recoveryStoppedEarly(event,true,32000,0),true);
+    assert.equal(recoveryStoppedEarly(event,false,32000,96000),true);
+  }
+  assert.equal(recoveryStoppedEarly('missing',true,32000,0),false);
+  assert.equal(recoveryStoppedEarly('missing',false,32000,96000),true);
+  assert.equal(recoveryStoppedEarly('end',false,96000,96000),false);
+  // Native signals a failed capture at the *end* of the readable spool.
+  assert.equal(recoveryStoppedEarly('interrupted',false,96000,96000,true),false);
+  assert.equal(recoveryStoppedEarly('interrupted',false,96000,96000),true);
+  assert.equal(recoveryStoppedEarly('interrupted',false,32000,96000,true),true);
+  assert.equal(recoveryStoppedEarly('interrupted',false,0,0,true),true);
+  assert.equal(recoveryStoppedEarly('interrupted',true,96000,96000,true),true);
+  assert.equal(recoveryStoppedEarly('permission',false,96000,96000,true),true);
+  assert.equal(recoveryStoppedEarly('status:96000:0',true,32000,0),false);
   assert.equal(readNativeCheckpoint('lingji:native-recording:other'), null);
   assert.equal(read(124000, 7), null);
   assert.equal(read(124000, 9), null);
@@ -38,6 +53,21 @@ test('meeting recovery accepts complete packets and a short tail only at their o
   // Existing manual checkpoints need not use the new framing constraint.
   values.set(key, JSON.stringify({ ...base, meeting: undefined, offset: 1000, sequence: 2 }));
   assert.equal(readNativeCheckpoint(key).sequence, 2);
+});
+
+test('offline starts respect a confirmed local-only vault without dropping unknown-server or direct delivery', async () => {
+  const {outputFiles}=await build({
+    entryPoints:[fileURLToPath(new URL('../apps/web/src/sync/native-recording-checkpoint.ts',import.meta.url))],
+    write:false,bundle:true,format:'iife',globalName:'checkpoint',
+  });
+  const {phoneDelivery}=runInNewContext(outputFiles[0].text+'\ncheckpoint');
+  assert.equal(phoneDelivery(false,false,false,false,true,true),'local');
+  assert.equal(phoneDelivery(false,false,false,false,true,false),'live');
+  assert.equal(phoneDelivery(false,false,false,true,true,false),'local');
+  assert.equal(phoneDelivery(false,false,true,true,true,false),'live');
+  assert.equal(phoneDelivery(false,true,true,false,true,false),'legacy');
+  assert.equal(phoneDelivery(true,false,false,false,true,true),'held');
+  assert.equal(phoneDelivery(true,true,true,true,true,false),'held-legacy');
 });
 
 test('a recovery checkpoint preserves its delivery mode across offline and direct reconnects', async () => {

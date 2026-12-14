@@ -152,8 +152,9 @@ impl Updates {
     pub fn status(&self) -> Status {
         self.state.lock().unwrap().status.clone()
     }
-    pub fn set_auto_download(&self, enabled: bool) {
-        self.state.lock().unwrap().auto_download = enabled;
+    pub fn set_auto_download(&self, enabled: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        std::mem::replace(&mut state.auto_download, enabled) != enabled
     }
     pub fn menu(&self, native_active: bool) -> crate::menu_status::UpdatePresentation {
         let state = self.state.lock().unwrap();

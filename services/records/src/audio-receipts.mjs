@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { requireThat } from '../../../packages/records/src/record.mjs';
 
 // Retried ciphertext must retain its original sequence and conflict semantics,
 // including after long offline periods. Index recent receipts as rows, and pack
@@ -11,6 +12,49 @@ export const firstPackedReceipt = hot + batch;
 const compactId = id => id.replaceAll('-', '');
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const checksum = (owner, key, data) => createHash('sha256').update(owner).update('\0').update(key).update(data).digest();
+
+// A phone durably assigns counters to a single upload page before sending.
+// A later counter is proof that an earlier response was saved locally. Keep
+// the last full page for retries (including split batches), reject older
+// counters instead of treating them as fresh audio. Legacy clients have no
+// such proof and keep the exact historical receipt path.
+export async function orderedAudioUpload(run, conn, owner, { sender, first }, operations) {
+  requireThat(uuid.test(sender) && Number.isSafeInteger(first) && first > 0 &&
+    Number.isSafeInteger(first + operations.length) && operations.length > 0 && operations.length <= 64,
+    'sync_invalid_operations', 400);
+  const [row] = await run(conn, 'SELECT MAX(position_no) AS head FROM sync_audio_window WHERE owner=$1 AND sender=$2', [owner, sender]);
+  const head = Number(row?.head ?? 0);
+  requireThat(first <= head + 1 && first > head - 64, 'sync_upload_out_of_order', 409);
+  const hashes = operations.map(op => createHash('sha256').update(JSON.stringify(op)).digest('hex'));
+  const retry = Math.min(operations.length, head + 1 - first);
+  const replay = [];
+  if (retry) {
+    const prior = await run(conn, `SELECT position_no,fingerprint,seq FROM sync_audio_window
+      WHERE owner=$1 AND sender=$2 AND position_no BETWEEN $3 AND $4 ORDER BY position_no`,
+      [owner, sender, first, first + retry - 1]);
+    for (let i = 0; i < retry; i++) {
+      requireThat(Number(prior[i]?.position_no) === first + i && prior[i].fingerprint === hashes[i], 'sync_operation_conflict', 409);
+      replay.push({ id: operations[i].id, seq: Number(prior[i].seq) });
+    }
+  }
+  return {
+    replay,
+    async commit(acknowledgements) {
+      if (retry === operations.length) return;
+      const params = [owner, sender], values = [];
+      for (let i = retry; i < operations.length; i++) {
+        const n = params.length;
+        params.push(first + i, operations[i].id, acknowledgements[i].seq, hashes[i]);
+        values.push(`($1,$2,$${n+1},$${n+2},$${n+3},$${n+4})`);
+      }
+      await run(conn, 'INSERT INTO sync_audio_window(owner,sender,position_no,op,seq,fingerprint) VALUES ' + values.join(','), params);
+      if (first + operations.length > 65) {
+        await run(conn, 'DELETE FROM sync_audio_window WHERE owner=$1 AND sender=$2 AND position_no<$3',
+          [owner, sender, first + operations.length - 64]);
+      }
+    },
+  };
+}
 
 function openPage(owner, { first_op: key, entries }) {
   const bytes = Buffer.from(entries);

@@ -9,7 +9,13 @@ import { Button } from './ui';
 
 type Account = { vault: Vault; secret: RefObject<Uint8Array<ArrayBuffer> | null> };
 
-export function MobileDirectSend({ vault, secret, entry, online }: Account & { entry: MobileRecording; online: boolean }) {
+export function MobileDirectSend({ vault, secret, entry, online, cloud }: Account & {
+  entry: MobileRecording; online: boolean; cloud: 'none' | 'legacy' | 'v2';
+}) {
+  const [v2, setV2] = useState(true);
+  const canQueue = cloud === 'v2' || (cloud === 'legacy' && !v2);
+  const supported = useRef(canQueue);
+  useEffect(() => { supported.current = canQueue; }, [canQueue]);
   const [available, setAvailable] = useState(false);
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState('');
@@ -19,7 +25,10 @@ export function MobileDirectSend({ vault, secret, entry, online }: Account & { e
   const qrFile = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     let mounted = true;
-    void heldAudio(vault, entry.id, 0).then(value => { if (mounted) setAvailable(Boolean(value)); }).catch(() => {});
+    void heldAudio(vault, entry.id, 0).then(value => { if (mounted) {
+      setAvailable(Boolean(value));
+      setV2(value?.v2 ?? true);
+    } }).catch(() => {});
     return () => { mounted = false; job.current?.abort(); };
   }, [vault, entry.id]);
 
@@ -43,7 +52,11 @@ export function MobileDirectSend({ vault, secret, entry, online }: Account & { e
         }
       }
       signal.throwIfAborted();
-      await releaseHeldAudio(vault, entry.id, true);
+      if (!supported.current) {
+        setNotice('当前服务不支持这条录音的加密同步，已保留在手机，可重新直传');
+        return;
+      }
+      await releaseHeldAudio(vault, entry.id, { fallback: true, v2 });
       dispatchEvent(new Event('lingji:live-audio-ready'));
       if (!signal.aborted) {
         setAvailable(false);
@@ -119,7 +132,7 @@ export function MobileDirectSend({ vault, secret, entry, online }: Account & { e
     {available && <Button className="mobile-direct-button" onClick={() => setOpen(true)}>发送到电脑</Button>}
     {open && <MobileSheet title="发送到电脑" close={close}>
       {available && <form className="sync-form" onSubmit={event => { event.preventDefault(); void send(true); }}>
-        <p>在电脑个人中心获取接收码或二维码，连不上时将改用加密同步。</p>
+        <p>在电脑个人中心获取接收码或二维码。{canQueue ? '连不上时将改用加密同步。' : '当前服务仅支持直传，未传完的录音会保留在手机。'}</p>
         <label>8 位接收码<input value={code} onChange={event => handleCodeInput(event.target.value)} inputMode="numeric" maxLength={128} pattern="[0-9]{8}" required autoComplete="off" disabled={busy}/></label>
         <div className="mobile-sheet-actions">
           <input ref={qrFile} type="file" accept="image/*" hidden disabled={busy} onChange={event => {
@@ -129,7 +142,7 @@ export function MobileDirectSend({ vault, secret, entry, online }: Account & { e
           }}/>
           <Button type="button" disabled={busy} onClick={() => qrFile.current?.click()}>识别二维码图片</Button>
           <Button type="submit" variant="primary" disabled={!online || busy || !/^\d{8}$/.test(code)}>开始直传</Button>
-          <Button type="button" disabled={busy} onClick={() => void send(false)}>用加密同步发送</Button>
+          {canQueue && <Button type="button" disabled={busy} onClick={() => void send(false)}>用加密同步发送</Button>}
         </div>
       </form>}
       {notice && <p role="status">{notice}</p>}

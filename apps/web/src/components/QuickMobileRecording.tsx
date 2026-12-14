@@ -2,17 +2,18 @@ import audioWorkletSource from '../../public/audio-worklet.js?raw';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookmarkSimple, Microphone, Pause, Play, Stop } from '@phosphor-icons/react';
 import { MOBILE_PCM_BYTES, WAV_PCM_LIMIT } from '../sync/mobile-pcm';
-import { hasMobilePrefix, manualRecordingHandle, updateManualHandle, type MobileRecording } from '../sync/mobile-library';
+import { manualRecordingHandle, updateManualHandle, type MobileRecording } from '../sync/mobile-library';
 import { pcmBytes } from '../audio/pcm';
-import { deferredCheckpointKey, deferNativeMeeting, meetingRecoveryIssue, readNativeCheckpoint, type NativeCheckpoint, type PhoneDelivery } from '../sync/native-recording-checkpoint';
+import { deferredCheckpointKey, deferNativeMeeting, meetingRecoveryIssue, readNativeCheckpoint, recoveryStoppedEarly, type NativeCheckpoint, type PhoneDelivery } from '../sync/native-recording-checkpoint';
 import { Button } from './ui';
 
 const waveSize = 28;
 const meterInterval = 80;
 
-export function QuickMobileRecording({ vaultId, append, commit, status, visible, showRecorder, onActive, onLiveRecording, lockedSave, delivery }: {
+export function QuickMobileRecording({ vaultId, verifyPrefix, append, commit, status, visible, showRecorder, onActive, onLiveRecording, lockedSave, delivery }: {
   vaultId: string;
   delivery?: PhoneDelivery;
+  verifyPrefix: (id: string, count: number, samples: number, signal?: AbortSignal) => Promise<boolean>;
   append: (entry: MobileRecording, sequence: number, offset: number, frames: Uint8Array<ArrayBuffer>[], route?: PhoneDelivery) => Promise<void>;
   commit: (entry: MobileRecording, sequence: number, route?: PhoneDelivery) => Promise<void>;
   visible: boolean;
@@ -25,7 +26,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   const [lastMark, setLastMark] = useState(-1);
   const wave = useRef<HTMLDivElement>(null);
   const currentMarks = useRef<number[]>([]);
-  const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'paused' | 'saving'>('idle');
+  const [phase, setPhase] = useState<'idle' | 'starting' | 'checking' | 'recording' | 'paused' | 'saving'>('idle');
   const [progress, setProgress] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState('');
@@ -254,7 +255,9 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       if (iosMicrophone) iosMicrophone.postMessage(detail);
       else dispatchEvent(new CustomEvent('lingji:native-microphone', { detail }));
     };
+    const recoveryCheck = new AbortController();
     const close = (saving = false) => {
+      recoveryCheck.abort();
       stream?.getTracks().forEach(track => track.stop());
       closeCapture.current = null;
       if (systemListener) removeEventListener('lingji:system-audio', systemListener);
@@ -307,7 +310,12 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       const id = saved?.id ?? crypto.randomUUID(), at = system ? Date.now() : saved?.at ?? Date.now();
       const manual = native && !meeting && receipt ? { id, at, delivery: route } : null;
       if (manual && !saved) await updateManualHandle(vaultId, manual);
-      const prefixMissing = Boolean(saved?.offset && receipt && (!saved.sequence || !(await hasMobilePrefix(vaultId, id, saved.sequence))));
+      let prefixMissing = false;
+      if (saved?.offset && native && receipt) {
+        setPhase('checking');
+        prefixMissing = !await verifyPrefix(id, saved.sequence, saved.offset, recoveryCheck.signal);
+        recoveryCheck.signal.throwIfAborted();
+      }
       if (!mounted.current) return;
       const name = (system || meeting ? '会议录音' : '手机录音') + ' · ' + new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
       let queued = saved?.sequence ?? 0, offset = saved?.offset ?? 0;
@@ -445,6 +453,10 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           if (meeting) await drain();
           else await drain().catch(() => drain());
           if (!committed) {
+            if (prefixMissing && saved && (offset < saved.offset ||
+                !await verifyPrefix(id, queued, offset))) {
+              throw new Error('恢复片段尚未通过校验，原生文件已保留，请重新打开并恢复录音');
+            }
             await commit({ id, title: name, at, seconds: Math.floor(size / MOBILE_PCM_BYTES), marks: currentMarks.current.slice() }, queued, route);
             committed = true;
           }
@@ -544,6 +556,8 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       else if (native) {
         let captured = size, ready = false, reading = false, waitingForWrite = false;
         let checkingRecovery = restoringMeeting || restoringManual;
+        let expectedBytes = 0;
+        let prefetched: Event | undefined;
         const read = () => {
           if (waitingForWrite) { clearTimeout(deadline); return; }
           if (!mounted.current || finished || checkingRecovery || reading || (nativeMeter && document.hidden && !ending)) return;
@@ -553,11 +567,19 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
             clearTimeout(deadline);
             void drain().then(() => {
               waitingForWrite = false;
-              if (finished) return;
+              if (finished || !mounted.current) return;
               if (ending) deadline = window.setTimeout(() => parkNative('录音尚未排空，可恢复后继续保存'), 15_000);
-              read();
-            }, () => parkNative('本机存储暂不可用，恢复后可继续保存录音'));
-            return;
+              const next = prefetched;
+              prefetched = undefined;
+              if (next) nativeListener?.(next);
+              else read();
+            }, () => {
+              prefetched = undefined;
+              parkNative('本机存储暂不可用，恢复后可继续保存录音');
+            });
+            // Overlap one offset-tagged read with the current durable write.
+            // Do not decode it, advance progress or accept EOF until commit.
+            if (!ending || !batchRead || !receipt) return;
           }
           reading = true;
 
@@ -576,10 +598,16 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           if (!result.startsWith(id + ':') || finished) return;
           let data = result.slice(id.length + 1);
           if (data === 'released' || data === 'retained') return;
-          if (data.startsWith('read:')) {
+          const readReply = data.startsWith('read:');
+          if (readReply) {
             if (checkingRecovery) return;
             const end = data.indexOf(':', 5);
-            if (end < 0 || Number(data.slice(5, end)) !== captured) return;
+            if (end < 0 || data.slice(5, end) !== String(captured)) return;
+            if (waitingForWrite) {
+              clearTimeout(nativePoll);
+              prefetched ??= event;
+              return;
+            }
             data = data.slice(end + 1);
           }
           if (data === 'damaged') {
@@ -594,6 +622,11 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           if (data === 'error') {
             if (ready || saved) parkNative('麦克风读取中断，可恢复后继续保存');
             else { missing = true; nativeError('麦克风录音中断，请重试'); }
+            return;
+          }
+          if ((restoringManual || restoringMeeting || expectedBytes || captured) &&
+              recoveryStoppedEarly(data, checkingRecovery, captured, expectedBytes, readReply)) {
+            parkNative('尚未收到完整的录音，请保留本机数据并重试恢复');
             return;
           }
           if (data === 'missing') {
@@ -619,6 +652,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
               : !Number.isSafeInteger(bytes) || bytes < captured || bytes > WAV_PCM_LIMIT || bytes % 2
                 ? '临时文件长度与保存进度不符，已暂停恢复' : '';
             if (issue) { parkNative(issue); return; }
+            expectedBytes = bytes - bytes % 2;
             if (prefixMissing) {
               // Rebuild only if the original sequence has the same framing.
               if (saved.sequence !== Math.ceil(saved.offset * 2 / MOBILE_PCM_BYTES) ||
@@ -651,15 +685,19 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
             if (!ending) setPhase('recording');
           }
           if (data.startsWith('status:')) {
-            if (document.hidden || ending) return;
             const [, bytes, rms, inputState] = data.split(':');
+            // A meter response is a lower bound even if Stop raced it.
+            const length = Number(bytes);
+            if (!Number.isSafeInteger(length) || length < 0 || length > WAV_PCM_LIMIT + 1) return;
+            expectedBytes = Math.max(expectedBytes, length - length % 2);
+            if (document.hidden || ending) return;
             if (inputState && (inputState === 'silenced') !== systemSilenced) {
               const silenced = inputState === 'silenced';
               systemSilenced = silenced;
               const message = '麦克风正被系统静音，恢复后会继续录音';
               setError(previous => silenced ? message : previous === message ? '' : previous);
             }
-            updateElapsed(Number(bytes));
+            updateElapsed(length);
             onAudio({ type: 'meter', value: Number(rms) });
             return;
           }
@@ -676,7 +714,9 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
             try { bytes = pcmBytes(data); }
             catch { parkNative('录音读取失败，请恢复后重试'); return; }
             if (!bytes.length || bytes.length % 2 || bytes.length > MOBILE_PCM_BYTES * (batchRead ? 8 : 1)
-                || captured + bytes.length > WAV_PCM_LIMIT) {
+                || captured + bytes.length > WAV_PCM_LIMIT
+                || (captured + bytes.length < expectedBytes && bytes.length % MOBILE_PCM_BYTES !== 0)) {
+              bytes.fill(0);
               parkNative('录音片段长度无效，请恢复后重试');
               return;
             }
@@ -766,7 +806,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       close();
       if (!mounted.current) return;
       setRecovery(readNativeCheckpoint(checkpointKey) ?? saved);
-      if (meeting) setError('无法登记保存进度，请检查手机存储空间后再恢复会议录音');
+      if (meeting && !saved?.offset) setError('无法登记保存进度，请检查手机存储空间后再恢复会议录音');
       else if (failure instanceof DOMException && failure.name === 'NotAllowedError') setError('请允许麦克风权限后重试');
       else if (failure instanceof DOMException && failure.name === 'NotReadableError') setError('麦克风暂时无法使用，请重试');
       else setError(failure instanceof Error ? failure.message : '无法启动录音');
@@ -776,15 +816,15 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   }
 
   const time = String(Math.floor(elapsed / 60)).padStart(2, '0') + ':' + String(elapsed % 60).padStart(2, '0');
-  const label = phase === 'recording' ? '暂停录音' : phase === 'paused' ? '继续录音' : phase === 'saving' ? '正在保存' : phase === 'starting' ? '正在启动' : draft.current ? '重试保存' : recovery ? '恢复上次录音' : '开始录音';
+  const label = phase === 'recording' ? '暂停录音' : phase === 'paused' ? '继续录音' : phase === 'saving' ? '正在保存' : phase === 'checking' ? '正在核对录音' : phase === 'starting' ? '正在启动' : draft.current ? '重试保存' : recovery ? '恢复上次录音' : '开始录音';
   const paused = phase === 'paused';
   const capturing = phase === 'recording' || paused;
   const file = recovery?.meeting && meetingFile?.id === recovery.id ? meetingFile : null;
   const recoveryHint = file
     ? `${file.legacy ? '旧版未加密' : ''}会议临时文件约 ${(file.bytes / 1_000_000).toFixed(2)} MB，${file.lowSpace ? '剩余空间不足 120 MB，请腾出空间后恢复' : '保存后删除临时文件'}`
     : recovery?.meeting ? '点按恢复会议录音，保存后清理临时文件' : '点按恢复上次录音';
-  const feedback = phase === 'saving' ? (progress ? '正在保存到本机 · 已保存 ' + progress + ' 秒' : '正在保存到本机') : paused ? '已暂停' : phase === 'idle' && recovery ? recoveryHint : status;
-  if (!visible) return (capturing || phase === 'saving' || draft.current) && <aside className="quick-mobile-mini liquid-material liquid-dock" aria-label="录音状态">
+  const feedback = phase === 'checking' ? '正在校验已保存的录音片段' : phase === 'saving' ? (progress ? '正在保存到本机 · 已保存 ' + progress + ' 秒' : '正在保存到本机') : paused ? '已暂停' : phase === 'idle' && recovery ? recoveryHint : status;
+  if (!visible) return (capturing || phase === 'checking' || phase === 'saving' || draft.current) && <aside className="quick-mobile-mini liquid-material liquid-dock" aria-label="录音状态">
     <span><i aria-hidden="true"/>{capturing ? time : label}</span>
     <Button variant="ghost" onClick={showRecorder}>返回记录</Button>
   </aside>;
@@ -795,7 +835,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           {Array.from({ length: waveSize }, (_, index) => <i key={index} style={{ transform: `rotate(${index * 360 / waveSize}deg)` }}/>)}
         </div>}
         <button ref={mainControl} type="button" className="button quick-mobile-control" aria-label={paused ? '暂停录音' : label}
-          disabled={checkingHandle || watching || paused || phase === 'starting' || phase === 'saving'} onClick={event => {
+          disabled={checkingHandle || watching || paused || phase === 'checking' || phase === 'starting' || phase === 'saving'} onClick={event => {
             if (phase === 'recording') {
               moveControlFocus.current = event.detail === 0;
               setCapturePaused.current?.(true);
@@ -849,7 +889,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
           {watching ? '取消会议检测' : '自动记录下一场会议'}
         </Button>}
       <div className="quick-mobile-feedback">
-        {error ? <p className="quick-mobile-issue" role="alert">{error}</p> : (capturing || phase === 'saving' || (phase === 'idle' && (Boolean(recovery) || elapsed > 0))) && feedback && <p role="status" aria-live={phase === 'saving' && progress ? 'off' : 'polite'}>{feedback}</p>}
+        {error ? <p className="quick-mobile-issue" role="alert">{error}</p> : (capturing || phase === 'checking' || phase === 'saving' || (phase === 'idle' && (Boolean(recovery) || elapsed > 0))) && feedback && <p role="status" aria-live={phase === 'saving' && progress ? 'off' : 'polite'}>{feedback}</p>}
       </div>
     </div>
   </section>;

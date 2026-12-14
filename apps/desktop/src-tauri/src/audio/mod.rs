@@ -34,6 +34,8 @@ pub struct Progress {
     pub sample_end: u64,
     pub acknowledged_sample_end: u64,
     pub buffered_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application_waiting: Option<bool>,
 }
 
 struct Capture {
@@ -42,6 +44,7 @@ struct Capture {
     discard: Arc<AtomicBool>,
     receiver: Arc<PacketQueue>,
     captured_samples: Arc<AtomicU64>,
+    application_waiting: Option<Arc<AtomicBool>>,
     armed: Arc<AtomicBool>,
     processing: Arc<Mutex<Option<dsp::Processor>>>,
     binding: Mutex<Option<serde_json::Value>>,
@@ -484,6 +487,7 @@ impl Captures {
                 discard: discard.clone(),
                 receiver,
                 captured_samples: Arc::new(AtomicU64::new(0)),
+                application_waiting: None,
                 processing: processing.clone(), armed: armed.clone(), binding: Mutex::new(None), native_pending: AtomicBool::new(false), native_bound: AtomicBool::new(false), native_purged: AtomicBool::new(false), user_disabled: AtomicBool::new(false),
                 error: error.clone(),
             }),
@@ -550,6 +554,8 @@ impl Captures {
         let armed = Arc::new(AtomicBool::new(armed_initially));
         let processing=Arc::new(Mutex::new(None));
         let captured_samples=Arc::new(AtomicU64::new(0));
+        let application_waiting = (cfg!(target_os="macos") && kind == "display"
+            && selected.is_some_and(|value| value.starts_with("app:"))).then(|| Arc::new(AtomicBool::new(true)));
         let (ready, started) = mpsc::sync_channel(1);
         sessions.insert(
             id.clone(),
@@ -559,6 +565,7 @@ impl Captures {
                 discard: discard.clone(),
                 receiver,
                 captured_samples: captured_samples.clone(),
+                application_waiting: application_waiting.clone(),
                 processing: processing.clone(), armed: armed.clone(), binding: Mutex::new(None), native_pending: AtomicBool::new(false), native_bound: AtomicBool::new(false), native_purged: AtomicBool::new(false), user_disabled: AtomicBool::new(false),
                 error: error.clone(),
             }),
@@ -600,7 +607,7 @@ impl Captures {
                 } else { None };
                 let device = if worker_kind == "display" {
                         #[cfg(target_os="macos")]
-                        {if let Some(target)=application_target {let (device,tap,label)=applications::macos::Tap::open(&host,target)?;application=Some(tap);label_override=Some(label);Some(device)}else{Some(system_device(&host)?)}}
+                        {if let Some(target)=application_target {let (device,tap,label)=applications::macos::Tap::open(&host,target,application_waiting.clone().ok_or("应用音源无效")?)?;application=Some(tap);label_override=Some(label);Some(device)}else{Some(system_device(&host)?)}}
                         #[cfg(target_os="linux")]
                         {Some(system_device(&host, sink.as_ref().ok_or("默认输出设备不可用")?)?)}
                         #[cfg(not(any(target_os="macos",target_os="linux")))]
@@ -653,6 +660,9 @@ impl Captures {
                     #[cfg(target_os="macos")] application,
                     #[cfg(target_os="linux")] monitor: sink.map(|id| (host, id, std::time::Instant::now())),
                 };
+                // Device construction can outlive the process snapshot.
+                #[cfg(target_os="macos")]
+                if let CaptureStream::Device { application: Some(tap), .. } = &stream { tap.validate()?; }
                 stream.play()?;
                 let label = device
                     .description()
@@ -869,7 +879,7 @@ impl Captures {
         session.native_pending.store(!(receipt.finished || receipt.purged), Ordering::Release);
         session.native_purged.store(receipt.purged, Ordering::Release);
         let failure = session.error.lock().unwrap().clone();
-        Ok(serde_json::json!({"sampleEnd": manifest.sample_end, "acknowledgedSampleEnd": receipt.sample_end, "bufferedBytes": if receipt.purged {0} else {(manifest.sample_end-receipt.sample_end)*2}, "rms":rms,"quietSeconds":quiet,"stopped":session.stop.load(Ordering::Acquire),"finished":receipt.finished,"error":receipt.error.or(failure)}))
+        Ok(serde_json::json!({"applicationWaiting":session.application_waiting.as_ref().map(|waiting| waiting.load(Ordering::Acquire)), "sampleEnd": manifest.sample_end, "acknowledgedSampleEnd": receipt.sample_end, "bufferedBytes": if receipt.purged {0} else {(manifest.sample_end-receipt.sample_end)*2}, "rms":rms,"quietSeconds":quiet,"stopped":session.stop.load(Ordering::Acquire),"finished":receipt.finished,"error":receipt.error.or(failure)}))
     }
     pub fn stop_direct(&self, id: &str, action: &str) -> Result<serde_json::Value, String> {
         let session = self.sessions.lock().unwrap().get(id).cloned().ok_or("采集已结束")?;
@@ -878,7 +888,11 @@ impl Captures {
         let manifest = session.receiver.native_manifest()?;
         let binding = session.binding.lock().unwrap().clone().ok_or("音频连接无效")?;
         let source = binding.get("source").ok_or("音频连接无效")?;
-        Ok(serde_json::json!({"sourceId":source["id"],"sessionId":source["sessionId"],"epoch":source["epoch"],"lastSequence":manifest.last_sequence,"sampleEnd":manifest.sample_end}))
+        // The renderer can explicitly stop between progress polls. Keep the
+        // durable stop fence and report any late endpoint failure with it.
+        let mut result = serde_json::json!({"sourceId":source["id"],"sessionId":source["sessionId"],"epoch":source["epoch"],"lastSequence":manifest.last_sequence,"sampleEnd":manifest.sample_end});
+        if session.error.lock().unwrap().is_some() { result["captureInterrupted"] = true.into(); }
+        Ok(result)
     }
     pub fn read(&self, id: &str) -> Result<Vec<u8>, String> {
         let session = self
@@ -911,7 +925,7 @@ impl Captures {
         let session = self.sessions.lock().unwrap().get(id).cloned().ok_or("采集已结束")?;
         if session.native_bound.load(Ordering::Acquire) { return Err("请通过本机直传进度接口读取状态".into()); }
         let (sample_end, acknowledged_sample_end, buffered_bytes) = session.receiver.progress();
-        Ok(Progress { sample_end, acknowledged_sample_end, buffered_bytes })
+        Ok(Progress { sample_end, acknowledged_sample_end, buffered_bytes, application_waiting:session.application_waiting.as_ref().map(|waiting| waiting.load(Ordering::Acquire)) })
     }
 
     pub fn acknowledge(&self, id: &str, sequence: u32, sample_offset: u32, sample_count: u32) -> Result<(), String> {
@@ -1329,6 +1343,27 @@ mod tests {
             Some("selected")
         );
     }
+    #[cfg(feature = "smoke-test")]
+    #[test]
+    fn stop_between_progress_polls_preserves_fence_and_reports_endpoint_failure() {
+        let root=tempfile::tempdir().unwrap();
+        let captures=Captures::default();
+        let session=captures.prepare_synthetic("display").unwrap();
+        let lease="b".repeat(64);
+        std::fs::create_dir(root.path().join(&lease)).unwrap();
+        captures.bind_direct(&session.id,root.path(),serde_json::json!({
+            "protocol":"native-file-v1","leaseId":lease,"recordId":"record",
+            "source":{"id":"one","sessionId":"session","epoch":"epoch","label":"synthetic"}
+        })).unwrap();
+        let state = captures.sessions.lock().unwrap()[&session.id].clone();
+        *state.error.lock().unwrap() = Some("late failure".into());
+        let manifest = captures.stop_direct(&session.id,"source").unwrap();
+        assert_eq!(manifest["captureInterrupted"], true);
+        assert_eq!(manifest["sampleEnd"], state.receiver.native_manifest().unwrap().sample_end);
+        assert_eq!(manifest, captures.stop_direct(&session.id,"source").unwrap());
+        assert!(captures.active(), "a warning does not acknowledge any PCM");
+    }
+
     #[cfg(feature = "smoke-test")]
     #[test]
     fn stopped_direct_kind_reopens_without_losing_pending_tail_or_timeline() {

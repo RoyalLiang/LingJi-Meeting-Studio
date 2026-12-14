@@ -53,8 +53,16 @@ struct AudioEvent(HANDLE);
 unsafe impl Send for AudioEvent {}
 unsafe impl Sync for AudioEvent {}
 impl Drop for AudioEvent {fn drop(&mut self){let _=unsafe{CloseHandle(self.0)};}}
-struct Client(IAudioClient);
-impl Drop for Client{fn drop(&mut self){let _=unsafe{self.0.Stop()};}}
+struct Client { audio: IAudioClient, started: bool }
+impl Client {
+ fn new(audio: IAudioClient) -> Self { Self { audio, started:false } }
+ fn stop(&mut self) -> windows::core::Result<()> {
+  // Only stop a successfully started client, exactly once. Never retry
+  // a failed driver call from Drop after draining or device invalidation.
+  if std::mem::take(&mut self.started) { unsafe { self.audio.Stop() } } else { Ok(()) }
+ }
+}
+impl Drop for Client { fn drop(&mut self) { let _ = self.stop(); } }
 fn activation(selected:&Target)->Result<IAudioClient,String>{
  let (sender,ready)=mpsc::sync_channel(1);
  let activation=Arc::new(AUDIOCLIENT_ACTIVATION_PARAMS{ActivationType:AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,Anonymous:AUDIOCLIENT_ACTIVATION_PARAMS_0{ProcessLoopbackParams:AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS{TargetProcessId:selected.pid,ProcessLoopbackMode:PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE}}});
@@ -74,28 +82,29 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
  if process.target(selected.pid)?!=selected||!process.active(){return Err("所选应用已退出或重新启动，请重新选择应用。".into());}
  let label=process.label().ok_or("无法确认所选应用，请重新选择。")?;if !selectable(&label){return Err("此进程承载多个应用，请选择具体会议应用或明确选择系统所有应用。".into());}
  // The event must outlive the audio client, including on early returns.
- let mut client=Client(activation(&selected)?);
+ let mut client=Client::new(activation(&selected)?);
  if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) { return Err("应用音频接入已取消。".into()); }
  let format=WAVEFORMATEX{wFormatTag:WAVE_FORMAT_PCM as u16,nChannels:2,nSamplesPerSec:48_000,nAvgBytesPerSec:192_000,nBlockAlign:4,wBitsPerSample:16,cbSize:0};
  let flags=AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
  if let Some(event)=wake.as_ref(){
-  let setup=unsafe{client.0.Initialize(AUDCLNT_SHAREMODE_SHARED,flags|AUDCLNT_STREAMFLAGS_EVENTCALLBACK,0,0,&format,None)
-    .and_then(|_| client.0.SetEventHandle(event.0))};
+  let setup=unsafe{client.audio.Initialize(AUDCLNT_SHAREMODE_SHARED,flags|AUDCLNT_STREAMFLAGS_EVENTCALLBACK,0,0,&format,None)
+    .and_then(|_| client.audio.SetEventHandle(event.0))};
   if setup.is_err() {
    // Some virtual drivers only support polling. Re-activate once instead
    // of attempting a second Initialize on an already configured client.
    if cancel.load(Ordering::Acquire)||stop.load(Ordering::Acquire)||!process.active(){return Err("应用音频接入已取消。".into());}
-   client=Client(activation(&selected)?);
+   client=Client::new(activation(&selected)?);
    wake=None;
   }
  }
  if wake.is_none(){
-  unsafe{client.0.Initialize(AUDCLNT_SHAREMODE_SHARED,flags,1_000_000,0,&format,None)}.map_err(|_|"无法打开所选应用音源，请播放应用声音后重试。")?;
+  unsafe{client.audio.Initialize(AUDCLNT_SHAREMODE_SHARED,flags,1_000_000,0,&format,None)}.map_err(|_|"无法打开所选应用音源，请播放应用声音后重试。")?;
  }
  if cancel.load(Ordering::Acquire)||stop.load(Ordering::Acquire){return Err("应用音频接入已取消。".into());}
- let capture:IAudioCaptureClient=unsafe{client.0.GetService()}.map_err(|_|"无法读取应用声音，请重试。")?;
+ let capture:IAudioCaptureClient=unsafe{client.audio.GetService()}.map_err(|_|"无法读取应用声音，请重试。")?;
  if !process.active(){return Err("所选应用已退出，请重新选择应用。".into());}
- unsafe{client.0.Start()}.map_err(|_|"无法启动所选应用声音，请重试。")?;
+ unsafe{client.audio.Start()}.map_err(|_|"无法启动所选应用声音，请重试。")?;
+ client.started = true;
  ready.send(Ok(format!("应用声音 · {label}"))).map_err(|_|"应用音频接入已取消。")?;
  let interrupted = |failure: windows::core::Error| {
   if failure.code() == AUDCLNT_E_DEVICE_INVALIDATED && process.active() {
@@ -110,7 +119,7 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
    // Freeze the endpoint before draining its remaining packets. A stalled
    // driver must not prevent the processing thread from exiting.
    if error.lock().unwrap().is_some() { break; }
-   unsafe { client.0.Stop() }.map_err(&interrupted)?;
+   client.stop().map_err(&interrupted)?;
    draining = true;
   }
   if checked.elapsed()>=Duration::from_millis(500){if !process.active(){return Err("所选应用已退出，请重新接入声音来源。".into());}checked=Instant::now();}
@@ -187,16 +196,16 @@ pub(in crate::audio) fn open(selected:Target,error:Arc<Mutex<Option<String>>>,st
  let cancelled = cancel.clone();
  let wake = unsafe { CreateEventW(None,false,false,windows::core::PCWSTR::null()) }.ok().map(|handle| Arc::new(AudioEvent(handle)));
  let wake_worker = wake.clone();
- let worker=std::thread::spawn(move||{
+ let worker=std::thread::Builder::new().name("lingji-application-audio".into()).spawn(move||{
   let _endpoint = endpoint;
   let result = run(selected,sender,error.clone(),worker_stop.clone(),armed,&rebuild,&cancelled,wake_worker,ready.clone());
   if let Err(message) = result {
    if rebuild.load(Ordering::Acquire) && !worker_stop.load(Ordering::Acquire) { return; }
    let _ = ready.try_send(Err(message.clone()));
-   *error.lock().unwrap() = Some(message);
+   error.lock().unwrap().get_or_insert(message);
    worker_stop.store(true, Ordering::Release);
   }
- });
+ }).map_err(|_| "无法启动应用音频线程，请稍后重试。")?;
  let guard=Capture{cancel,wake,worker:Some(worker)};
  let label=waiting.recv_timeout(Duration::from_secs(7)).map_err(|_|"接入应用声音超时，请重试。")??;
  Ok((guard,frames,label))

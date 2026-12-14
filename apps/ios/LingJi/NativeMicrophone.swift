@@ -1,21 +1,29 @@
 import AVFoundation
 import UIKit
+import Darwin
 
 final class NativeMicrophone {
     private let session = AVAudioSession.sharedInstance()
     private var capture: Capture?
     private var startingID: String?
+    private var startPaused = false
+    private var requestNumber: UInt = 0
     private var engine: AVAudioEngine?
     private var observers: [NSObjectProtocol] = []
     private var wantsRecording = false
+    private var interrupted = false
     private var draining = false
     private var released: (id: String, bytes: Int)?
     private var saveTask: UIBackgroundTaskIdentifier = .invalid
+    private var saveNumber: UInt = 0
 
     private func protectSave() {
         guard saveTask == .invalid else { return }
+        saveNumber &+= 1
+        let number = saveNumber
         saveTask = UIApplication.shared.beginBackgroundTask(withName: "Save recording") { [weak self] in
-            self?.endSave()
+            guard let self, self.saveNumber == number else { return }
+            self.endSave()
         }
     }
 
@@ -46,80 +54,116 @@ final class NativeMicrophone {
         endSave()
     }
 
+    func cancelPendingStart() {
+        startingID = nil
+        startPaused = false
+    }
+
     func receive(_ command: String) {
         guard command.count <= 80 else { return }
-        let parts = command.split(separator: ":")
+        let parts = command.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2 || parts.count == 3, UUID(uuidString: String(parts[1])) != nil else { return }
         let id = String(parts[1])
-        if parts[0] == "native-start" && parts.count == 2 {
-            start(id)
+        let reading = parts[0] == "native-read" || parts[0] == "native-read-batch"
+        var bytes: Int?
+        if parts.count == 3 {
+            guard reading || parts[0] == "native-release",
+                  parts[2].allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let value = Int(parts[2]), value.isMultiple(of: 2) else { return }
+            bytes = value
+        } else if reading { return }
+        if parts[0] == "native-start" {
+            if startingID == id { send(id, "status:starting") }
+            else if let capture, capture.id == id, !draining { reportState(capture) }
+            else { start(id) }
+            return
+        }
+        if startingID == id && parts[0] != "native-attach" {
+            // The permission dialog can outlive the page or a pause request.
+            switch parts[0] {
+            case "native-finish": cancelPendingStart()
+            case "native-pause": startPaused = true
+            case "native-resume": startPaused = false
+            case "native-status": send(id, "status:starting")
+            default:
+                if reading, let bytes { send(id, "read:\(bytes):starting") }
+            }
             return
         }
         if parts[0] == "native-attach" && parts.count == 2 {
+            if startingID == id { cancelPendingStart() }
+            guard startingID == nil else { send(id, "error"); return }
             if capture == nil {
-                do { capture = try Capture(id: id, restoring: true); draining = true }
+                do {
+                    capture = try Capture(id: id, restoring: true)
+                    draining = true
+                    released = nil
+                }
                 catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { send(id, "missing"); return }
                 catch { send(id, "error"); return }
             }
-            guard capture?.id == id else { send(id, "error"); return }
-            capture?.status { [weak self] result in
-                self?.send(id, result)
-                if self?.draining == false && self?.engine == nil { self?.send(id, "native-paused") }
-            }
+            guard let capture, capture.id == id else { send(id, "error"); return }
+            // A foreground recovery can request a fresh save window. Duplicate
+            // finish commands alone must not renew an expired background task.
+            if draining { protectSave() }
+            reportState(capture)
             return
         }
-        if parts[0] == "native-release", parts.count == 3 {
-            guard let bytes = Int(parts[2]), bytes >= 0, bytes.isMultiple(of: 2) else { return }
+        if parts[0] == "native-release" {
             guard let capture, capture.id == id, !wantsRecording, draining else {
-                send(id, released?.id == id && released?.bytes == bytes ? "released" : "retained")
+                if let bytes { send(id, released?.id == id && released?.bytes == bytes ? "released" : "retained") }
                 return
             }
-            capture.removeConfirmed(bytes: bytes) { [weak self] removed in
+            // Legacy clients omit the byte count. They still have to read EOF.
+            let expected = bytes
+            capture.removeConfirmed(bytes: expected) { [weak self] removed in
                 guard let self else { return }
                 if removed && self.capture === capture {
                     self.capture = nil
-                    self.released = (id, bytes)
+                    self.released = expected.map { (id, $0) }
                     self.endSave()
                 }
-                self.send(id, removed ? "released" : "retained")
+                guard let expected else { return }
+                let acknowledged = removed || (self.released?.id == id && self.released?.bytes == expected)
+                self.send(id, acknowledged ? "released" : "retained")
             }
             return
         }
-        guard let capture, capture.id == id else {
-            if parts[0] == "native-read" && parts.count == 3 && startingID == id {
-                send(id, "read:\(parts[2]):starting")
-            }
-            return
-        }
+        guard let capture, capture.id == id else { return }
         switch parts[0] {
         case "native-read", "native-read-batch":
-            guard parts.count == 3, let offset = Int(parts[2]), offset >= 0, offset.isMultiple(of: 2) else { return }
-            capture.read(offset: offset, batch: parts[0] == "native-read-batch") { [weak self] result in self?.send(id, "read:\(offset):" + result) }
+            guard let offset = bytes else { return }
+            capture.read(offset: offset, batch: parts[0] == "native-read-batch") { [weak self] result in
+                guard let self, self.capture === capture else { return }
+                self.send(id, "read:\(offset):" + result)
+            }
         case "native-status":
-            capture.status { [weak self] result in self?.send(id, result) }
+            capture.status { [weak self] result in
+                guard let self, self.capture === capture else { return }
+                self.send(id, result)
+            }
         case "native-pause":
             wantsRecording = false
             stopEngine()
         case "native-resume":
             guard !draining else { send(id, "native-paused"); return }
+            // Some interruptions have no matching end notification. An
+            // explicit user action can still try to reactivate the session.
+            interrupted = false
             wantsRecording = true
             resume(capture)
         case "native-finish":
             finish()
-        case "native-release":
-            guard parts.count == 2, !wantsRecording, draining else { return }
-            endSave()
-            capture.remove()
-            self.capture = nil
         default:
             break
         }
     }
 
     func finish() {
-        if capture != nil { draining = true; protectSave() }
+        if capture != nil && !draining { draining = true; protectSave() }
         wantsRecording = false
-        startingID = nil
+        interrupted = false
+        cancelPendingStart()
         stopEngine()
         capture?.finish()
     }
@@ -128,21 +172,35 @@ final class NativeMicrophone {
         reply(id + ":" + result)
     }
 
+    private func reportState(_ recording: Capture) {
+        recording.status { [weak self] result in
+            guard let self, self.capture === recording else { return }
+            self.send(recording.id, result)
+            if !self.draining && self.engine == nil { self.send(recording.id, "native-paused") }
+        }
+    }
+
     private func start(_ id: String) {
         guard capture == nil, engine == nil, startingID == nil else { send(id, "error"); return }
+        requestNumber &+= 1
+        let ticket = requestNumber
         startingID = id
+        startPaused = false
         AVAudioApplication.requestRecordPermission { [weak self] granted in
             DispatchQueue.main.async {
-                guard let self, self.startingID == id else { return }
-                self.startingID = nil
+                guard let self, self.startingID == id, self.requestNumber == ticket, self.capture == nil else { return }
+                let paused = self.startPaused
+                self.cancelPendingStart()
                 guard granted else { self.send(id, "permission"); return }
                 do {
                     let recording = try Capture(id: id)
                     self.capture = recording
                     self.draining = false
-                    try self.startEngine(recording)
-                    self.wantsRecording = true
-                    recording.status { [weak self] result in self?.send(id, result) }
+                    self.interrupted = false
+                    self.released = nil
+                    if !paused { try self.startEngine(recording) }
+                    self.wantsRecording = !paused
+                    self.reportState(recording)
                 } catch {
                     self.stopEngine()
                     self.capture?.remove()
@@ -202,31 +260,43 @@ final class NativeMicrophone {
     }
 
     private func resume(_ capture: Capture) {
-        guard !draining, wantsRecording, self.capture === capture else { return }
+        guard !draining, !interrupted, wantsRecording, self.capture === capture else { return }
         do {
             try startEngine(capture)
             send(capture.id, "native-resumed")
         } catch {
+            wantsRecording = false
             stopEngine()
             send(capture.id, "native-paused")
         }
     }
 
     private func reconfigure() {
-        guard let capture, wantsRecording else { return }
+        guard let capture, wantsRecording, !interrupted, !draining else { return }
         stopEngine(deactivate: false)
         resume(capture)
     }
 
     private func handleInterruption(_ notification: Notification) {
-        guard let capture, wantsRecording,
-              let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .began && startingID != nil {
+            startPaused = true
+            return
+        }
+        guard let capture, !draining else { return }
         if type == .began {
+            guard wantsRecording, !interrupted else { return }
+            interrupted = true
             stopEngine(deactivate: false)
             send(capture.id, "native-paused")
-        } else if let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
-                  AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) {
+        } else if type == .ended && interrupted {
+            interrupted = false
+            guard wantsRecording, let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
+                  AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) else {
+                wantsRecording = false
+                return
+            }
             resume(capture)
         }
     }
@@ -251,6 +321,8 @@ private final class Capture {
         var directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("LingJiRecording", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let location = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard location.isDirectory == true, location.isSymbolicLink == false else { throw CocoaError(.fileReadCorruptFile) }
         var attributes = URLResourceValues()
         attributes.isExcludedFromBackup = true
         try directory.setResourceValues(attributes)
@@ -258,7 +330,20 @@ private final class Capture {
         if !restoring {
             try Data().write(to: url, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
         }
-        file = try FileHandle(forUpdating: url)
+        // Do not follow links while reopening a recovery file. Check the
+        // opened descriptor before reading or appending any audio.
+        let descriptor = url.withUnsafeFileSystemRepresentation { path in
+            path.map { Darwin.open($0, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK) } ?? -1
+        }
+        guard descriptor >= 0 else {
+            throw CocoaError(errno == ENOENT ? .fileReadNoSuchFile : .fileReadUnknown)
+        }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+            Darwin.close(descriptor)
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         if restoring {
             let length = try file.seekToEnd()
             guard length <= UInt64(limit), length.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }
@@ -324,23 +409,35 @@ private final class Capture {
 
     func finish() {
         queue.async {
+            guard !self.ended else { return }
             self.ended = true
             do { try self.file.synchronize() } catch { self.failed = true }
         }
     }
 
+    // Only unlink the regular file this capture actually opened. A renamed
+    // file, symlink or replacement directory cannot satisfy the receipt.
+    private func unlinkOwnedFile(expectedBytes: Int? = nil) -> Bool {
+        var opened = stat()
+        guard fstat(file.fileDescriptor, &opened) == 0, opened.st_nlink == 1 else { return false }
+        return url.withUnsafeFileSystemRepresentation { path in
+            var current = stat()
+            guard let path, lstat(path, &current) == 0, current.st_mode & S_IFMT == S_IFREG,
+                  current.st_dev == opened.st_dev, current.st_ino == opened.st_ino, current.st_nlink == 1 else { return false }
+            if let expectedBytes, current.st_size != off_t(expectedBytes) { return false }
+            return unlink(path) == 0
+        }
+    }
+
     // A failed unlink keeps the handle readable. Never infer success from a
     // missing callback or discard a file that grew after the final read.
-    func removeConfirmed(bytes: Int, reply: @escaping (Bool) -> Void) {
+    func removeConfirmed(bytes: Int?, reply: @escaping (Bool) -> Void) {
         queue.async {
             var removed = false
-            if self.ended && self.readToEnd && bytes == self.bytesWritten,
-               let length = try? self.file.seekToEnd(), length == UInt64(bytes) {
-                do {
-                    try FileManager.default.removeItem(at: self.url)
-                    try? self.file.close()
-                    removed = true
-                } catch { /* Leave the active handle available for retry. */ }
+            if self.ended && self.readToEnd && (bytes == nil || bytes == self.bytesWritten),
+               self.unlinkOwnedFile(expectedBytes: self.bytesWritten) {
+                try? self.file.close()
+                removed = true
             }
             let result = removed
             DispatchQueue.main.async { reply(result) }
@@ -349,8 +446,8 @@ private final class Capture {
 
     func remove() {
         queue.async {
+            _ = self.unlinkOwnedFile()
             try? self.file.close()
-            try? FileManager.default.removeItem(at: self.url)
         }
     }
 }

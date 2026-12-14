@@ -19,3 +19,34 @@ test('POSIX directory flush remains active before the audio object is acknowledg
  try{await flushAudioObject(join(root,'unused-file'),root,process.platform);await assert.rejects(flushAudioObject(join(root,'unused-file'),join(root,'missing'),process.platform),{code:'ENOENT'});}
  finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('concurrent audio links share only a not-yet-started directory sync and propagate failure to all waiters',
+  {skip:process.platform==='win32'},async t=>{
+  const {createAudioWriter}=await import('../services/records/src/audio-storage-sync.mjs');
+  const {open}=await import('node:fs/promises');
+  const root=await mkdtemp(join(tmpdir(),'lingji-sync-race-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const sample=await open(root,'r'),prototype=Object.getPrototypeOf(sample),sync=prototype.sync;await sample.close();
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  let calls=0,fail=false,linked=0;
+  t.mock.method(prototype,'sync',async function(){
+    calls++;
+    if(calls===1){entered.resolve();await release.promise;}
+    if(fail)throw new Error('disk unavailable');
+    return sync.call(this);
+  });
+  const writer=createAudioWriter(),publish=key=>writer(root,join(root,key),Buffer.from(key),async()=>{linked++;});
+  const early=Promise.all([publish('one'),publish('two'),publish('one')]);
+  await entered.promise;
+  assert.equal(linked,2);
+  const late=publish('later');
+  await late;
+  assert.equal(calls,2,'a later link cannot use the earlier in-flight barrier');
+  release.resolve();await early;
+  fail=true;
+  const failures=await Promise.allSettled([publish('three'),publish('four')]);
+  assert.ok(failures.every(row=>row.status==='rejected'&&/disk unavailable/.test(row.reason.message)));
+  assert.equal(calls,3);
+  fail=false;await publish('three');
+  assert.equal(calls,4,'a failed barrier is never reused');
+});

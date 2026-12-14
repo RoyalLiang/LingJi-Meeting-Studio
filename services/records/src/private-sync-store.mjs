@@ -1,4 +1,4 @@
-import { compactAudioReceipts, firstPackedReceipt, loadAudioReceipts } from './audio-receipts.mjs';
+import { compactAudioReceipts, firstPackedReceipt, loadAudioReceipts, orderedAudioUpload } from './audio-receipts.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -20,6 +20,8 @@ const schema = [
   'CREATE INDEX IF NOT EXISTS sync_request_expiry ON sync_request_windows(expires)',
   'CREATE TABLE IF NOT EXISTS sync_vaults (owner TEXT PRIMARY KEY, data TEXT NOT NULL, head BIGINT NOT NULL, bytes BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_delta (owner TEXT NOT NULL, seq BIGINT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL, payload_bytes BIGINT, PRIMARY KEY(owner,seq), UNIQUE(owner,op))',
+  'CREATE TABLE IF NOT EXISTS sync_audio_window (owner TEXT NOT NULL, sender TEXT NOT NULL, position_no BIGINT NOT NULL, op TEXT NOT NULL, seq BIGINT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(owner,sender,position_no))',
+  'CREATE INDEX IF NOT EXISTS sync_audio_window_op ON sync_audio_window(owner,op)',
   'CREATE TABLE IF NOT EXISTS sync_audio_retention (owner TEXT PRIMARY KEY, acknowledged BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_audio_confirmed (owner TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(owner,seq))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retired_ops (owner TEXT NOT NULL, op TEXT NOT NULL, seq BIGINT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(owner,op))',
@@ -85,6 +87,10 @@ export async function createPrivateSyncStore({ root, pool }) {
       await run(conn, `CREATE TABLE IF NOT EXISTS sync_audio_receipt_pages (
         owner TEXT NOT NULL, first_op TEXT ${pool ? 'COLLATE "C"' : ''} NOT NULL,
         entries BYTEA NOT NULL, PRIMARY KEY(owner,first_op))`);
+      if (pool) await run(conn, 'ALTER TABLE sync_delta ADD COLUMN IF NOT EXISTS numbered INTEGER');
+      else if (!(await run(conn, 'PRAGMA table_info(sync_delta)')).some(column => column.name === 'numbered')) {
+        await run(conn, 'ALTER TABLE sync_delta ADD COLUMN numbered INTEGER');
+      }
       if (pool) {
         await run(conn, 'ALTER TABLE sync_delta ADD COLUMN IF NOT EXISTS payload_bytes BIGINT');
       } else if (!(await run(conn, 'PRAGMA table_info(sync_delta)')).some(column => column.name === 'payload_bytes')) {
@@ -116,21 +122,21 @@ export async function createPrivateSyncStore({ root, pool }) {
       ), eligible AS (
         SELECT seq, COALESCE(SUM(bytes) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS earlier_bytes FROM page
       )
-        SELECT delta.seq,delta.op,delta.data FROM eligible JOIN sync_delta AS delta ON delta.owner=$1 AND delta.seq=eligible.seq
+        SELECT delta.seq,delta.op,delta.data,delta.numbered FROM eligible JOIN sync_delta AS delta ON delta.owner=$1 AND delta.seq=eligible.seq
         WHERE eligible.earlier_bytes<$4 ORDER BY delta.seq`, [owner, checkpoint?.acknowledged || 0, PAGE_OPERATIONS, needed - reclaimed]);
       if (!rows.length) break;
       const params = [owner];
       const values = [];
 
       for (const row of rows) {
-
         reclaimed += Buffer.byteLength(row.data);
+        if (row.numbered === 1) continue;
         params.push(row.op, row.seq, fingerprint(row.data));
         values.push(`($1,$${params.length - 2},$${params.length - 1},$${params.length})`);
       }
-      // Retain only each operation's fingerprint so a lost response can be retried after reclamation.
-      await run(conn, `INSERT INTO sync_audio_retired_ops(owner,op,seq,fingerprint) VALUES ${values.join(',')}`, params);
-      retired += rows.length;
+      // Numbered senders have a retry window. Legacy operations need exact historical fingerprints.
+      if (values.length) await run(conn, `INSERT INTO sync_audio_retired_ops(owner,op,seq,fingerprint) VALUES ${values.join(',')}`, params);
+      retired += values.length;
       const seqs = rows.map(row => row.seq);
       const ids = seqs.map((_, index) => '$' + (index + 2)).join(',');
       await run(conn, `DELETE FROM sync_delta WHERE owner=$1 AND seq IN (${ids})`, [owner, ...seqs]);
@@ -235,7 +241,7 @@ export async function createPrivateSyncStore({ root, pool }) {
       }
       return { reclaimed };
     },
-    push(owner, vaultId, operations, parentOwner) {
+    push(owner, vaultId, operations, parentOwner, upload) {
       return write(async conn => {
         // Meeting and audio writes share the parent lock and one quota.
         const receipts = parentOwner && owner === parentOwner + ':live-receipts';
@@ -250,7 +256,11 @@ export async function createPrivateSyncStore({ root, pool }) {
         const [row] = await run(conn, 'SELECT data,head,bytes FROM sync_vaults WHERE owner=$1' + (pool ? ' FOR UPDATE' : ''), [owner]);
         requireThat(decode(row)?.id === vaultId, 'sync_vault_unavailable', 404);
         requireThat(!reserved(row), 'sync_legacy_history', 409);
-        const acknowledgements = [];
+        requireThat(!upload || (audio && owner === parentOwner + ':live-audio-v2'), 'sync_invalid_operations', 400);
+        const ordered = upload && await orderedAudioUpload(run, conn, owner, upload, operations);
+        const acknowledgements = ordered?.replay ?? [];
+        if (ordered) operations = operations.slice(acknowledgements.length);
+        if (!operations.length) return { acknowledgements };
         let head = Math.max(0, Number(row.head)), bytes = Number(row.bytes);
         // A full audio journal must still accept receipts for durable desktop audio.
         const other = receipts ? [] : await run(conn, 'SELECT bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4,$5) AND owner<>$6', [account, ...audioStreams, account + ':delta-large', owner]);
@@ -262,8 +272,12 @@ export async function createPrivateSyncStore({ root, pool }) {
         for (let offset = 0; offset < ids.length; offset += PAGE_OPERATIONS) {
           const page = ids.slice(offset, offset + PAGE_OPERATIONS);
           const where = ' WHERE owner=$1 AND op IN (' + page.map((_, i) => '$' + (i + 2)).join(',') + ')';
+          // An older tab can retry the same pending ciphertext without its
+          // counter. Check the bounded window by operation ID as well.
           const rows = await run(conn, 'SELECT op,seq,data,NULL AS fingerprint FROM sync_delta' + where
-            + (audio ? ' UNION ALL SELECT op,seq,NULL,fingerprint FROM sync_audio_retired_ops' + where : ''), [owner, ...page]);
+            + (audio ? ' UNION ALL SELECT op,seq,NULL,fingerprint FROM sync_audio_retired_ops' + where : '')
+            + (audio && owner === parentOwner + ':live-audio-v2'
+              ? ' UNION ALL SELECT op,seq,NULL,fingerprint FROM sync_audio_window' + where : ''), [owner, ...page]);
           for (const row of rows) existing.set(row.op, row);
           if (audio && head >= firstPackedReceipt) await loadAudioReceipts(run, conn, owner, page, existing);
         }
@@ -280,6 +294,7 @@ export async function createPrivateSyncStore({ root, pool }) {
           pending.set(operation.id, { seq: head, data });
           acknowledgements.push({ id: operation.id, seq: head });
         }
+        if (ordered) await ordered.commit(acknowledgements);
         if (pending.size === 0) return { acknowledgements };
         // Receipts are replayable hints. Never reclaim unconfirmed audio or meetings here.
         if (receipts && bytes > quota) {
@@ -311,9 +326,9 @@ export async function createPrivateSyncStore({ root, pool }) {
           const values = inserts.slice(offset, offset + PAGE_OPERATIONS).map(([id, operation]) => {
             const i = params.length;
             params.push(operation.seq, id, operation.data, Buffer.byteLength(operation.data));
-            return `($1,$${i+1},$${i+2},$${i+3},$${i+4})`;
+            return `($1,$${i+1},$${i+2},$${i+3},$${i+4},${ordered ? 1 : 'NULL'})`;
           });
-          await run(conn, 'INSERT INTO sync_delta(owner,seq,op,data,payload_bytes) VALUES ' + values.join(','), params);
+          await run(conn, 'INSERT INTO sync_delta(owner,seq,op,data,payload_bytes,numbered) VALUES ' + values.join(','), params);
         }
         await run(conn, 'UPDATE sync_vaults SET head=$2,bytes=$3 WHERE owner=$1', [owner, head, bytes]);
         return { acknowledgements };

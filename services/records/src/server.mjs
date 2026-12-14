@@ -43,7 +43,7 @@ import { createAuth } from './auth.mjs';
 import { readConfig, saveConfig, publicConfig, canConfigure } from './config.mjs';
 import { minutesModelVersion } from './config.mjs';
 import { testRealtime, realtimeEnabled } from './realtime-minutes.mjs';
-import { providerStatus, transcribe, completeJson, waveHeader } from './providers.mjs';
+import { providerFeatures, providerStatus, transcribe, completeJson, waveHeader } from './providers.mjs';
 import { sharedMinutes } from '../../../packages/records/src/shared-content.mjs';
 import { exportMinutesMarkdown, attachmentHeader } from './markdown-export.mjs';
 import { createExtensions } from './integrations/extensions.mjs';
@@ -54,6 +54,10 @@ import { createFeishu } from './integrations/feishu.mjs';
 import { feishuRoutes } from './integrations/feishu-routes.mjs';
 
 async function readBytes(request, max = 600000) {
+  if (Number(request.headers['content-length']) > max) {
+    request.resume();
+    throw new DomainError('body_too_large', 413);
+  }
   let size = 0; const chunks = [];
   for await (const chunk of request) { size += chunk.length; requireThat(size <= max, 'body_too_large', 413); chunks.push(chunk); }
   return Buffer.concat(chunks);
@@ -120,7 +124,8 @@ export async function createRecordServer(options = {}) {
     requireThat(repo.backend === 'postgres', 'private_sync_postgres_required', 500);
   }
   const syncStore = syncOrigin && await repo.privateSync();
-  const syncRoutes = syncOrigin && createPrivateSyncRoutes({ store: syncStore, origin: syncOrigin, repo, auth, iceEnv: options.syncIceEnv });
+  const syncRoutes = syncOrigin && createPrivateSyncRoutes({ store: syncStore, origin: syncOrigin, repo, auth,
+    iceEnv: options.syncIceEnv, offerOrderedAudio: options.offerOrderedAudio });
   const accountAuth = syncOrigin && await (await import('./account-auth.mjs')).createAccountAuth({ repo, auth, store: syncStore, origin: syncOrigin });
   const desktopSync = options.localAccount && createDesktopPrivateSync({ root: repo.root, ...options.desktopSync });
 
@@ -351,7 +356,7 @@ export async function createRecordServer(options = {}) {
       }
       if (path === '/api/settings/providers') {
         requireThat(canManageSettings(user), 'configuration_admin_required', 403);
-        if (req.method === 'GET') { send(res, 200, { values: {...publicConfig(await readConfig(repo.root)),AUTO_AUDIO_MINUTES:String(user.autoAudioMinutes===true)} }); return; }
+        if (req.method === 'GET') { send(res, 200, { values: {...publicConfig(await readConfig(repo.root,process.env,{probeLocal:true})),AUTO_AUDIO_MINUTES:String(user.autoAudioMinutes===true)} }); return; }
         if (req.method === 'PUT') {
         const input=await readBody(req,20000),audioDefault=input.AUTO_AUDIO_MINUTES;
         requireThat(audioDefault===undefined||['true','false'].includes(audioDefault),'invalid_minutes_default',400);
@@ -409,10 +414,10 @@ export async function createRecordServer(options = {}) {
         const savedConfig=await readConfig(repo.root);
       if(user.autoAudioMinutes===true&&audioMinutesEnabled(savedConfig)){
         if(input.realtimeAudioConsent===undefined)input.realtimeAudioConsent=true;
-        if(input.autoMinutes===undefined)input.autoMinutes=providerStatus(savedConfig).minutes;
+        if(input.autoMinutes===undefined)input.autoMinutes=providerFeatures(savedConfig).minutes;
       }
       const config = recordMinutesConfig(input,savedConfig);
-      requireThat(!input.autoMinutes || providerStatus(config).minutes, 'minutes_not_configured', 503);
+      requireThat(!input.autoMinutes || providerFeatures(config).minutes, 'minutes_not_configured', 503);
       requireThat(!input.autoMinutes || !audioMinutesEnabled(config) || input.realtimeAudioConsent === true, 'realtime_audio_consent_required', 403);
         const value=createRecord(user.id, {...input,learningEnabled:await learningEnabled()});await prepareAudioBackup(repo,value);const r=await repo.insert(value);
         send(res, 201, publicRecord(r)); return;
@@ -498,7 +503,7 @@ export async function createRecordServer(options = {}) {
       if (action === 'automation' && req.method === 'PATCH') {
         const body = await readBody(req, 4000);
         const config = recordMinutesConfig({...record,realtimeAudioConsent:record.realtimeAudioConsent||body.realtimeAudioConsent},await readConfig(repo.root));
-      requireThat(!body.enabled || providerStatus(config).minutes, 'minutes_not_configured', 503);
+      requireThat(!body.enabled || providerFeatures(config).minutes, 'minutes_not_configured', 503);
       requireThat(!body.enabled || !audioMinutesEnabled(config) || record.realtimeAudioConsent || body.realtimeAudioConsent === true, 'realtime_audio_consent_required', 403);
         const result = await changeOwned(id, user, r => { setAutomation(r, body); return publicRecord(r); });
         send(res, 200, result); return;
@@ -520,7 +525,7 @@ export async function createRecordServer(options = {}) {
       if (action === 'corrections' && req.method === 'GET') { send(res, 200, await correctionCandidates(repo, record)); return; }
       if (action === 'corrections/model' && req.method === 'POST') {
         const config = await readConfig(repo.root);
-        requireThat(providerStatus(config).textMinutes, 'minutes_not_configured', 503);
+        requireThat(providerFeatures(config).textMinutes, 'minutes_not_configured', 503);
         send(res, 200, await correctionCandidates(repo, record, {model:true,config})); return;
       }
       if (action.startsWith('minutes/versions/') && req.method === 'GET') {
@@ -657,7 +662,7 @@ export async function createRecordServer(options = {}) {
       else if (action === 'minutes' && req.method === 'POST') {
         const config = recordMinutesConfig({...record,realtimeAudioConsent:record.realtimeAudioConsent||body.realtimeAudioConsent},await readConfig(repo.root)), mode = body.mode || 'model';
         requireThat(['model', 'extractive'].includes(mode), 'invalid_minutes_mode', 400);
-        requireThat(mode === 'extractive' || providerStatus(config).minutes || providerStatus(config).fixture, 'minutes_not_configured', 503);
+        requireThat(mode === 'extractive' || providerFeatures(config).minutes || providerFeatures(config).fixture, 'minutes_not_configured', 503);
         requireThat(mode !== 'model' || !audioMinutesEnabled(config) || record.realtimeAudioConsent || body.realtimeAudioConsent === true, 'realtime_audio_consent_required', 403);
       result = await changeOwned(id, user, r => { if (mode === 'model' && body.realtimeAudioConsent === true) r.realtimeAudioConsent = true; return requestMinutes(r, { ...body, mode, modelVersion: mode === 'extractive' ? 'local-extractive-v1' : minutesModelVersion(config) || 'default', modelRouting: mode === 'extractive' ? '' : minutesModelRouting(config) }); });
       }

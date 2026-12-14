@@ -171,6 +171,7 @@ struct MeetingWebView: UIViewRepresentable {
 
         func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
             // The native owner stays alive while the restored page reattaches to its capture ID.
+            microphone.cancelPendingStart()
             load(view)
         }
 

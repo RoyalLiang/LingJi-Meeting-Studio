@@ -27,7 +27,7 @@ import { readConfig } from './config.mjs';
 import { recordAsrConfig, loadVocabulary } from './vocabulary.mjs';
 import { loadBuiltinVocabulary } from './builtin-vocabulary.mjs';
 import { commitIntents, ruleIntents } from '../../../packages/records/src/intents.mjs';
-import { providerStatus, analyzeIntents, generateMinutes, minutesTimeoutMs, transcribe, translateText } from './providers.mjs';
+import { providerFeatures, providerStatus, analyzeIntents, generateMinutes, minutesTimeoutMs, transcribe, translateText } from './providers.mjs';
 
 import { processRealtimeAudio, createRealtimeMinutesJob, closeRealtime, hasRealtimeSessions, reconcileRealtime, realtimeEnabled } from './realtime-minutes.mjs';
 import { processTranslation } from './translation-worker.mjs';
@@ -37,7 +37,7 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
   const baseConfig = await readConfig(repo.root, process.env, {cache:cacheConfig}), config=baseConfig;
   const learningEnabled=config.RECORD_LEARNING_ENABLED==='true' || (config.RECORD_LEARNING_ENABLED!=='false' && process.env.NODE_ENV==='desktop');
   if (lane === 'learning') {
-    if (learningEnabled && (!providerStatus(config).fixture || providers.learningPreparation)
+    if (learningEnabled && (!providerFeatures(config).fixture || providers.learningPreparation)
       && (!cleanupOnly || checkLearningCleanup(repo, config))) {
       await runLearningCycle(repo, providers, config);
     }
@@ -54,9 +54,9 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
   if (lane === 'workspace') { await processWorkspaceAnalysis(repo, config, providers); return; }
   if (lane === 'realtime' || lane === 'all') await reconcileRealtime(repo, config);
   if(lane==='realtime'&&!realtimeEnabled(config))return;
-  if(['translation','translation-live','translation-preview'].includes(lane)&&!providers.translate&&!providerStatus(config).translation)return;
+  if(['translation','translation-live','translation-preview'].includes(lane)&&!providers.translate&&!providerFeatures(config).translation)return;
   if(lane==='all'||lane==='audio')void cleanupAudioBackups(repo).catch(()=>{});
-  const localAudio = lane === 'audio' && baseConfig.ASR_PROVIDER === 'sensevoice-local' && baseConfig.MINUTES_MODE !== 'doubao-audio-only' && !providers.transcribe && !providerStatus(baseConfig).fixture;
+  const localAudio = lane === 'audio' && baseConfig.ASR_PROVIDER === 'sensevoice-local' && baseConfig.MINUTES_MODE !== 'doubao-audio-only' && !providers.transcribe && !providerFeatures(baseConfig).fixture;
   const records = await repo.listWork({ lane, metadataOnly: true });
   if (lane === 'minutes') records.sort((a,b)=>Number(['sealed','completed'].includes(b.capture))-Number(['sealed','completed'].includes(a.capture)));
   function processCandidate(candidate){return withModelUsage({repo,owner:candidate.owner,workspaceId:candidate.workspaceId||'inbox',recordId:candidate.id,kind:lane},()=>processCandidateRaw(candidate));}
@@ -77,7 +77,7 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
       }
       candidate=await repo.get(candidate.id); if (!candidate) return;
     }
-    const config=recordMinutesConfig(candidate,baseConfig);
+    const config=recordMinutesConfig(candidate,baseConfig), features=providerFeatures(config);
     if (lane !== 'all' && lane !== 'audio' && lane !== 'realtime' && (candidate.deleted || Date.parse(candidate.deleteAt) < Date.now())) return;
     if (candidate.deleted && candidate.cleanup === 'completed' && Date.now() - (candidate.cleanupAt || 0) < 600000) return;
     if (candidate.deleted || Date.parse(candidate.deleteAt) < Date.now()) {
@@ -100,10 +100,10 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
     }
     const realtimeWork = lane === 'all' ? processRealtimeAudio(repo, candidate, config, providers.realtimeFactory) : Promise.resolve();
     const audioConfig = await recordAsrConfig(repo, candidate, config);
-    const speakerMode=!providers.transcribe && providerStatus(config).asrProvider==='doubao' && providerStatus(config).asr && !providerStatus(config).fixture && ['auto','zh','en','zhen'].includes(candidate.language);
-    const funasrMode=!providers.transcribe && ['funasr','sensevoice-local'].includes(config.ASR_PROVIDER) && config.MINUTES_MODE!=='doubao-audio-only' && !providerStatus(config).fixture;
+    const speakerMode=!providers.transcribe && features.asrProvider==='doubao' && providerStatus(config).asr && !features.fixture && ['auto','zh','en','zhen'].includes(candidate.language);
+    const funasrMode=!providers.transcribe && ['funasr','sensevoice-local'].includes(config.ASR_PROVIDER) && config.MINUTES_MODE!=='doubao-audio-only' && !features.fixture;
     async function processAudio() {
-      if (funasrMode || speakerMode || (config.MINUTES_MODE === 'doubao-audio-only' && !providerStatus(config).fixture)) return;
+      if (funasrMode || speakerMode || (config.MINUTES_MODE === 'doubao-audio-only' && !features.fixture)) return;
     let claimed;
     if (candidate.chunks.some(c => c.state !== 'done' && c.attempts < 5 && (!c.retryAt || c.retryAt <= Date.now()) && (!c.lease || c.lease < Date.now()))) await repo.change(candidate.id, r => {
       if (r.deleted || Date.parse(r.deleteAt) <= Date.now()) return;
@@ -134,12 +134,12 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
     }
     }
     if (funasrMode) { closeSpeakerStreams(repo,candidate.id); await processFunasrAudio(repo,candidate,audioConfig,providers.funasr,providers.localStreaming); }
-    if (config.MINUTES_MODE === 'doubao-audio-only' && !providerStatus(config).fixture) { closeSpeakerStreams(repo,candidate.id); await processDoubaoModelAudio(repo,candidate,config); }
+    if (config.MINUTES_MODE === 'doubao-audio-only' && !features.fixture) { closeSpeakerStreams(repo,candidate.id); await processDoubaoModelAudio(repo,candidate,config); }
     if (speakerMode) await processSpeakerSources(repo,candidate,audioConfig);
     // Two independent sources can progress together; a source remains strictly ordered.
     await Promise.all([processAudio(), processAudio(), realtimeWork]);
     }
-    if (['all','translation','translation-live','translation-preview'].includes(lane) && (providers.translate || providerStatus(config).translation)) {
+    if (['all','translation','translation-live','translation-preview'].includes(lane) && (providers.translate || features.translation)) {
       await processTranslation(repo,candidate.id,(text,target,options)=>(providers.translate || translateText)(text,target,config,options),
         lane === 'translation-preview' ? 'preview' : lane === 'translation-live' ? 'live' : lane === 'translation' ? 'history' : 'all');
     }
@@ -154,7 +154,7 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
       }, {returnRecord:false});
       if (claim) {
         try {
-          const model = updated.analysisConsent === true && providerStatus(config).textMinutes && JSON.stringify({transcript:claim.snapshot,context:claim.context}).length <= 180000;
+          const model = updated.analysisConsent === true && features.textMinutes && JSON.stringify({transcript:claim.snapshot,context:claim.context}).length <= 180000;
           const result = model ? await (providers.intents || analyzeIntents)(claim.snapshot, config, claim.context) : ruleIntents(claim.snapshot);
           await repo.change(candidate.id, r => { if (r.generation !== claim.generation) return; commitIntents(r, claim.snapshot, result, model ? 'model' : 'rules', claim.revision, claim.generation); delete r.intentLease; delete r.intentRetryAt; }, {returnRecord:false});
         } catch (error) {
@@ -171,7 +171,7 @@ export async function runCycle(repo, providers = {}, { lane = 'all', cacheConfig
       const now=Date.now();
       if (r.deleted || Date.parse(r.deleteAt) <= now) return;
       claimedConfig = recordMinutesConfig(r, baseConfig);
-      if (providerStatus(claimedConfig).minutes && (!audioMinutesEnabled(claimedConfig) || r.realtimeAudioConsent)) {
+      if (providerFeatures(claimedConfig).minutes && (!audioMinutesEnabled(claimedConfig) || r.realtimeAudioConsent)) {
         queueAutomaticMinutes(r, minutesModelVersion(claimedConfig), now, minutesModelRouting(claimedConfig));
       }
       const reclaimable=job=>job.status==='queued'||(job.status==='running'&&(!Number.isFinite(job.lease)||job.lease<=now));

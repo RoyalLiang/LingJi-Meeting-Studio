@@ -1,5 +1,6 @@
 use super::{Application,Applications,Target};
 use std::{collections::{BTreeMap,BTreeSet},ffi::{c_void,CStr},mem::size_of,ptr::NonNull,time::{Duration,Instant}};
+use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 use objc2::{rc::Retained,AnyThread};
 use objc2_core_audio::*;
 use objc2_core_foundation::{kCFAllocatorDefault,kCFTypeArrayCallBacks,kCFTypeDictionaryKeyCallBacks,kCFTypeDictionaryValueCallBacks,CFArray,CFDictionary,CFMutableDictionary,CFRetained,CFString};
@@ -7,10 +8,16 @@ use objc2_foundation::{NSArray,NSNumber,NSString};
 use objc2_app_kit::{NSWorkspace,NSApplicationActivationPolicy};
 use cpal::traits::{HostTrait,DeviceTrait};
 
+// Public Darwin sys/proc_info.h flag, absent from this version of libc.
+const PROC_FLAG_INEXIT: u32 = 4;
 fn info(pid:u32)->Option<libc::proc_bsdinfo>{
+ if pid <= 1 || pid > i32::MAX as u32 { return None; }
  let mut value=std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
  let count=unsafe{libc::proc_pidinfo(pid as i32,libc::PROC_PIDTBSDINFO,0,value.as_mut_ptr().cast(),size_of::<libc::proc_bsdinfo>() as i32)};
- if count!=size_of::<libc::proc_bsdinfo>() as i32{return None;}Some(unsafe{value.assume_init()})
+ if count!=size_of::<libc::proc_bsdinfo>() as i32{return None;}
+ let info = unsafe { value.assume_init() };
+ if info.pbi_pid != pid || info.pbi_status == libc::SZOMB || info.pbi_flags & PROC_FLAG_INEXIT != 0 { return None; }
+ Some(info)
 }
 fn target(pid:u32)->Option<Target>{let value=info(pid)?;if value.pbi_uid!=unsafe{libc::geteuid()}{return None;}Some(Target{pid,started:format!("{}{:06}",value.pbi_start_tvsec,value.pbi_start_tvusec)})}
 fn alive(selected:&Target)->Result<(),String>{if target(selected.pid).as_ref()!=Some(selected){return Err("所选应用已退出或重新启动，请重新选择应用。".into());}Ok(())}
@@ -20,10 +27,15 @@ pub fn list()->Result<Applications,String>{
  }
  objc2::rc::autoreleasepool(|_| list_supported())
 }
+fn selectable_host(pid: i32, policy: NSApplicationActivationPolicy, bundle: Option<&str>) -> bool {
+ pid > 1 && pid as u32 != std::process::id() && policy == NSApplicationActivationPolicy::Regular
+  && !bundle.is_some_and(|id| id == "com.apple.WebKit" || id.starts_with("com.apple.WebKit."))
+}
 fn list_supported()->Result<Applications,String>{
  let mut apps=BTreeMap::new();
  for app in NSWorkspace::sharedWorkspace().runningApplications().iter(){
-  let pid=app.processIdentifier();if pid<=0||pid as u32==std::process::id()||app.activationPolicy()!=NSApplicationActivationPolicy::Regular {continue;}
+  let pid=app.processIdentifier();
+  if !selectable_host(pid, app.activationPolicy(), app.bundleIdentifier().map(|id| id.to_string()).as_deref()) {continue;}
   if let (Some(selected),Some(name))=(target(pid as u32),app.localizedName()){apps.insert(selected.pid,Application{id:selected.id(),label:name.to_string()});}
  }
  let mut applications:Vec<_>=apps.into_values().collect();super::distinguish_instances(&mut applications);applications.sort_by(|a,b|a.label.cmp(&b.label));applications.truncate(256);
@@ -38,14 +50,20 @@ fn objects()->Result<Vec<AudioObjectID>,String>{
  if bytes>0 {check(unsafe{AudioObjectGetPropertyData(kAudioObjectSystemObject as u32,NonNull::from(&address),0,std::ptr::null(),NonNull::from(&mut bytes),NonNull::new(result.as_mut_ptr().cast()).unwrap())})?;result.truncate(bytes as usize/size_of::<AudioObjectID>());}
  Ok(result)
 }
-fn unique_bundle(pid: u32) -> Option<String> {
+// Do not trust a cached application ID just because its PID is still alive.
+// A helper or an accessory app is not itself a user-selectable host.
+fn checked_host(pid: u32) -> Result<(Option<String>, bool),String> {
  let apps = NSWorkspace::sharedWorkspace().runningApplications();
- let mut regular = apps.iter().filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular);
- let bundle = regular.find(|app| app.processIdentifier() == pid as i32)?.bundleIdentifier()?.to_string();
- if bundle.is_empty() || apps.iter().any(|app| app.processIdentifier() != pid as i32
-    && app.activationPolicy() == NSApplicationActivationPolicy::Regular
-    && app.bundleIdentifier().is_some_and(|other| other.to_string() == bundle)) { return None; }
- Some(bundle)
+ let app = apps.iter().find(|app| app.processIdentifier() == pid as i32).ok_or(OWNER_CHANGED)?;
+ let bundle = app.bundleIdentifier().map(|id| id.to_string());
+ if !selectable_host(app.processIdentifier(), app.activationPolicy(), bundle.as_deref()) || app.localizedName().is_none() {
+  return Err("无法确认该进程是独立的会议应用，请重新选择应用。".into());
+ }
+ let unique = bundle.as_ref().is_some_and(|id| !id.is_empty() && !apps.iter().any(|other|
+    other.processIdentifier() != pid as i32
+    && other.activationPolicy() != NSApplicationActivationPolicy::Prohibited
+    && other.bundleIdentifier().is_some_and(|other_id| other_id.to_string() == *id)));
+ Ok((bundle, unique))
 }
 fn audio_bundle(object: AudioObjectID) -> Option<String> {
  let mut raw = std::ptr::null_mut::<CFString>();
@@ -63,7 +81,7 @@ fn attributed_helper(bundle: Option<&str>, reported: Option<&str>) -> bool {
  matches!((bundle, reported), (Some(id), Some(other)) if !id.is_empty() && id == other && !id.starts_with("com.apple.WebKit."))
 }
 type Birth = (u64, u64);
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Process { parent: u32, born: Birth }
 fn process(pid: u32) -> Option<Process> {
  let p = info(pid)?;
@@ -85,20 +103,73 @@ fn belongs(mut pid: u32, selected: u32, helpers: &BTreeSet<u32>, mut lookup: imp
  }
  false
 }
-fn descendants(selected:&Target)->Result<Vec<AudioObjectID>,String>{
+#[derive(Debug, PartialEq)]
+struct Selection { host: Option<String>, members: BTreeMap<AudioObjectID, (u32, Process)>, waiting: bool }
+const OWNER_CHANGED: &str = "应用声音来源已变化，已停止该音源。请重新选择应用。";
+fn audio_pid(object: AudioObjectID) -> Option<u32> {
+ let mut pid = 0u32;
+ let mut bytes = size_of::<u32>() as u32;
+ let status = unsafe { AudioObjectGetPropertyData(object, NonNull::from(&property(kAudioProcessPropertyPID)),
+  0, std::ptr::null(), NonNull::from(&mut bytes), NonNull::from(&mut pid).cast()) };
+ (status == 0 && bytes as usize == size_of::<u32>() && pid > 1 && pid <= i32::MAX as u32).then_some(pid)
+}
+fn audio_process(pid: u32) -> Option<AudioObjectID> {
+ let pid = i32::try_from(pid).ok()?;
+ let mut object: AudioObjectID = 0;
+ let mut bytes = size_of::<AudioObjectID>() as u32;
+ let status = unsafe { AudioObjectGetPropertyData(kAudioObjectSystemObject as u32,
+  NonNull::from(&property(kAudioHardwarePropertyTranslatePIDToProcessObject)),
+  size_of::<i32>() as u32, (&pid as *const i32).cast(), NonNull::from(&mut bytes),
+  NonNull::from(&mut object).cast()) };
+ (status == 0 && bytes as usize == size_of::<AudioObjectID>() && object != 0).then_some(object)
+}
+impl Selection {
+ fn ids(&self) -> Vec<AudioObjectID> { self.members.keys().copied().collect() }
+ fn validate(&self, mut lookup: impl FnMut(u32) -> Option<Process>,
+             mut translate: impl FnMut(u32) -> Option<AudioObjectID>) -> Result<(),String> {
+  for (&object, &(pid, identity)) in &self.members {
+   if translate(pid) != Some(object) || lookup(pid) != Some(identity) { return Err(OWNER_CHANGED.into()); }
+  }
+  Ok(())
+ }
+ fn changed(&self, next: &Self) -> Result<bool,String> {
+  if self.host != next.host { return Err(OWNER_CHANGED.into()); }
+  for (id, owner) in &next.members {
+   // A numeric CoreAudio ID reused for another process is not continuity.
+   if self.members.get(id).is_some_and(|old| old != owner) { return Err(OWNER_CHANGED.into()); }
+  }
+  Ok(self.members != next.members)
+ }
+}
+fn output_running(object: AudioObjectID) -> bool {
+ let mut running = 0u32;
+ let mut bytes = size_of::<u32>() as u32;
+ let status = unsafe { AudioObjectGetPropertyData(object,
+  NonNull::from(&property(kAudioProcessPropertyIsRunningOutput)), 0, std::ptr::null(),
+  NonNull::from(&mut bytes), NonNull::from(&mut running).cast()) };
+ status == 0 && bytes as usize == size_of::<u32>() && running == 1
+}
+fn selection(members: BTreeMap<AudioObjectID, (u32, Process)>, running: impl FnMut(AudioObjectID) -> bool) -> Result<Selection,String> {
+ if members.is_empty() {
+  return Err("无法确认所选应用的声音归属，未接入其他应用。请先播放会议声音再重新选择。".into());
+ }
+ // A registered process may be input-only. Probe *only* attributed clients;
+ // never add a shared WebKit object just because it is currently playing.
+ let waiting = !members.keys().copied().any(running);
+ Ok(Selection { host: None, members, waiting })
+}
+fn descendants(selected:&Target)->Result<Selection,String>{
  alive(selected)?;
  let mut parents = BTreeMap::new();
  let mut lookup = |pid| *parents.entry(pid).or_insert_with(|| process(pid));
  let mut candidates = Vec::new();
  let mut helpers = BTreeSet::new();
- let mut selected_bundle = None;
+ let (host, unique) = checked_host(selected.pid)?;
  for object in objects()? {
-  let mut pid=0u32;let mut bytes=size_of::<u32>() as u32;let address=property(kAudioProcessPropertyPID);
-  if unsafe{AudioObjectGetPropertyData(object,NonNull::from(&address),0,std::ptr::null(),NonNull::from(&mut bytes),NonNull::from(&mut pid).cast())}!=0 || bytes as usize != size_of::<u32>() {continue;}
-  if pid <= 1 || pid == std::process::id() { continue; }
+  let Some(pid) = audio_pid(object) else { continue; };
+  if pid == std::process::id() { continue; }
   if pid != selected.pid && lookup(pid).is_some_and(|p| p.parent == 1) {
-   let bundle = selected_bundle.get_or_insert_with(|| unique_bundle(selected.pid));
-   if bundle.is_some() && attributed_helper(bundle.as_deref(), audio_bundle(object).as_deref()) {
+   if unique && attributed_helper(host.as_deref(), audio_bundle(object).as_deref()) {
     helpers.insert(pid);
    }
   }
@@ -106,20 +177,25 @@ fn descendants(selected:&Target)->Result<Vec<AudioObjectID>,String>{
  }
  // Enumerate first: a child audio client can precede the attributed XPC
  // service in the CoreAudio snapshot. Never infer a host from generic WebKit.
- let mut result = Vec::new();
+ let mut result = BTreeMap::new();
  for (object,pid) in candidates {
-  if belongs(pid, selected.pid, &helpers, &mut lookup) { result.push(object); }
+  if belongs(pid, selected.pid, &helpers, &mut lookup) {
+   result.insert(object, (pid, lookup(pid).ok_or(OWNER_CHANGED)?));
+  }
  }
- result.sort_unstable();result.dedup();alive(selected)?;
- if result.is_empty() {return Err("无法确认所选应用的音频进程，请先播放声音或重新选择应用。".into());}
- Ok(result)
+ let mut selected_audio = selection(result, output_running)?;
+ selected_audio.host = host;
+ // Confirm the reverse PID mapping after the snapshot, before touching a tap.
+ selected_audio.validate(process, audio_process)?;
+ alive(selected)?;
+ Ok(selected_audio)
 }
 fn check(status:i32)->Result<(),String>{if status==0{Ok(())}else{Err(format!("无法接入所选应用声音，请检查音频权限后重试（{status}）。"))}}
 fn numbers(ids:&[AudioObjectID])->Retained<NSArray<NSNumber>>{NSArray::from_retained_slice(&ids.iter().map(|id|NSNumber::new_u32(*id)).collect::<Vec<_>>())}
 
 struct Processes {
  request: std::sync::mpsc::SyncSender<()>,
- result: std::sync::mpsc::Receiver<Result<Vec<AudioObjectID>, String>>,
+ result: std::sync::mpsc::Receiver<Result<Selection, String>>,
 }
 impl Processes {
  fn start(selected: Target) -> Result<Self,String> {
@@ -135,7 +211,7 @@ impl Processes {
   }).map_err(|e| e.to_string())?;
   Ok(Self { request, result })
  }
- fn poll(&self, selected: &Target, since: Instant) -> Result<Option<Vec<AudioObjectID>>, String> {
+ fn poll(&self, selected: &Target, since: Instant) -> Result<Option<Selection>, String> {
   // A completed enumeration can already be stale when capture resumes.
   if since.elapsed() >= Duration::from_secs(3) {
    return Err("无法及时核实应用声音来源，请重新接入".into());
@@ -152,21 +228,24 @@ impl Processes {
 
 pub struct Tap {
  selected:Target,description:Retained<CATapDescription>,tap:AudioObjectID,aggregate:AudioObjectID,
- ids:Vec<AudioObjectID>,checked:Instant,processes:Processes,refreshing:bool,
+ selection:Selection,checked:Instant,owner_checked:Instant,processes:Processes,refreshing:bool,waiting:Arc<AtomicBool>,
 }
 impl Tap {
- pub fn open(host:&cpal::Host,selected:Target)->Result<(cpal::Device,Self,String),String>{
+ pub fn open(host:&cpal::Host,selected:Target,waiting:Arc<AtomicBool>)->Result<(cpal::Device,Self,String),String>{
   if !objc2::available!(macos = 14.2) { return Err("按应用录音需要 macOS 14.2 或更高版本。".into()); }
-  objc2::rc::autoreleasepool(|_| Self::open_supported(host, selected))
+  objc2::rc::autoreleasepool(|_| Self::open_supported(host, selected, waiting))
  }
- fn open_supported(host:&cpal::Host,selected:Target)->Result<(cpal::Device,Self,String),String>{
-  alive(&selected)?;let ids=descendants(&selected)?;
+ fn open_supported(host:&cpal::Host,selected:Target,waiting:Arc<AtomicBool>)->Result<(cpal::Device,Self,String),String>{
+  let initial = descendants(&selected)?;
+  waiting.store(initial.waiting, Ordering::Release);
+  let ids = initial.ids();
   let description=unsafe{CATapDescription::initStereoMixdownOfProcesses(CATapDescription::alloc(),&numbers(&ids))};
   unsafe{description.setPrivate(true);description.setExclusive(false);description.setMuteBehavior(CATapMuteBehavior::Unmuted);description.setName(&NSString::from_str("Lingji selected application"));}
   // A new instance with the same bundle must be selected explicitly.
   if objc2::available!(macos = 26.0) { unsafe { description.setProcessRestoreEnabled(false); } }
   let processes = Processes::start(selected.clone())?;
-  let mut guard=Self{selected,description,tap:0,aggregate:0,ids,checked:Instant::now(),processes,refreshing:false};
+  let mut guard=Self{selected,description,tap:0,aggregate:0,selection:initial,checked:Instant::now(),owner_checked:Instant::now(),processes,refreshing:false,waiting};
+  guard.validate()?;
   check(unsafe{AudioHardwareCreateProcessTap(Some(&guard.description),&mut guard.tap)})?;
   let uid=format!("com.lingji.application.{}.{}",std::process::id(),guard.tap);
   let properties=create_audio_aggregate_device_properties(unsafe{guard.description.UUID().UUIDString()},&uid,"Lingji selected application");
@@ -182,22 +261,39 @@ impl Tap {
   let label=list()?.applications.into_iter().find(|app|app.id==guard.selected.id()).map(|app|app.label).unwrap_or_else(||"所选应用".into());
   Ok((device,guard,format!("应用声音 · {label}")))
  }
+ pub fn validate(&self) -> Result<(),String> {
+  self.selection.validate(process, audio_process)?;
+  alive(&self.selected)
+ }
  pub fn refresh(&mut self)->Result<(),String>{
+  // The metadata worker may be blocked in CoreAudio. Do not depend on
+  // that round-trip to notice that the selected owner has already exited.
+  if self.owner_checked.elapsed() >= Duration::from_millis(200) {
+   alive(&self.selected)?;
+   self.owner_checked = Instant::now();
+  }
   if !self.refreshing {
    if self.checked.elapsed() < Duration::from_secs(1) { return Ok(()); }
    self.checked = Instant::now();
    self.processes.request.try_send(()).map_err(|_| "应用进程监测已停止")?;
    self.refreshing = true;
   }
-  let Some(ids) = self.processes.poll(&self.selected, self.checked)? else { return Ok(()); };
+  let Some(next) = self.processes.poll(&self.selected, self.checked)? else { return Ok(()); };
   self.refreshing = false;
-  if ids == self.ids { return Ok(()); }
-  objc2::rc::autoreleasepool(|_| self.refresh_processes(ids))
+  if self.selection.changed(&next)? {
+   next.validate(process, audio_process)?;
+   alive(&self.selected)?;
+   objc2::rc::autoreleasepool(|_| self.refresh_processes(next.ids()))?;
+  }
+  // Output activity can change while the same IDs stay registered.
+  self.waiting.store(next.waiting, Ordering::Release);
+  self.selection = next;
+  Ok(())
  }
  fn refresh_processes(&mut self, ids: Vec<AudioObjectID>)->Result<(),String>{
   unsafe{self.description.setProcesses(&numbers(&ids));self.description.setExclusive(false);}
   let description=&*self.description as *const CATapDescription;
-  check(unsafe{AudioObjectSetPropertyData(self.tap,NonNull::from(&property(kAudioTapPropertyDescription)),0,std::ptr::null(),size_of::<*const CATapDescription>() as u32,NonNull::from(&description).cast())})?;self.ids=ids;Ok(())
+  check(unsafe{AudioObjectSetPropertyData(self.tap,NonNull::from(&property(kAudioTapPropertyDescription)),0,std::ptr::null(),size_of::<*const CATapDescription>() as u32,NonNull::from(&description).cast())})?;Ok(())
  }
 }
 impl Drop for Tap {fn drop(&mut self){unsafe{if self.aggregate!=0{let _=AudioHardwareDestroyAggregateDevice(self.aggregate);}if self.tap!=0{let _=AudioHardwareDestroyProcessTap(self.tap);}}}}
@@ -315,6 +411,16 @@ pub fn create_audio_aggregate_device_properties(
 mod tests {
  use super::*;
  #[test]
+ fn a_saved_target_cannot_select_an_accessory_or_shared_runtime() {
+  let pid = if std::process::id()==42 { 43 } else { 42 };
+  let regular = NSApplicationActivationPolicy::Regular;
+  assert!(selectable_host(pid, regular, Some("com.apple.Safari")));
+  assert!(selectable_host(pid, regular, Some("local.test.Host")));
+  assert!(!selectable_host(pid, NSApplicationActivationPolicy::Accessory, Some("local.test.Host")));
+  assert!(!selectable_host(pid, regular, Some("com.apple.WebKit.GPU")));
+  assert!(!selectable_host(std::process::id() as i32, regular, Some("local.test.Host")));
+ }
+ #[test]
  fn helper_attribution_needs_an_exact_unambiguous_bundle() {
   let safari = Some("com.apple.Safari");
   assert!(attributed_helper(safari, safari));
@@ -338,6 +444,50 @@ mod tests {
   for pid in [31,33,34,35,36,37] { assert!(!belongs(pid, 10, &roots, lookup)); }
   assert!(!belongs(32, 10, &BTreeSet::new(), lookup));
  }
+ fn fixture(ids: &[u32]) -> BTreeMap<AudioObjectID, (u32, Process)> {
+  ids.iter().map(|&id| (id, (id + 100, Process {parent:1, born:(200,0)}))).collect()
+ }
+ #[test]
+ fn reused_objects_pids_and_reparented_helpers_fail_closed() {
+  let original = selection(fixture(&[8]), |_| true).unwrap();
+  let idle = selection(fixture(&[8]), |_| false).unwrap();
+  assert!(!original.changed(&idle).unwrap());
+  let owner = original.members[&8].1;
+  assert!(original.validate(|_| Some(owner), |_| Some(8)).is_ok());
+  assert!(original.validate(|_| None, |_| Some(8)).is_err());
+  assert!(original.validate(|_| Some(owner), |_| Some(9)).is_err());
+  assert!(original.validate(|_| Some(Process{parent:42,..owner}), |_| Some(8)).is_err());
+  let mut reused = selection(fixture(&[8]), |_| true).unwrap();
+  reused.host = Some("local.test.Other".into());
+  assert!(original.changed(&reused).is_err());
+  reused.host = None;
+  reused.members.get_mut(&8).unwrap().1.born = (201,0);
+  assert!(original.changed(&reused).is_err());
+  reused.members.insert(8,(1234,owner));
+  assert!(original.changed(&reused).is_err());
+  assert!(original.changed(&selection(fixture(&[8,9]), |_| true).unwrap()).unwrap());
+ }
+ #[test]
+ fn exited_owner_is_rejected_even_before_its_parent_reaps_it() {
+  use std::process::{Command, Stdio};
+  let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).spawn().unwrap();
+  let identity = target(child.id()).unwrap();
+  drop(child.stdin.take());
+  let deadline = Instant::now() + Duration::from_secs(2);
+  while alive(&identity).is_ok() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(10)); }
+  let result = alive(&identity);
+  child.wait().unwrap();
+  assert!(result.is_err());
+ }
+ #[test]
+ fn registered_host_is_not_proof_of_output_and_unowned_webkit_cannot_clear_waiting() {
+  let idle = selection(fixture(&[8,8]), |object| object == 42).unwrap();
+  assert_eq!(idle.ids(), vec![8]);
+  assert!(idle.waiting);
+  assert!(!selection(idle.members.clone(), |object| object == 8).unwrap().waiting);
+  assert!(!selection(fixture(&[8,9]), |object| object == 9).unwrap().waiting);
+  assert!(selection(fixture(&[]), |_| panic!("unattributed process must not be queried")).is_err());
+ }
  #[test]
  fn ready_process_snapshot_still_requires_a_fresh_request_and_live_owner() {
   let current = target(std::process::id()).unwrap();
@@ -345,18 +495,18 @@ mod tests {
   let (done, result) = std::sync::mpsc::sync_channel(1);
   let processes = Processes { request, result };
   assert_eq!(processes.poll(&current, Instant::now()).unwrap(), None);
-  done.send(Ok(vec![7])).unwrap();
-  assert_eq!(processes.poll(&current, Instant::now()).unwrap(), Some(vec![7]));
+  done.send(Ok(Selection { host:None, members:fixture(&[7]), waiting:true })).unwrap();
+  assert_eq!(processes.poll(&current, Instant::now()).unwrap(), Some(Selection { host:None, members:fixture(&[7]), waiting:true }));
   let stale = Target { pid: current.pid, started: format!("{}0", current.started) };
-  done.send(Ok(vec![7])).unwrap();
+  done.send(Ok(Selection { host:None, members:fixture(&[7]), waiting:true })).unwrap();
   assert!(processes.poll(&stale, Instant::now()).is_err());
-  done.send(Ok(vec![7])).unwrap();
+  done.send(Ok(Selection { host:None, members:fixture(&[7]), waiting:true })).unwrap();
   assert!(processes.poll(&current, Instant::now() - Duration::from_secs(4)).is_err());
  }
  #[test]
  fn process_identity_is_stable_and_reused_pid_cannot_broaden_the_tap(){
   let current=target(std::process::id()).unwrap();assert_eq!(target(current.pid),Some(current.clone()));assert!(alive(&current).is_ok());
   let stale=Target{pid:current.pid,started:format!("{}0",current.started)};assert!(alive(&stale).is_err());assert!(descendants(&stale).is_err());
-  let host=cpal::default_host();assert!(Tap::open(&host,stale).is_err());
+  let host=cpal::default_host();assert!(Tap::open(&host,stale,Arc::default()).is_err());
  }
 }

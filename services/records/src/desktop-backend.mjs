@@ -17,7 +17,7 @@ import { closeRealtime } from './realtime-minutes.mjs';
 import { closeSpeakerStreams } from './speaker-streams.mjs';
 import { emit } from '../../../packages/records/src/record.mjs';
 import { readConfig, saveConfig, defaults } from './config.mjs';
-import { closeLocalAsr, openLocalAsr, localAsrConfigured } from './local-asr.mjs';
+import { closeLocalAsr, openLocalAsr, localAsrAvailable } from './local-asr.mjs';
 
 export async function recoverTemporaryAudio(root) {
   let pending;
@@ -45,7 +45,7 @@ export async function migrateBundledAsr(repo) {
   const config = await readConfig(repo.root);
   // Only migrate the old, unauthenticated default loopback deployment. Preserve
   // cloud providers and deliberately configured private/custom FunASR services.
-  if (!localAsrConfigured(config) || config.ASR_PROVIDER !== 'funasr' || config.FUNASR_API_URL !== defaults.FUNASR_API_URL || config.FUNASR_MODEL !== 'sensevoice' || config.FUNASR_API_KEY) return false;
+  if (config.ASR_PROVIDER !== 'funasr' || config.FUNASR_API_URL !== defaults.FUNASR_API_URL || config.FUNASR_MODEL !== 'sensevoice' || config.FUNASR_API_KEY || !await localAsrAvailable(config)) return false;
   for await (const record of repo.recoveryRecords?.({failedFunasrOnly:true}) ?? await repo.list()) {
     if (record.deleted || !record.sources.some(source => source.asr?.provider === 'funasr' && source.asr.state === 'failed')) continue;
     await repo.change(record.id, r => {

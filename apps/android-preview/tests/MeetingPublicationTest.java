@@ -14,6 +14,8 @@ public final class MeetingPublicationTest {
     }
 
     public static void run(Context context) throws IOException {
+        listenerLifecycle();
+        sessionOwnership(context);
         java.util.concurrent.atomic.AtomicInteger syncs = new java.util.concurrent.atomic.AtomicInteger();
         NativeMicrophone.Checkpoints checkpoints = new NativeMicrophone.Checkpoints(() -> {
             if (syncs.incrementAndGet() == 1) throw new IOException("async failure");
@@ -68,6 +70,63 @@ public final class MeetingPublicationTest {
         check(recovered.restore().startsWith("status:8000:"), "valid winner");
         check(android.util.Base64.decode(recovered.read(0), 0).length == MeetingCipher.FRAME, "decrypt winner");
         check("end".equals(recovered.read(MeetingCipher.FRAME)) && recovered.releaseMeeting(MeetingCipher.FRAME), "release");
+    }
+
+    // Exercise listener callbacks without granting notification access,
+    // registering a real call or enabling the microphone on the test device.
+    private static void listenerLifecycle() {
+        MeetingCallListener first = new MeetingCallListener();
+        MeetingCallListener second = new MeetingCallListener();
+        android.app.Notification notification = new android.app.Notification();
+        notification.category = android.app.Notification.CATEGORY_CALL;
+        notification.flags = android.app.Notification.FLAG_ONGOING_EVENT;
+        android.service.notification.StatusBarNotification call = new android.service.notification.StatusBarNotification(
+            "com.microsoft.teams", "com.microsoft.teams", 1, "probe", 1000, 1, 0, notification, android.os.Process.myUserHandle(), 1L);
+        android.service.notification.StatusBarNotification[] snapshot = { call };
+        MeetingCallListener.watch(true);
+        try {
+            first.onListenerConnected();
+            first.publishSnapshot(null);
+            check(!MeetingCallListener.connected(), "missing snapshot cannot arm");
+            first.publishSnapshot(snapshot);
+            Object token = MeetingCallListener.binding();
+            check(token != null && MeetingCallListener.inMeeting(), "connected meeting");
+            first.onListenerDisconnected();
+            check(!MeetingCallListener.connected() && !MeetingCallListener.inMeeting(), "disconnect clears the call");
+            first.onListenerConnected();
+            first.publishSnapshot(snapshot);
+            check(MeetingCallListener.connected() && !MeetingCallListener.connected(token), "quick reconnect invalidates old mic");
+            second.onListenerConnected();
+            second.publishSnapshot(snapshot);
+            first.onNotificationRemoved(call);
+            first.onListenerDisconnected();
+            check(MeetingCallListener.connected() && MeetingCallListener.inMeeting(), "stale callback ignored");
+            second.onNotificationRemoved(call);
+            check(!MeetingCallListener.inMeeting(), "active listener removal");
+            MeetingCallListener.watch(false);
+            second.onNotificationPosted(call);
+            check(!MeetingCallListener.connected() && !MeetingCallListener.inMeeting(), "disarmed listener ignores calls");
+        } finally {
+            MeetingCallListener.watch(false);
+            second.onListenerDisconnected();
+            first.onListenerDisconnected();
+        }
+    }
+
+    private static void sessionOwnership(Context context) {
+        String id = UUID.randomUUID().toString();
+        String first = RecordingService.reserve(id);
+        check(first != null && first.equals(RecordingService.sessionFor(id)), "manual start reservation");
+        check(RecordingService.reserve(null) == null && RecordingService.reserve(UUID.randomUUID().toString()) == null,
+            "overlapping starts refused");
+        check("status:starting".equals(RecordingService.attach(context, id)), "pending start is not a missing recording");
+        check(RecordingService.revoke(first, true), "cancel pending native start");
+        String retry = RecordingService.reserve(id);
+        check(retry != null && !retry.equals(first), "same capture new session");
+        check(!RecordingService.revoke(first, false) && !RecordingService.detach(first), "stale close ignored");
+        check(RecordingService.reattach(UUID.randomUUID().toString()) == null, "unrelated attach denied");
+        check(RecordingService.detach(retry) && RecordingService.revoke(retry, false), "detach before start cancels");
+        check(!RecordingService.owns(null) && !RecordingService.owns(retry), "no active session");
     }
 
     private static void manualRecovery(Context context) throws IOException {
