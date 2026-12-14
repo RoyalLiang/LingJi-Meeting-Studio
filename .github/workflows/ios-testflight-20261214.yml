@@ -1,0 +1,100 @@
+name: Upload verified LingJi iOS 1.0 (42) to TestFlight
+on:
+  push:
+    branches: [dev_ios_testflight_upload_20261214]
+    paths: ['.github/workflows/ios-testflight-20261214.yml']
+permissions:
+  contents: read
+concurrency:
+  group: lingji-ios-testflight-20261214
+  cancel-in-progress: false
+jobs:
+  upload:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      PRODUCT_SHA: 8ec7563302664670ecafa513fbd3aa7a7276b4a1
+      ASC_RUN: dadca730-f742-49c6-a157-f3db95604e2a
+      ASC_ACTION: c37c1c90-534f-4be7-81c8-835ec2599eaf
+      ASC_EXPORT: f96f8882-53c1-4c29-8489-f557b88be110
+      BUILD_NUMBER: '42'
+      ASC_COMPLETION: 'FAILED'
+      IPA_SHA256: dee4ce5edb3c61c255e61c6549ec532f8342e38be8dbdb49a779c98be4248492
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 8ec7563302664670ecafa513fbd3aa7a7276b4a1
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26.12.1'
+          package-manager-cache: false
+      - name: Verify and upload the signed LingJi iOS archive
+        env:
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/lingji-ios-search.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          export LINGJI_EXPORT_DIR="$work"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {writeFile} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {storeJwt} from './scripts/upload-testflight.mjs';
+          const e=process.env;
+          const token=storeJwt({privateKey:e.APPLE_API_PRIVATE_KEY,keyId:e.APPLE_API_KEY_ID,issuer:e.APPLE_API_ISSUER});
+          async function api(path, full = false) {
+            const r=await fetch('https://api.appstoreconnect.apple.com/v1/'+path,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(15000)});
+            assert.ok(r.ok,'App Store Connect returned '+r.status);
+            const result = await r.json();
+            return full ? result : result.data;
+          }
+          const run=await api('ciBuildRuns/'+e.ASC_RUN);
+          assert.equal(run.attributes.sourceCommit.commitSha,e.PRODUCT_SHA);
+          assert.equal(run.attributes.number, Number(e.BUILD_NUMBER));
+          assert.equal(run.attributes.executionProgress, 'COMPLETE');
+          assert.equal(run.attributes.completionStatus, e.ASC_COMPLETION);
+          const issues = await api('ciBuildActions/'+e.ASC_ACTION+'/issues?limit=100', true);
+          assert.ok(!issues.links?.next);
+          assert.deepEqual(issues.data.filter(x => x.attributes.issueType === 'ERROR').map(x => x.attributes.message),
+            ['Preparing build for App Store Connect failed']);
+          const already = await api('builds?' + new URLSearchParams({
+            'filter[app]': '6838323695', 'filter[version]': e.BUILD_NUMBER, include: 'preReleaseVersion', limit: '30',
+          }), true);
+          const versions = new Map((already.included ?? []).map(x => [x.id, x.attributes]));
+          assert.ok(!already.data.some(x => versions.get(x.relationships?.preReleaseVersion?.data?.id)?.platform === 'IOS'),
+            'The selected iOS build already exists in App Store Connect');
+          const actions=await api('ciBuildRuns/'+e.ASC_RUN+'/actions?limit=50');
+          assert.ok(actions.some(item=>item.id===e.ASC_ACTION&&item.attributes.actionType==='ARCHIVE'));
+          const artifacts=await api('ciBuildActions/'+e.ASC_ACTION+'/artifacts?limit=50');
+          assert.ok(artifacts.some(item=>item.id===e.ASC_EXPORT&&item.attributes.fileType==='ARCHIVE_EXPORT'));
+          const archive=await api('ciArtifacts/'+e.ASC_EXPORT);
+          const url=new URL(archive.attributes.downloadUrl);
+          assert.equal(url.protocol,'https:');
+          const response=await fetch(url,{signal:AbortSignal.timeout(60000)});
+          assert.ok(response.ok,'Apple artifact host returned '+response.status);
+          await writeFile(join(e.LINGJI_EXPORT_DIR,'export.zip'),Buffer.from(await response.arrayBuffer()));
+          JS
+          cd "$work"
+          printf '%s  %s\n' f48a9a9d3a57338115956a5770182462c6a6360fc3be090d7364650c9e30c4f6 export.zip | shasum -a 256 -c -
+          unzip -p export.zip 'TM Markdown app-store/LingJi.ipa' > LingJi.ipa
+          printf '%s  %s\n' "$IPA_SHA256" LingJi.ipa | shasum -a 256 -c -
+          unzip -q LingJi.ipa
+          app=Payload/LingJi.app
+          /usr/bin/codesign --verify --strict --deep "$app"
+          /usr/bin/codesign -dv "$app" 2> signature.log
+          grep -Fx "TeamIdentifier=$APPLE_TEAM_ID" signature.log
+          test "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = com.tts.meeting
+          test "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$BUILD_NUMBER"
+          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = 1.0
+          test "$(/usr/bin/plutil -extract ITSAppUsesNonExemptEncryption raw -o - "$app/Info.plist")" = false
+          mkdir private_keys
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "private_keys/AuthKey_$APPLE_API_KEY_ID.p8"
+          xcrun altool --upload-app --type ios --file LingJi.ipa --apiKey "$APPLE_API_KEY_ID" --apiIssuer "$APPLE_API_ISSUER" --output-format json
+          printf 'iOS 1.0 (%s)\n\nSource %s\n\nIPA SHA-256 %s\n' "$BUILD_NUMBER" "$PRODUCT_SHA" "$IPA_SHA256" >> "$GITHUB_STEP_SUMMARY"
