@@ -14,6 +14,7 @@ try {
     env: { PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
       ...(process.platform==='linux'?{DISPLAY:process.env.DISPLAY,XAUTHORITY:process.env.XAUTHORITY,LIBGL_ALWAYS_SOFTWARE:'1',WEBKIT_DISABLE_DMABUF_RENDERER:'1'}:{}),
    ...(process.platform === 'win32' ? {SystemRoot:process.env.SystemRoot,USERPROFILE:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,TEMP:process.env.TEMP,TMP:process.env.TMP} : {}),
+      ...(process.env.TTS_NATIVE_IDLE_DISABLED === '1' ? {TTS_NATIVE_IDLE_DISABLED:'1'} : {}),
       TTS_CLIENT_DATA_DIR:clientRoot,TTS_CLIENT_SYNTHETIC:'1',TTS_NATIVE_EVOLUTION_PROBE:'1',TTS_CLIENT_PROBE_OUTPUT:output },
     stdio:['ignore','pipe','pipe'],
   });

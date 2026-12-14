@@ -53,7 +53,12 @@ fn schedule_webview(window: &WebviewWindow, state: &Client, idle: bool) {
     use std::sync::atomic::Ordering;
     use objc2_web_kit::{WKInactiveSchedulingPolicy as Policy, WKWebView};
     if !objc2::available!(macos = 14.0) { return; }
-    let idle = idle && state.updates.gate.can_throttle(state.captures.active());
+    #[cfg(feature = "smoke-test")]
+    if recording_trace() && std::env::var("TTS_NATIVE_IDLE_DISABLED").as_deref() == Ok("1") { return; }
+    let active = state.captures.active();
+    let idle = idle && state.updates.gate.can_throttle(active);
+    #[cfg(feature = "smoke-test")]
+    if recording_trace() { eprintln!("[renderer-scheduling] idle={idle} active={active}"); }
     if state.idle_throttle.swap(idle, Ordering::AcqRel) == idle { return; }
     let app = window.app_handle().clone();
     if window.with_webview(move |webview| {
@@ -62,6 +67,8 @@ fn schedule_webview(window: &WebviewWindow, state: &Client, idle: bool) {
         let state = app.state::<Client>();
         let idle = state.idle_throttle.load(Ordering::Acquire) && state.menu_bar.fresh_idle()
             && state.updates.gate.can_throttle(state.captures.active());
+        #[cfg(feature = "smoke-test")]
+        if recording_trace() { eprintln!("[renderer-scheduling-applied] idle={idle}"); }
         if !idle { state.idle_throttle.store(false, Ordering::Release); }
         // Tauri supplies the WKWebView on its main thread for this callback.
         unsafe {
@@ -719,6 +726,7 @@ fn create_main_window(app: &tauri::AppHandle) -> Result<WebviewWindow, String> {
                       const send = message => window.__TAURI_INTERNALS__?.invoke('client_probe', {
                         result: { rendererTrace: String(message).replace(/https?:\/\/\S+|[0-9a-f]{24,}/ig, '[redacted]').slice(0, 180) }
                       }).catch(() => {});
+                      window.__lingjiRendererTrace = send;
                       addEventListener('error', event => send(event.error || event.message || 'resource load error'));
                       addEventListener('unhandledrejection', event => send(event.reason));
                     })();

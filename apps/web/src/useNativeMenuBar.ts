@@ -22,6 +22,7 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
   useEffect(() => {
     if (!isTauri()) return;
     let live = true, publishing = false, changed = false;
+    const diagnostic = (window as Window & {__lingjiRendererTrace?: (message: string) => void}).__lingjiRendererTrace;
     let delay = monitoring ? 1000 : 3000;
     let timer = window.setInterval(() => void publish(), delay);
     function schedule(next: number) {
@@ -35,7 +36,9 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
       publishing = true;
       void appearance.current?.set(document.documentElement.dataset.theme).catch(()=>{});
       try {
+        diagnostic?.('menu pending count starts; auth=' + latest.current.state.authenticated);
         const pending = await pendingCount(undefined, !monitoring);
+        diagnostic?.('menu pending count finished; auth=' + latest.current.state.authenticated);
         if (live) {
           const {theme,...report}=latest.current.state;
           await invoke('client_status', { report: { ...report, pendingCount: pending } });

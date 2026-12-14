@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -25,7 +25,7 @@ jobs:
           cache: npm
       - name: Verify diagnostic source and runner
         run: |
-          test "$(git rev-parse HEAD^)" = 8ec7563302664670ecafa513fbd3aa7a7276b4a1
+          git merge-base --is-ancestor 8ec7563302664670ecafa513fbd3aa7a7276b4a1 HEAD
           sw_vers
       - name: Require Apple Silicon runner
         run: test "$(uname -m)" = arm64 && node -e "if(process.arch!=='arm64')process.exit(1)"
@@ -48,4 +48,14 @@ jobs:
       - name: Run isolated native recovery with renderer diagnostics
         run: |
           cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --features smoke-test
-          TTS_NATIVE_EVOLUTION_TRACE=1 node scripts/test-native-evolution.mjs .agent-runtime/native-recovery-diagnostics.json
+          set +e
+          echo "::group::Default WebKit scheduling"
+          TTS_NATIVE_EVOLUTION_TRACE=1 node scripts/test-native-evolution.mjs .agent-runtime/native-recovery-default.json
+          original=$?
+          echo "::endgroup::"
+          echo "::group::WebKit with idle throttling disabled"
+          TTS_NATIVE_EVOLUTION_TRACE=1 TTS_NATIVE_IDLE_DISABLED=1 node scripts/test-native-evolution.mjs .agent-runtime/native-recovery-no-throttle.json
+          comparison=$?
+          echo "::endgroup::"
+          printf 'Original status: %s, compared status: %s\n' "$original" "$comparison"
+          test "$original" = 0 && test "$comparison" = 0

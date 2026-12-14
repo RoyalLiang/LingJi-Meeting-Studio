@@ -289,7 +289,14 @@ async fn handle(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
             Err(_) => return error(StatusCode::BAD_GATEWAY, "service_unavailable"),
         };
         #[cfg(feature = "smoke-test")]
-        if trace && parts.uri.path() == "/api/bootstrap" { eprintln!("[renderer-bootstrap] {}", upstream.status().as_u16()); }
+        if trace {
+            let phase = match parts.uri.path() {
+                "/api/bootstrap" => "bootstrap", "/api/records" => "records", "/api/workspaces" => "workspaces",
+                path if path.starts_with("/api/records/") => "record-detail",
+                _ => "",
+            };
+            if !phase.is_empty() { eprintln!("[renderer-http] {phase} {}", upstream.status().as_u16()); }
+        }
         if upstream.status().is_redirection() {
             return error(StatusCode::BAD_GATEWAY, "upstream_redirect_rejected");
         }

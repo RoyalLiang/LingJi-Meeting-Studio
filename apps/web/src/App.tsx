@@ -323,16 +323,20 @@ function Workspace() {
   const loadBoot = useCallback(() => {
     if (bootRequest.current) return bootRequest.current;
     const request = (async () => {
+    const diagnostic = (window as Window & {__lingjiRendererTrace?: (message: string) => void}).__lingjiRendererTrace;
     cacheEpoch.current++; recordCache.current.clear(); bootListReady.current=false; setError(''); try { const b = await api<Bootstrap>('/bootstrap'); setCsrf(b.csrf);
+        diagnostic?.('bootstrap parsed');
         if (b.privateSync && !b.localAccount) {
           setBoot(b); setAuthReady(true); return true;
         }
         setAudioTransport(b.audioTransport); setNativeAudioTransport(b.nativeAudioTransport); setLocalQueueBackend(Boolean(b.localAccount)); const [list, folders] = await Promise.all([api<{records: RecordListItem[]}>('/records'), api<{workspaces:WorkspaceDirectory[]}>('/workspaces')]);
+        diagnostic?.('initial lists parsed');
         setQueueRecords(list.records.map(r => r.id)); setDirectories(folders.workspaces);
         bootListReady.current = !listView.current.query && listView.current.scope === 'all';
         if (bootListReady.current) setRecords(list.records);
         setBoot(b); setAuthReady(true);
         const native = await nativeCaptureSessions();
+        diagnostic?.('native capture descriptors loaded: ' + native.length);
         const current = native.find(source => !source.stopped) || native.at(-1);
         if (current && !capture.current) {
           let detail: RecordDetail;
@@ -345,7 +349,7 @@ function Workspace() {
           }
         }
         return true; }
-    catch (e) { if (!(e instanceof ApiError && e.status === 401) && (localBackend || navigator.onLine)) setError(messageOf(e));
+    catch (e) { diagnostic?.('boot error: ' + String(e)); if (!(e instanceof ApiError && e.status === 401) && (localBackend || navigator.onLine)) setError(messageOf(e));
         setAuthReady(false);
         return false; } finally { setLoading(false); }
     })();
