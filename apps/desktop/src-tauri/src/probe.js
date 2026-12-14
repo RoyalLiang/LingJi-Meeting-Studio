@@ -103,14 +103,14 @@ async function verifyNativeUiLanes(record, queued) {
   const hoverButton=await until(()=>document.querySelector('.meeting-glass-actions button[data-tooltip="分享"]'),16000,'meeting toolbar hint');
     // Number-label styles must not affect the shared hint.
     hoverButton.classList.add('player-jump');
-    hoverButton.dispatchEvent(new PointerEvent('pointerenter'));
-    const tooltip=await until(()=>{const t=document.getElementById(hoverButton.getAttribute('aria-describedby'));return t?.matches(':popover-open')?t:null;},16000,'toolbar tooltip shown');
+    hoverButton.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));
+    const tooltip=await until(()=>{const t=document.getElementById(hoverButton.getAttribute('aria-describedby'));return t?.matches(':popover-open')&&getComputedStyle(t).visibility==='visible'?t:null;},16000,'toolbar tooltip shown');
     const tooltipRect=tooltip.getBoundingClientRect();
     if(parseFloat(getComputedStyle(tooltip).fontSize)<12)throw new Error('player styles shrank toolbar hint');
     if(tooltipRect.width<=0||tooltipRect.left<0||tooltipRect.top<0||tooltipRect.right>innerWidth||tooltipRect.bottom>innerHeight)throw new Error('toolbar tooltip clipped or outside viewport');
     document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
     if(tooltip.matches(':popover-open'))throw new Error('unfocused toolbar tooltip ignored Escape');
-    hoverButton.dispatchEvent(new PointerEvent('pointerleave'));
+    hoverButton.dispatchEvent(new PointerEvent('pointerout',{bubbles:true,pointerType:'mouse'}));
     hoverButton.classList.remove('player-jump');
     await invoke('client_probe',{result:{widgetAction:'release-ready'}});
     const readyCapsule=await invoke('client_probe',{result:{widgetAction:'snapshot'}});
