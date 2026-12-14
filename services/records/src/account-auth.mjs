@@ -69,7 +69,7 @@ export async function createAccountAuth({ repo, auth, store, origin }) {
       const email = user?.email ?? normalizeAccountEmail(input);
       requireThat(validAccountEmail(email), 'invalid_email', 400);
       const id = accountId(email);
-      limit('account-start:' + id, 12, 'login_rate_limited');
+      await limit('account-start:' + id, 12, 'login_rate_limited');
       if (step === 'register') {
         let upgrade;
         if (user) {
@@ -144,7 +144,7 @@ export async function createAccountAuth({ repo, auth, store, origin }) {
       account = { id: state.id, kind: 'user', email: state.email, opaqueRecord: state.registrationRecord, authVersion: 1 };
       await repo.insert(account);
     }
-    if (account.totp && factor) limit('account-factor:' + account.id, 5, 'login_rate_limited');
+    if (account.totp && factor) await limit('account-factor:' + account.id, 5, 'login_rate_limited');
     const cookie = await auth.issue(account, req, factor);
     send(res, 200, { email: account.email, csrf: auth.csrf(account) }, { 'Set-Cookie': cookie });
   };

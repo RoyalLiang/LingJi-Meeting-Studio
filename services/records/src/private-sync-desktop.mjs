@@ -106,7 +106,7 @@ export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetc
     if (route === 'session' && req.method === 'GET') {
       send(res, 200, { email: session?.email ?? null, companion: origin });
     } else if (route === 'session' && req.method === 'POST') {
-      limit('private-sync-login', 10);
+      await limit('private-sync-login', 10);
       const body = await readBody(req, 8192);
       const current = body.step && body.step !== 'finish' ? generation : ++generation;
       const upstream = body.step

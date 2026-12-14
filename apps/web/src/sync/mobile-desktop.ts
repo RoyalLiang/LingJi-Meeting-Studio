@@ -1,15 +1,26 @@
 import { api, ApiError, uploadAudio } from '../api';
 import { makeChunk } from '../audio/queue';
 import type { RecordDetail, Source } from '../model';
-import { acknowledgeLiveAudio, pullLiveAudio, type LiveFrame } from './mobile';
+import { acknowledgeLiveAudio, pendingSealIntents, pullLiveAudio, saveSealIntent, type LiveFrame } from './mobile';
 import { unpackMobilePcm, WAV_PCM_LIMIT } from './mobile-pcm';
 import { encodeBytes, type Vault } from './vault';
 
-export async function claimRecording(vault: Vault, id: string, signal: AbortSignal, finish = false, inspect = false) {
+export async function claimRecording(vault: Vault, id: string, signal: AbortSignal, mode: 'claim' | 'inspect' | 'prepare' | 'finish' = 'claim') {
+  const finish = mode === 'finish', inspect = mode === 'inspect';
+  const started = Date.now();
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(vault.id + ':' + id));
-  const { state } = await api<{ state: 'owned' | 'busy' | 'complete' }>('/private-sync/import-claim', 'POST',
-    { vault: vault.id, item: encodeBytes(new Uint8Array(digest)), finish, inspect }, signal);
+  const { state, prepared } = await api<{ state: 'owned' | 'busy' | 'complete'; prepared?: boolean }>('/private-sync/import-claim', 'POST',
+    { vault: vault.id, item: encodeBytes(new Uint8Array(digest)), finish, inspect, ...(mode === 'prepare' && {prepare:true}) }, signal);
   if (!['owned','busy','complete'].includes(state)) throw new Error('无法确认录音接收设备');
+  // A suspended browser may deliver an old 'owned' response after another
+  // desktop acquired the lease. Never use it to enqueue or seal audio.
+  const received = Date.now();
+  if (!finish && state === 'owned' && (received < started || received - started >= 120_000)) {
+    throw new Error('接收确认超时，请重新同步录音');
+  }
+  if (mode === 'prepare' && state === 'owned' && prepared !== true) {
+    throw new Error('请先升级同步服务，录音将保留在本机');
+  }
   return state;
 }
 
@@ -20,14 +31,44 @@ export function importGuard(vault: Vault, id: string, signal: AbortSignal, acqui
     signal.throwIfAborted();
     const now = Date.now();
     if (!beforeSeal && now >= acquiredAt && now - acquiredAt < 120_000) return;
-    const state = await claimRecording(vault, id, signal);
+    const state = await claimRecording(vault, id, signal, beforeSeal ? 'prepare' : 'claim');
     if (state !== 'owned') throw new Error('录音已由其他设备接收');
     acquiredAt = now;
   };
 }
 
+async function confirmSeal(vault: Vault, id: string, signal: AbortSignal) {
+  if (await claimRecording(vault, id, signal, 'finish') !== 'owned') throw new Error('录音接收归属已变更');
+  await saveSealIntent(vault, id);
+}
+
+const sealing = new Set<string>();
+
+// A crash can precede the prepare request itself. The normal receiver requires
+// an existing durable prefix, current ownership and a reservation before sealing.
+export async function recoverMobileSeals(vault: Vault, signal: AbortSignal) {
+  const intents = await pendingSealIntents(vault);
+  if (!intents.length) return;
+  const receive = createMobileAudioReceiver(vault, signal, true);
+  let firstFailure: unknown;
+  for (const {id, sequence} of intents) {
+    signal.throwIfAborted();
+    if (sealing.has(vault.id + ':' + id)) continue;
+    try {
+      const state = await claimRecording(vault, id, signal, 'inspect');
+      if (state === 'complete') await saveSealIntent(vault, id);
+      else await receive({id, title:'手机录音', kind:'finish', sequence});
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof ApiError && (error.status === 401 || error.status === 429 || error.status >= 500)) throw error;
+      firstFailure ??= error;
+    }
+  }
+  if (firstFailure) throw firstFailure;
+}
+
 export function createMobileAudioReceiver(vault: Vault, signal: AbortSignal, claims = false) {
-  const leases = new Map<string, { state: string; until: number }>();
+  const leases = new Map<string, { state: string; since: number; until: number }>();
   const records = new Map<string, RecordDetail>();
   const incomplete = new Map<string, { next: number; until: number }>();
   return async (frame: LiveFrame, callSignal?: AbortSignal): Promise<{ next: number; done: boolean; stored?: true } | 'deleted' | null> => {
@@ -39,16 +80,18 @@ export function createMobileAudioReceiver(vault: Vault, signal: AbortSignal, cla
     // A page may contain many frames past the same hole. Inspect once, but
     // always let a missing frame or an earlier retransmission through.
     const waitForPrefix = async (next: number) => {
-      if (claims && await claimRecording(vault, frame.id, opSignal, false, true) === 'complete') return 'deleted' as const;
+      if (claims && await claimRecording(vault, frame.id, opSignal, 'inspect') === 'complete') return 'deleted' as const;
       incomplete.set(frame.id, { next, until: Date.now() + 5000 });
       if (incomplete.size > 64) incomplete.delete(incomplete.keys().next().value!);
       return null;
     };
     async function acquire() {
       let lease = leases.get(frame.id);
-      if (!lease || lease.until <= Date.now()) {
+      const since = Date.now();
+      if (!lease || since < lease.since || lease.until <= since) {
         const state = await claimRecording(vault, frame.id, opSignal);
-        lease = { state, until: Date.now() + (state === 'busy' ? 15000 : 120000) };
+        lease = { state, since, until: since + (state === 'busy' ? 15000 : 120000) };
+        if (Date.now() < since || Date.now() >= lease.until) return 'busy';
         leases.set(frame.id, lease);
         if (leases.size > 64) leases.delete(leases.keys().next().value!);
       }
@@ -101,7 +144,7 @@ export function createMobileAudioReceiver(vault: Vault, signal: AbortSignal, cla
       const durable = done
         ? source.lastSequence === frame.sequence - 1 && source.watermark === source.lastSequence
         : source.watermark >= frame.sequence;
-      if (claims && durable && done) await claimRecording(vault, frame.id, opSignal, true);
+      if (claims && durable && done) await confirmSeal(vault, frame.id, opSignal);
       return durable ? { next: source.watermark + 1, done } : null;
     }
     if (frame.sequence > source.watermark + 1 || (frame.kind === 'finish' && frame.sequence !== source.watermark + 1)) return null;
@@ -109,27 +152,43 @@ export function createMobileAudioReceiver(vault: Vault, signal: AbortSignal, cla
       return { next: source.watermark + 1, done: false };
     }
     if (frame.kind === 'finish') {
-      if (claims) {
-        const state = await claimRecording(vault, frame.id, opSignal);
-        if (state !== 'owned') {
-          leases.delete(frame.id);
-          records.delete(frame.id);
-          return state === 'complete' ? 'deleted' : null;
+      const key = vault.id + ':' + frame.id;
+      if (sealing.has(key)) return null;
+      sealing.add(key);
+      try {
+        if (claims) {
+          await saveSealIntent(vault, frame.id, frame.sequence);
+          const state = await claimRecording(vault, frame.id, opSignal, 'prepare');
+          if (state !== 'owned') {
+            leases.delete(frame.id);
+            records.delete(frame.id);
+            await saveSealIntent(vault, frame.id);
+            return state === 'complete' ? 'deleted' : null;
+          }
         }
+        await api('/records/' + record.id + '/seal', 'POST', {
+          sources: [{ sourceId: source.id, sessionId: source.sessionId, epoch: source.epoch, lastSequence: frame.sequence - 1 }],
+        }, opSignal);
+        if (claims) await confirmSeal(vault, frame.id, opSignal);
+        return { next: frame.sequence, done: true, stored: true };
+      } finally {
+        // The seal may have committed even if its HTTP response was lost.
+        records.delete(frame.id);
+        sealing.delete(key);
       }
-      await api('/records/' + record.id + '/seal', 'POST', {
-        sources: [{ sourceId: source.id, sessionId: source.sessionId, epoch: source.epoch, lastSequence: frame.sequence - 1 }],
-      }, opSignal);
-      records.delete(frame.id);
-      if (claims) await claimRecording(vault, frame.id, opSignal, true);
-      record.capture = 'sealed';
-      source.lastSequence = frame.sequence - 1;
-      return { next: frame.sequence, done: true, stored: true };
     }
     const pcm = await unpackMobilePcm(frame.pcm);
     try {
       if (frame.offset * 2 + pcm.byteLength > WAV_PCM_LIMIT) throw new Error('录音超过支持的时长');
       const chunk = await makeChunk(source.id, source.epoch, frame.sequence, frame.offset, pcm.buffer, source.sessionId);
+      // The local record request or decoding can span a whole suspend/resume.
+      if (claims) {
+        const state = await acquire();
+        if (state !== 'owned') {
+          records.delete(frame.id);
+          return state === 'complete' ? 'deleted' : null;
+        }
+      }
       const receipt = await uploadAudio<{ durable: boolean; watermark: number }>(`/records/${record.id}/audio`, chunk, opSignal);
       if (!receipt.durable || receipt.watermark < frame.sequence) throw new Error('桌面录音持久化回执无效');
       source.watermark = receipt.watermark;

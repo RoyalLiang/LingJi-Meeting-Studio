@@ -14,6 +14,30 @@ const segment = {id:'s1',revision:1,text:'决定周五评审',startMs:0,endMs:10
 const result = {title:'评审',topics:[{title:'评审安排',summary:'确定评审时间',evidence:[{segmentId:'s1',revision:1}]}],sections:[{heading:'决定',items:[{text:'周五评审',evidence:[{segmentId:'s1',revision:1}]}]}],actions:[]};
 function record() { const r=createRecord('fixture');r.segments=[{...segment}];r.transcriptRevision=1;r.capture='recording';return r; }
 
+test('automatic minutes are queued and claimed in one write with one candidate read',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'lingji-single-claim-')),repo=await createRepository({root,databaseUrl:''});
+ t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});
+ await saveConfig(root,{LLM_API_URL:'http://fixture.invalid/responses',LLM_API_KEY:'fixture-key',LLM_MODEL:'fixture-model'},{});
+ const r=record();r.capture='completed';setAutomation(r,{enabled:true},Date.now());await repo.insert(r);
+ const get=repo.get,change=repo.change;
+ let reads=0,writes=0,atGeneration,atClaim;
+ repo.get=async function(id,...args){if(id===r.id)reads++;return get.call(this,id,...args);};
+ repo.change=async function(id,mutate,...args){
+  if(id!==r.id)return change.call(this,id,mutate,...args);
+  writes++;
+  return change.call(this,id,current=>{
+    const result=mutate(current);
+    if(!atClaim&&current.jobs.at(-1)?.status==='running')atClaim={reads,writes};
+    return result;
+  },...args);
+ };
+ await runCycle(repo,{minutes:async()=>{atGeneration={reads,writes};return result;}},{lane:'minutes'});
+ assert.equal((await repo.get(r.id)).jobs.at(-1).status,'completed');
+ assert.deepEqual(atClaim,{reads:1,writes:1});
+ // The manifest and lease/fence validation are separate durable updates.
+ assert.deepEqual(atGeneration,{reads:1,writes:3});
+});
+
 test('a slow summary continues after stop and the final worker includes the drained audio tail',async()=>{
  const root=await mkdtemp(join(tmpdir(),'tts-summary-drain-')),repo=await createRepository({root,databaseUrl:''});
  let release,work,ready;const gate=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{ready=resolve;});

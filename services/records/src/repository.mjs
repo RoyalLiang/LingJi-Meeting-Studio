@@ -174,7 +174,7 @@ export async function createRepository(options = {}) {
     const stale=invalidation(value,previousInput,projection.meta.analysisInput);
     if(stale)await client.query("UPDATE record_aggregates SET data=data||$3::jsonb WHERE data->>'kind'='workspace-analysis' AND data->>'owner'=$1 AND data->>'scope'=ANY($2::text[]) AND data->>'status' IN ('queued','running','completed')",stale);
     projection.meta.writeVersion=randomUUID();
-    await recordSearch.writePg(client, value.id, projection.list);
+    await recordSearch.writePg(client, value.id, projection.list, before);
     await client.query('INSERT INTO record_feed_meta(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data',[value.id,JSON.stringify(projection.meta)]);
     if(value.deleted)await client.query('DELETE FROM record_feed_events WHERE record_id=$1',[value.id]);
     for(const event of projection.events) await client.query('INSERT INTO record_feed_events(record_id,cursor,data) VALUES($1,$2,$3) ON CONFLICT(record_id,cursor) DO UPDATE SET data=excluded.data',[value.id,cursorKey(event.cursor),JSON.stringify(event)]);

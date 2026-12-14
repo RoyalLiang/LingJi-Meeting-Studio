@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter};
 #[derive(Default)]
 pub struct MeetingWatch {
     generation: Arc<AtomicU64>,
-    token: Mutex<Option<String>>,
+    worker: Mutex<Option<(String, std::thread::Thread)>>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,21 +31,22 @@ impl MeetingWatch {
         if !cfg!(any(target_os = "macos", target_os = "windows")) {
             return Ok(false);
         }
-        let mut current = self.token.lock().map_err(|_| "监听状态不可用")?;
+        let mut current = self.worker.lock().map_err(|_| "监听状态不可用")?;
         if !enabled {
-            if current.as_deref() == Some(&token) {
+            if current.as_ref().is_some_and(|(active, _)| active == &token) {
                 self.generation.fetch_add(1, Ordering::SeqCst);
-                *current = None;
+                if let Some((_, worker)) = current.take() { worker.unpark(); }
             }
             return Ok(true);
         }
         if token.is_empty() || token.len() > 80 || (!browser && !feishu) {
             return Err("请选择监听目标".into());
         }
-        *current = Some(token.clone());
         let version = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let generation = self.generation.clone();
-        std::thread::spawn(move || {
+        if let Some((_, worker)) = current.take() { worker.unpark(); }
+        let key = token.clone();
+        let handle = std::thread::Builder::new().name("lingji-meeting-watch".into()).spawn(move || {
             while generation.load(Ordering::SeqCst) == version {
                 let result = sample(browser, feishu);
                 let (input, output, error) = match result {
@@ -70,10 +71,20 @@ impl MeetingWatch {
                         error,
                     },
                 );
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                // A stop or replacement releases the sleeper immediately.
+                if generation.load(Ordering::SeqCst) == version {
+                    std::thread::park_timeout(std::time::Duration::from_secs(2));
+                }
             }
-        });
+        }).map_err(|error| error.to_string())?;
+        *current = Some((key, handle.thread().clone()));
         Ok(true)
+    }
+}
+impl Drop for MeetingWatch {
+    fn drop(&mut self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(Some((_, worker))) = self.worker.get_mut() { worker.unpark(); }
     }
 }
 fn selected(bundle: &str, browser: bool, feishu: bool) -> bool {

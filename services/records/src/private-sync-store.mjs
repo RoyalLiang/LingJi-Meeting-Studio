@@ -8,16 +8,23 @@ export const LARGE_SYNC_BYTES = 4 * 1024 * 1024;
 const PAGE_OPERATIONS = 64;
 const VAULT_QUOTA = 1024 * 1024 * 1024;
 const LIVE_RECEIPT_QUOTA = 1024 * 1024;
+// Once all audio has arrived, a lease cannot expire between the local seal
+// and its cloud acknowledgement. Peers see a busy claim, never a receipt.
+// A future expiry also keeps older claim-aware replicas from taking over.
+const SEAL_PENDING = Number.MAX_SAFE_INTEGER;
 const PAIR_WINDOW = 5 * 60_000;
 const TRANSFER_WINDOW = 2 * 60 * 60_000;
 const audioOwners = owner => [owner + ':audio', owner + ':live-audio', owner + ':live-audio-v2'];
 const schema = [
+  'CREATE TABLE IF NOT EXISTS sync_request_windows (bucket TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires BIGINT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS sync_request_expiry ON sync_request_windows(expires)',
   'CREATE TABLE IF NOT EXISTS sync_vaults (owner TEXT PRIMARY KEY, data TEXT NOT NULL, head BIGINT NOT NULL, bytes BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_delta (owner TEXT NOT NULL, seq BIGINT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL, payload_bytes BIGINT, PRIMARY KEY(owner,seq), UNIQUE(owner,op))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retention (owner TEXT PRIMARY KEY, acknowledged BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_audio_confirmed (owner TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(owner,seq))',
   'CREATE TABLE IF NOT EXISTS sync_audio_retired_ops (owner TEXT NOT NULL, op TEXT NOT NULL, seq BIGINT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(owner,op))',
   'CREATE TABLE IF NOT EXISTS sync_import_claims (owner TEXT NOT NULL, item TEXT NOT NULL, device TEXT NOT NULL, expires BIGINT NOT NULL, PRIMARY KEY(owner,item))',
+  'CREATE INDEX IF NOT EXISTS sync_import_expiry ON sync_import_claims(owner,expires) WHERE expires>0',
   'CREATE TABLE IF NOT EXISTS sync_credentials (owner TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,id))',
   'CREATE TABLE IF NOT EXISTS sync_pairs (owner TEXT NOT NULL, id TEXT NOT NULL, expires BIGINT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,id))',
   'CREATE INDEX IF NOT EXISTS sync_pair_expiry ON sync_pairs(owner,expires)',
@@ -72,6 +79,7 @@ export async function createPrivateSyncStore({ root, pool }) {
   });
   try {
     await write(async conn => {
+      if (pool) await run(conn, "SELECT pg_advisory_xact_lock(hashtext('lingji-private-sync-schema'))");
       for (const sql of schema) await run(conn, sql);
       if (pool) {
         await run(conn, 'ALTER TABLE sync_delta ADD COLUMN IF NOT EXISTS payload_bytes BIGINT');
@@ -136,7 +144,30 @@ export async function createPrivateSyncStore({ root, pool }) {
     return associated.length === 0;
   }
 
+  // Shared admission is one atomic upsert. Refund only the original window
+  // when an authorized share read finishes after a stall.
+  const statement = pool ? task => task(pool) : task => serialized(() => task(db));
+  let sweepRateAt = 0;
   return {
+    reserveRate(bucket, limit, now = Date.now()) {
+      return statement(async conn => {
+        if (now >= sweepRateAt) {
+          sweepRateAt = now + 60000;
+          await run(conn, 'DELETE FROM sync_request_windows WHERE expires<=$1', [now]);
+        }
+        const [entry] = await run(conn, `INSERT INTO sync_request_windows(bucket,hits,expires) VALUES($1,1,$2)
+          ON CONFLICT(bucket) DO UPDATE SET
+            hits=CASE WHEN sync_request_windows.expires<=$3 THEN 1 ELSE sync_request_windows.hits+1 END,
+            expires=CASE WHEN sync_request_windows.expires<=$3 THEN excluded.expires ELSE sync_request_windows.expires END
+          WHERE sync_request_windows.expires<=$3 OR sync_request_windows.hits<$4 RETURNING expires`,
+        [bucket, now + 60000, now, limit]);
+        return entry ? Number(entry.expires) : null;
+      });
+    },
+    releaseRate(bucket, reset) {
+      return statement(conn => run(conn,
+        'UPDATE sync_request_windows SET hits=hits-1 WHERE bucket=$1 AND expires=$2 AND hits>0', [bucket, reset]));
+    },
     vault(owner) {
       return read(async conn => decode((await run(conn, 'SELECT data FROM sync_vaults WHERE owner=$1', [owner]))[0]) ?? null);
     },
@@ -218,13 +249,20 @@ export async function createPrivateSyncStore({ root, pool }) {
         // A full audio journal must still accept receipts for durable desktop audio.
         const other = receipts ? [] : await run(conn, 'SELECT bytes FROM sync_vaults WHERE owner IN ($1,$2,$3,$4,$5) AND owner<>$6', [account, ...audioStreams, account + ':delta-large', owner]);
         let quota = receipts ? LIVE_RECEIPT_QUOTA : VAULT_QUOTA - other.reduce((total, entry) => total + Number(entry.bytes), 0);
-        const pending = new Map();
+        // One indexed lookup per admitted page, including archived receipts.
+        // Account and stream locks above fence concurrent writers.
+        const pending = new Map(), existing = new Map();
+        const ids = [...new Set(operations.map(operation => operation.id))];
+        for (let offset = 0; offset < ids.length; offset += PAGE_OPERATIONS) {
+          const page = ids.slice(offset, offset + PAGE_OPERATIONS);
+          const where = ' WHERE owner=$1 AND op IN (' + page.map((_, i) => '$' + (i + 2)).join(',') + ')';
+          const rows = await run(conn, 'SELECT op,seq,data,NULL AS fingerprint FROM sync_delta' + where
+            + (audio ? ' UNION ALL SELECT op,seq,NULL,fingerprint FROM sync_audio_retired_ops' + where : ''), [owner, ...page]);
+          for (const row of rows) existing.set(row.op, row);
+        }
         for (const operation of operations) {
           const data = JSON.stringify(operation);
-          const prior = pending.get(operation.id) ?? (await run(conn,
-            'SELECT seq,data,NULL AS fingerprint FROM sync_delta WHERE owner=$1 AND op=$2'
-            + (audio ? ' UNION ALL SELECT seq,NULL,fingerprint FROM sync_audio_retired_ops WHERE owner=$1 AND op=$2' : ''),
-            [owner, operation.id]))[0];
+          const prior = pending.get(operation.id) ?? existing.get(operation.id);
           if (prior) {
             requireThat(prior.data === data || (prior.fingerprint && prior.fingerprint === fingerprint(data)), 'sync_operation_conflict', 409);
             acknowledgements.push({ id: operation.id, seq: Number(prior.seq) });
@@ -260,8 +298,15 @@ export async function createPrivateSyncStore({ root, pool }) {
           }
         }
         requireThat(bytes <= quota, 'sync_quota_exceeded', 413);
-        for (const [id, operation] of pending) {
-          await run(conn, 'INSERT INTO sync_delta(owner,seq,op,data,payload_bytes) VALUES($1,$2,$3,$4,$5)', [owner, operation.seq, id, operation.data, Buffer.byteLength(operation.data)]);
+        const inserts = [...pending];
+        for (let offset = 0; offset < inserts.length; offset += PAGE_OPERATIONS) {
+          const params = [owner];
+          const values = inserts.slice(offset, offset + PAGE_OPERATIONS).map(([id, operation]) => {
+            const i = params.length;
+            params.push(operation.seq, id, operation.data, Buffer.byteLength(operation.data));
+            return `($1,$${i+1},$${i+2},$${i+3},$${i+4})`;
+          });
+          await run(conn, 'INSERT INTO sync_delta(owner,seq,op,data,payload_bytes) VALUES ' + values.join(','), params);
         }
         await run(conn, 'UPDATE sync_vaults SET head=$2,bytes=$3 WHERE owner=$1', [owner, head, bytes]);
         return { acknowledgements };
@@ -342,19 +387,30 @@ export async function createPrivateSyncStore({ root, pool }) {
         return { acknowledged: Number((updated || existing).acknowledged), bytes: Number(row.bytes) };
       });
     },
-    claimImport(owner, vault, item, device, finish, now, inspect = false) {
+    claimImport(owner, vault, item, device, finish, now, inspect = false, prepare = false) {
       return write(async conn => {
         const [parent] = await run(conn, 'SELECT data,head FROM sync_vaults WHERE owner=$1' + (pool ? ' FOR UPDATE' : ''), [owner]);
         requireThat(decode(parent)?.id === vault && !reserved(parent), 'sync_vault_unavailable', 404);
         const [current] = await run(conn, 'SELECT device,expires FROM sync_import_claims WHERE owner=$1 AND item=$2', [owner, item]);
+        // Explicit proof distinguishes a durable reservation from an older server's temporary lease.
+        const owned = prepare ? { state: 'owned', prepared: true } : { state: 'owned' };
         // A sealed import stays assigned. Other devices synchronize its meeting instead of running ASR.
-        if (current && Number(current.expires) === 0) return { state: current.device === device ? 'owned' : 'complete' };
-        if (inspect) return { state: 'busy' };
+        if (current && Number(current.expires) === 0) return current.device === device ? owned : { state: 'complete' };
+        const pending = Number(current?.expires) === SEAL_PENDING;
+        if (inspect) return { state: pending && current.device === device ? 'owned' : 'busy' };
         if (finish) requireThat(current?.device === device, 'sync_claim_changed', 409);
+        // A stale sender may not reserve a peer's recording, even after expiry.
+        if (prepare && current?.device !== device) return { state: 'busy' };
+        if (pending && !finish) return current.device === device ? owned : { state: 'busy' };
         if (current && current.device !== device && Number(current.expires) > now) return { state: 'busy' };
+        // Keep sealed receipts (expires=0) indefinitely. Retire abandoned
+        // leases only after a grace period and never remove the current item.
+        if (!current) await run(conn,
+          'DELETE FROM sync_import_claims WHERE owner=$1 AND expires>0 AND expires<=$2 AND item<>$3',
+          [owner, now - 86400000, item]);
         await run(conn, `INSERT INTO sync_import_claims(owner,item,device,expires) VALUES($1,$2,$3,$4)
-          ON CONFLICT(owner,item) DO UPDATE SET device=excluded.device, expires=excluded.expires`, [owner,item,device,finish ? 0 : now + 5 * 60_000]);
-        return { state: 'owned' };
+          ON CONFLICT(owner,item) DO UPDATE SET device=excluded.device, expires=excluded.expires`, [owner,item,device,finish ? 0 : prepare ? SEAL_PENDING : now + 5 * 60_000]);
+        return owned;
       });
     },
     saveAuthChallenge(id, payload, now, ttlMs, limit) {

@@ -550,7 +550,10 @@ fn main() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        // Keep active capture controls responsive. The idle renderer
+                        // sends a 3 s heartbeat and freshness expires after 5 s.
+                        let busy = handle.state::<Client>().captures.active();
+                        tokio::time::sleep(std::time::Duration::from_secs(if busy { 1 } else { 2 })).await;
                         let state = handle.state::<Client>();
                         if state.captures.active() {
                             let captures = state.captures.clone();

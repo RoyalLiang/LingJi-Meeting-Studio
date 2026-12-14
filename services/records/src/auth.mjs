@@ -130,6 +130,7 @@ export async function createAuth(repo, options = {}) {
       active(current).some(device => device.id === token.sid), 'account_recent_login_required', 403);
   }
   const auth = {
+    rateBucket: key => sign('rate-v1:' + key),
     csrf: user => sign(`csrf:${user.id}:${user.authVersion}`),
     async register(body) {
       const email = normalizeAccountEmail(body?.email);

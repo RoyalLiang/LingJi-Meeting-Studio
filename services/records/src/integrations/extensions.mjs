@@ -141,34 +141,66 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
   }
   const sessionsByOwner=new Map();
   let openSessions=0;
-  async function mcpSession(plugin,operation,signal){
+  // A scope is private to one live meeting job. No session ID is persisted,
+  // transferred between tasks or used for two simultaneous tool calls.
+  function createMcpScope(){
+    const idle=new Map();
+    return {idle,closed:false,async close(){
+      this.closed=true;
+      const pending=[...idle.values()];idle.clear();
+      await Promise.all(pending.map(entry=>entry.close()));
+    }};
+  }
+  async function mcpSession(plugin,operation,signal,scope){
     signal?.throwIfAborted();
     signal=AbortSignal.any([AbortSignal.timeout(20000),...(signal?[signal]:[])]);
     const headers={'Content-Type':'application/json',Accept:'application/json, text/event-stream',...(plugin.credentials?{Authorization:`Bearer ${secrets.open(plugin.id,plugin.credentials).token}`}:{})};
-    let session,protocol='2025-11-25';
+    const key=JSON.stringify([plugin.owner,plugin.id,plugin.version,plugin.grantId,plugin.url]);
+    const saved=scope?.idle.get(key);
+    if(saved){scope.idle.delete(key);clearTimeout(saved.timer);}
+    let session=saved?.session,protocol=saved?.protocol||'2025-11-25';
     const call=async(method,params,id=randomUUID())=>{
       const response=await mcpRequest(plugin.url,{method:'POST',headers:{...headers,...(session?{'Mcp-Session-Id':session}:{}),...(method==='initialize'?{}:{'MCP-Protocol-Version':protocol})},body:JSON.stringify({jsonrpc:'2.0',id,method,params}),signal,rpcId:id});
       if(method==='initialize'){const id=response.headers['mcp-session-id'];requireThat(!id||typeof id==='string'&&/^[\x21-\x7e]{1,512}$/.test(id),'invalid_mcp_response',502);session=id;}
       return rpcResult(response,id);
     };
-    const owned=sessionsByOwner.get(plugin.owner)||0;
-    requireThat(owned<8&&openSessions<32,'mcp_session_limit',429);
-    sessionsByOwner.set(plugin.owner,owned+1);
-    openSessions++;
-    try{
-      const initialized=await call('initialize',{protocolVersion:protocol,capabilities:{},clientInfo:{name:'lingji-meeting-studio',version:'1'}});
-      requireThat(['2025-11-25','2025-06-18','2025-03-26'].includes(initialized.protocolVersion),'mcp_protocol_unsupported',400);protocol=initialized.protocolVersion;
-      const notified=await mcpRequest(plugin.url,{method:'POST',headers:{...headers,'MCP-Protocol-Version':protocol,...(session?{'Mcp-Session-Id':session}:{})},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'}),signal});
-      requireThat(notified.status>=200&&notified.status<300,'mcp_connection_failed',502);
-      return await operation(call);
-    } finally {
+    if(!saved){
+      const owned=sessionsByOwner.get(plugin.owner)||0;
+      requireThat(owned<8&&openSessions<32,'mcp_session_limit',429);
+      sessionsByOwner.set(plugin.owner,owned+1);
+      openSessions++;
+    }
+    const close=async()=>{
       try {
-        if(session) await mcpRequest(plugin.url,{method:'DELETE',headers:{...headers,'Mcp-Session-Id':session,'MCP-Protocol-Version':protocol},signal:AbortSignal.timeout(2000)});
-      } catch { /* The remote session may have expired already. */ }
+        if(session)await mcpRequest(plugin.url,{method:'DELETE',headers:{...headers,'Mcp-Session-Id':session,'MCP-Protocol-Version':protocol},signal:AbortSignal.timeout(2000)});
+      }catch{ /* Session expired or the transport closed. */ }
       openSessions--;
       const remaining=sessionsByOwner.get(plugin.owner)-1;
-      if(remaining) sessionsByOwner.set(plugin.owner,remaining);
+      if(remaining)sessionsByOwner.set(plugin.owner,remaining);
       else sessionsByOwner.delete(plugin.owner);
+    };
+    let retained=false;
+    try{
+      if(!saved){
+        const initialized=await call('initialize',{protocolVersion:protocol,capabilities:{},clientInfo:{name:'lingji-meeting-studio',version:'1'}});
+        requireThat(['2025-11-25','2025-06-18','2025-03-26'].includes(initialized.protocolVersion),'mcp_protocol_unsupported',400);protocol=initialized.protocolVersion;
+        const notified=await mcpRequest(plugin.url,{method:'POST',headers:{...headers,'MCP-Protocol-Version':protocol,...(session?{'Mcp-Session-Id':session}:{})},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'}),signal});
+        requireThat(notified.status>=200&&notified.status<300,'mcp_connection_failed',502);
+      }
+      const output=await operation(call);
+      signal.throwIfAborted();
+      if(scope&&!scope.closed&&session&&!scope.idle.has(key)){
+        const entry={session,protocol,close:()=>{clearTimeout(entry.timer);return close();}};
+        entry.timer=setTimeout(()=>{
+          if(scope.idle.get(key)===entry){scope.idle.delete(key);void entry.close();}
+        },15000);
+        entry.timer.unref();
+        scope.idle.set(key,entry);
+        retained=true;
+      }
+      return output;
+    }finally{
+      if(!retained)await close();
     }
   }
   async function discover(plugin){
@@ -197,6 +229,7 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
       requireThat(item.owner===owner&&!item.deleted,'extension_not_found',404);
       if(input.enabled)requireThat(input.expectedVersion===item.version,'extension_version_changed',409);
       if(item.type==='mcp'&&input.enabled){requireThat(Array.isArray(input.approvedTools)&&input.approvedTools.length>0&&input.approvedTools.every(name=>item.tools.some(tool=>tool.name===name&&tool.readOnly)),'mcp_readonly_tools_required',400);item.approvedTools=[...new Set(input.approvedTools)];}
+      if(item.type==="mcp")item.grantId=randomUUID();
       item.enabled=input.enabled;item.updatedAt=Date.now();return publicItem(item);
     });
   }
@@ -225,7 +258,7 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
     for(const expected of snapshot.skills||[snapshot.skill])if(expected.id==='meeting-review'&&expected.contractDigest){requireThat(builtinSkill(expected.id).contractDigest===expected.contractDigest,'extension_version_changed',409);}else if(expected.id!=='meeting-review'){const skill=await get(owner,expected.id);requireThat(skill.enabled&&skill.version===expected.version,'extension_version_changed',409);}
     for(const expected of snapshot.plugins){const plugin=await get(owner,expected.id);requireThat(plugin.enabled&&plugin.version===expected.version&&expected.tools.every(tool=>plugin.approvedTools.includes(tool.name)),'extension_version_changed',409);}
   }
-  async function call(owner,snapshot,{pluginId,toolName,arguments:args},signal,beforeCall){
+  async function call(owner,snapshot,{pluginId,toolName,arguments:args},signal,beforeCall,scope){
     await validate(owner,snapshot);const selected=snapshot?.plugins.find(item=>item.id===pluginId);
     const tool=selected?.tools.find(tool=>tool.name===toolName);
     requireThat(tool&&args&&typeof args==='object'&&!Array.isArray(args)&&JSON.stringify(args).length<=20000,'mcp_scope_required',400);
@@ -235,7 +268,8 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
     requireThat(valid,'invalid_mcp_arguments',400);
     const plugin=await get(owner,pluginId);
     return mcpSession(plugin,async call=>{
-      await validate(owner,snapshot);await beforeCall?.();
+      await beforeCall?.();await validate(owner,snapshot);
+      requireThat((await get(owner,pluginId)).grantId===plugin.grantId,'extension_version_changed',409);
       const output=await call('tools/call',{name:toolName,arguments:args});
       requireThat(!output.isError&&Array.isArray(output.content),'mcp_tool_failed',502);
       const content=output.content.filter(item=>item.type==='text'&&typeof item.text==='string').map(item=>item.text).join('\n');
@@ -246,7 +280,7 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
         requireThat(structured.length<=40000,'mcp_result_too_large',502);return structured;
       }
       return '';
-    },signal);
+    },signal,scope);
   }
-  return {builtins:builtinSkillStatuses,list,detail,skillPreview,installSkill,installPlugin,probe,check,change,remove,snapshot,validate,call};
+  return {createMcpScope,builtins:builtinSkillStatuses,list,detail,skillPreview,installSkill,installPlugin,probe,check,change,remove,snapshot,validate,call};
 }

@@ -196,6 +196,7 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
     const opening = (async () => {
       const path = join(directory, `${key}.sqlite`);
       if (!create) await access(path);
+      const mcpScope=extensions?.createMcpScope?.();
       let jobHarness;const pageCache=new Map(),compactionAbort=new AbortController();
       const persistMetric=async metric=>{const {data}=await jobHarness.snapshot(Payload,context);for(const target of [jobHarness,...(data.budgetJobKey?[(await openJob(data.budgetJobKey)).harness]:[])])await target.commit(async tx=>{const payload=await tx.doc(Payload);payload.metrics||=[];payload.metrics.push({...metric,...(data.budgetJobKey?{child:true}:{})});if(target===jobHarness&&['model','compaction'].includes(metric.kind))payload.activity=null;},context);};
       const defineTool=definition=>durableTool({...definition,...(['manage_git_sync','request_user_input'].includes(definition.name)?{executionMode:'sequential'}:{}),execute:async(args,api,toolContext)=>{
@@ -223,7 +224,7 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
           const {data,repairAttempted}=await jobHarness.snapshot(Payload,toolContext);await authorized(data);
           requireThat(!repairAttempted&&!data.shard,'agent_scope_denied',403);
           let input;try{input=JSON.parse(args.input);}catch{throw new DomainError('mcp_scope_required',400);}
-          const result=await extensions.call(data.ownerId,data.extensions,{pluginId:args.pluginId,toolName:args.toolName,arguments:input},toolContext.signal,()=>authorized(data));
+          const result=await extensions.call(data.ownerId,data.extensions,{pluginId:args.pluginId,toolName:args.toolName,arguments:input},toolContext.signal,()=>authorized(data),mcpScope);
           return {output:[{type:'text',text:result}]};
         }}) : null;
       const requestInput=defineTool({name:'request_user_input',description:'Ask the user a necessary question and wait without a deadline. Never request passwords or access tokens; direct credential issues to connection settings. Keep a stable id across retries.',parameters:obj({id:str({maxLength:80}),question:str({maxLength:2000}),options:opt(arr(str({maxLength:200}),{maxItems:6}))}),replay:'safe',execute:async(args,api,toolContext)=>{
@@ -264,7 +265,7 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
         },async(signal,{kind='model',requestCost,replay=false}={})=>{const {data}=await jobHarness.snapshot(Payload,context);usageScope={repo,owner:data.ownerId,workspaceId:data.workspaceId||'inbox',taskId:key,kind:data.requestKind||'meeting-assistant'};await authorized(data);requireThat(!data.modelConfigHash||data.modelConfigHash===modelConfigHash(await readConfig(repo.root,env,{role:'analysis'})),'agent_model_changed',409);if(replay)return ()=>{};const release=await kernel.capacity(data.ownerId,signal,data.sourceIds,reason=>jobHarness.commit(async tx=>{const payload=await tx.doc(Payload);payload.activity={state:'queued',reason,startedAt:Date.now()};},context));try{await jobHarness.commit(async tx=>{(await tx.doc(Payload)).activity={state:'running',kind,startedAt:Date.now()};},context);const budget=data.budgetJobKey?await openJob(data.budgetJobKey):{harness:jobHarness};await budget.harness.commit(async tx=>{const payload=await tx.doc(Payload);payload.reservedRounds||=0;requireThat(payload.reservedRounds<(payload.data.estimate?.rounds||200),'agent_budget_exceeded',409);payload.reservedRounds++;const budget=Number(jobConfig.MEETING_TASK_BUDGET_USD||0);if(budget>0){requireThat(requestCost!==null,'agent_pricing_unavailable',409);requireThat((payload.reservedCost||0)+requestCost<=budget,'agent_budget_exceeded',409);payload.reservedCost=(payload.reservedCost||0)+requestCost;}},context);await authorized(data);return release;}catch(error){release();throw error;}},persistMetric,{usageContext:()=>usageScope,resultSchema:async()=>{const {data}=await jobHarness.snapshot(Payload,context);return data?.knowledge?knowledgeResultSchema:meetingResultSchema;},instructions:async()=>{const {data}=await jobHarness.snapshot(Payload,context);return data?.knowledge?knowledgeInstructions+'\n'+meetingReadInstructions+'\n'+transcriptInterpretation:undefined;}});
         jobHarness = await openMeetingHarness(repo,await openJobStorage(path), { models: jobModel.models, registry: jobRegistry,onReport:report=>{if(report.kind==='task_interrupted'||report.reason==='restart_limit')void persistMetric({kind:'runtime',error:'agent_runtime_interrupted',restarts:report.restarts||3}).catch(()=>{});}, settings:()=>({compaction:{...meetingCompaction,modelOverrides:{'meeting-llm/configured-llm':contextPolicy(jobModel.profile||modelProfile(jobConfig))}},restartLimit:3,toolExecution:injectedModels||modelProfile(jobConfig).parallelTools?'parallel':'sequential'}) }, context);
         const root = await jobHarness.root(context, { agent: { model: selectedModel.model } });
-        return { harness: jobHarness, root, abort:()=>compactionAbort.abort() };
+        return { harness: jobHarness, root, mcpScope, abort:()=>{compactionAbort.abort();void mcpScope?.close();} };
       } catch (error) { await jobHarness?.close(context); throw error; }
     })();
     jobs.set(key, opening);
@@ -288,6 +289,7 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
     const index=await harness.snapshot(Index,context);
     for(const item of index?.requests||[]){
       if(jobs.size<=maxIdleJobs)break;
+      if(item.purgedAt)continue;
       if(![item.jobKey,...(item.jobKeys||[])].some(key=>jobs.has(key)))continue;
       if((await harness.getTask(item.taskId,context))?.state.status==='terminal')await releaseTerminalHandles(item);
     }
@@ -306,22 +308,35 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
     const match=text.trim().match(/^(已(?:经)?|尚未|还未|未|暂未|还没有|没有)(批准|通过|同意|确认)([^，。！？\n]{1,80})[。！]?$/u);
     return match && {positive:match[1].startsWith('已'),verb:match[2],subject:match[3].trim()};
   }
+  // Match only explicit, bounded field/value statements. Relative dates,
+  // paraphrases and ambiguous subjects are left to human review.
+  function directFact(text) {
+    const line=text.trim().replace(/[。！]$/u,'').replaceAll(' ','');
+    const money=line.match(/^([\p{L}\d]{0,18}(?:预算|金额|费用|报价))(?:是|为|[:：])(\d{1,10}(?:\.\d{1,2})?)(万?元)$/u);
+    if(money)return {key:money[1],value:Math.round(Number(money[2])*(money[3]==='万元'?1000000:100))};
+    const date=line.match(/^([\p{L}\d]{0,18}(?:截止日期|交付日期|上线日期))(?:是|为|[:：])(\d{4})(?:年|-|\/)(\d{1,2})(?:月|-|\/)(\d{1,2})日?$/u);
+    if(date)return {key:date[1],value:[date[2],Number(date[3]),Number(date[4])].join('-')};
+    const owner=line.match(/^([\p{L}\d]{0,18}负责人)(?:是|为|[:：])([\p{Script=Han}]{2,5})$/u);
+    return owner&&{key:owner[1],value:owner[2]};
+  }
   function validateOutput(value, input) {
     requireThat(value && typeof value.summary === 'string' && value.summary.trim() && value.summary.length <= 12000 && Array.isArray(value.decisions) && Array.isArray(value.actions), 'invalid_agent_output', 502);
     requireThat(value.decisions.length + value.actions.length <= 100, 'invalid_agent_output', 502);
     const parseItem = (item, action) => {
       requireThat(item && typeof item.text === 'string' && item.text.trim() && item.text.length <= 4000 && Array.isArray(item.evidence) && item.evidence.length > 0 && item.evidence.length <= 32, 'invalid_agent_output', 502);
-      const approval=approvalStatement(item.text);
+      const approval=approvalStatement(item.text),fact=directFact(item.text),facts=[];
       let denied=false, confirmed=false;
       const evidence = item.evidence.map(ref => {
         requireThat(ref && typeof ref.recordId === 'string' && typeof ref.segmentId === 'string' && Number.isSafeInteger(ref.revision), 'invalid_agent_output', 502);
         const snapshot = input.snapshots.find(source => source.recordId === ref.recordId);
         const segment=snapshot?.segments.find(segment => segment.id === ref.segmentId && segment.revision === ref.revision);
         requireThat(segment, 'invalid_agent_output', 502);
-        if(approval?.positive){
+        const cited=directFact(segment.text);
+        if(cited)facts.push(cited);
+        if(approval){
           const quote=approvalStatement(segment.text);
           if(quote && quote.verb===approval.verb && quote.subject===approval.subject){
-            if(quote.positive)confirmed=true;
+            if(quote.positive===approval.positive)confirmed=true;
             else denied=true;
           }
         }
@@ -330,6 +345,11 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
       // Additional unrelated citations cannot turn a denial into an approval.
       requireThat(!denied || confirmed,'invalid_agent_output',502);
       requireThat(!action || item.owner == null || typeof item.owner === 'string' && item.owner.length <= 160, 'invalid_agent_output', 502);
+      for(const claim of [fact,action&&item.owner?.trim()&&{key:'负责人',value:item.owner.trim()}]){
+        if(!claim)continue;
+        const fields=facts.filter(row=>row.key===claim.key);
+        requireThat(!fields.length||fields.some(row=>row.value===claim.value),'invalid_agent_output',502);
+      }
       return { text: item.text, evidence, ...(action && item.owner ? { owner: item.owner } : {}) };
     };
     const artifacts=validateReviewArtifacts(value,{snapshots:input.snapshots,prompt:input.prompt,requireFormat:!input.shard&&input.extensions?.skills?.some(skill=>skill.contractVersion)});
@@ -422,7 +442,7 @@ review: async (task, runtime, taskContext) => {
         await job?.root.abort(context);
         const code = safeError(error);
         await runtime.commit(() => terminal({ status: 'failed', error: { message: code, detail: { blocked: blockedCodes.has(code), completedAt: new Date().toISOString() } } }), taskContext);
-      } finally {  if (stop) disarm?.();runtime.signal.removeEventListener('abort', stop); }
+      } finally { if (stop) disarm?.();runtime.signal.removeEventListener('abort', stop);await job?.mcpScope?.close(); }
     },
   }, abort: async (task, runtime, taskContext) => {
     const job = await openJob(task.input.jobKey); await job.root.abort(context);
@@ -440,6 +460,24 @@ review: async (task, runtime, taskContext) => {
       requireThat(item, 'agent_task_not_found', 404); return harness.getTask(id, context);
     }
     let scannedRevision, nextExpiry=0;
+    const draining=new Map();
+    function drainRevoked(item){
+      const entry={};
+      draining.set(item.taskId,entry);
+      entry.done=(async()=>{
+        const task=await harness.getTask(item.taskId,context);
+        if(task.state.status!=="terminal"){
+          await harness.abortTask(item.taskId,context);
+          await harness.waitForTask(item.taskId,context);
+        }
+        await removeJob(item.jobKey);
+        for(const key of item.jobKeys||[])await removeJob(key);
+      })().catch(error=>{entry.error=error;}).finally(()=>{
+        entry.settled=true;
+        scannedRevision=undefined;
+      });
+      return entry;
+    }
     async function purgeUnavailable() {
       // Cache the pre-scan revision so a concurrent commit triggers another scan.
       const revision=await repo.accessRevision?.();
@@ -447,22 +485,41 @@ review: async (task, runtime, taskContext) => {
       const index = await harness.snapshot(Index, context);
       const access = await accessMap((index?.requests || []).filter(item => !item.purgedAt).flatMap(item => item.sourceIds));
       nextExpiry=Math.min(Infinity,...[...access.values()].filter(row=>!row.deleted).map(row=>Date.parse(row.deleteAt)).filter(value=>Number.isFinite(value)&&value>Date.now()));
+      const pendingKeys=new Set();
       for (const item of index?.requests || []) {
-        let code = item.purgeCode;
+        let code = item.purgeCode, pending=item.purgePending;
         if (!item.purgedAt) {
           try { authorizedAccess(item, access); } catch (error) { if (!blockedCodes.has(error.code)) throw error; code = error.code; }
           if (!code) continue;
           const task = await harness.getTask(item.taskId, context);
-          if (task.state.status !== 'terminal') { await harness.abortTask(item.taskId, context); await harness.waitForTask(item.taskId, context); }
-          await harness.commit(async tx => { const state = await tx.doc(Index), current = state.requests.find(row => row.taskId === item.taskId); current.purgedAt = new Date().toISOString(); current.purgeCode = code; }, context);
+          pending=task.state.status!=="terminal";
+          await harness.commit(async tx => { const state = await tx.doc(Index), current = state.requests.find(row => row.taskId === item.taskId); current.purgedAt = new Date().toISOString(); current.purgeCode = code; if(pending)current.purgePending=true; }, context);
           for (const [key, entry] of sourceHashes) if (entry.owner === item.ownerId && item.sourceIds.includes(entry.recordId)) sourceHashes.delete(key);
         }
-        await removeJob(item.jobKey);for(const key of item.jobKeys||[])await removeJob(key);
+        // Block reads immediately. An uncooperative provider must not keep
+        // every other account waiting on the serialized storage queue.
+        if(pending){
+          const cleanup=draining.get(item.taskId)||drainRevoked(item);
+          if(!cleanup.settled){
+            for(const key of [item.jobKey,...(item.jobKeys||[])])pendingKeys.add(key);
+            nextExpiry=Math.min(nextExpiry,Date.now()+Math.max(10,retentionPollMs));
+            continue;
+          }
+          draining.delete(item.taskId);
+          if(cleanup.error)throw cleanup.error;
+          await harness.commit(async tx=>{
+            const state=await tx.doc(Index);
+            delete state.requests.find(row=>row.taskId===item.taskId).purgePending;
+          },context);
+        }else{
+          await removeJob(item.jobKey);
+          for(const key of item.jobKeys||[])await removeJob(key);
+        }
       }
       const liveKeys = new Set((index?.requests || []).filter(item => !item.purgedAt).flatMap(item => [item.jobKey,...(item.jobKeys||[])]));
       for (const file of await readdir(directory)) {
         const match = /^([a-f0-9-]{36})\.sqlite(?:-(?:wal|shm|journal))?$/.exec(file);
-        if (match && !liveKeys.has(match[1])) await removeJob(match[1]);
+        if (match && !pendingKeys.has(match[1]) && !liveKeys.has(match[1])) await removeJob(match[1]);
       }
       scannedRevision=revision;
     }
@@ -616,7 +673,8 @@ review: async (task, runtime, taskContext) => {
     },
       async get(ownerId, id, {summary=false}={}) { return publicTask(await indexed(ownerId, id),undefined,undefined,summary); },
       async configurationMatches(ownerId,id){
-      const task=await indexed(ownerId,id),job=await openJob(task.input.jobKey),{data}=await job.harness.snapshot(Payload,context);
+      const task=await indexed(ownerId,id);await authorized(task.input);
+      const job=await openJob(task.input.jobKey),{data}=await job.harness.snapshot(Payload,context);
       await authorized(data);
       return data.modelConfigHash?data.modelConfigHash===modelConfigHash(await readConfig(repo.root,env,{role:'analysis'})):null;
     },
@@ -644,7 +702,7 @@ review: async (task, runtime, taskContext) => {
     const unregister=kernel.register('assistant',{validate:validateRequest,sources:(_owner,input)=>input.recordIds,submit:(owner,input,trustedGitSync)=>{const {kernelGitSync:_untrusted,...requestInput}=input;return submit(owner,requestInput,trustedGitSync);},inspect:api.get,cancel:api.cancel});
     api.request=(owner,input,gitSync)=>{const {kernelGitSync:_untrusted,...clean}=input;return kernel.submit(owner,{kind:'assistant',requestId:input.requestId,sourceIds:input.recordIds,payload:clean},gitSync);};
     api.setGitSyncHandler=handler=>{gitSyncHandler=handler;};
-    api.close = () => { closing = true; unregister(); clearInterval(retentionTimer); return enqueue(async () => { if (closed) return; closed = true; try { await harness.close(context); await closeJobs(); } finally { unlock(); } }); };
+    api.close = () => { closing = true; unregister(); clearInterval(retentionTimer); return enqueue(async () => { if (closed) return; closed = true; try { await Promise.all([...draining.values()].map(entry=>entry.done)); await harness.close(context); await closeJobs(); } finally { unlock(); } }); };
     return api;
   } catch (error) { clearInterval(retentionTimer); closing = true; await harness?.close(context); await closeJobs(); unlock(); throw error; }
 }

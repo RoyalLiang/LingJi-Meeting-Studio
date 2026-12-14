@@ -453,3 +453,42 @@ test('a direct reversal of a negative decision cannot pass with a valid citation
  const task=await runtime.request('owner',request(records));
  assert.equal((await settled(runtime,task.id)).error,'invalid_agent_output');
 });
+
+test('retention blocks a withdrawn source while unrelated reads continue before provider cancellation settles',async t=>{
+  const f=await fixture(t),entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const p=provider([reads(f.records),async()=>{entered.resolve();await release.promise;return message('stopped',{stopReason:'aborted'});}]);
+  const runtime=await f.open({...p,retentionPollMs:15});
+  const task=await runtime.request('owner',request(f.records));
+  await entered.promise;
+  await f.repo.change(f.records[0].id,record=>{record.deleted=true;});
+  const watchdog=setTimeout(()=>release.resolve('watchdog'),2000);
+  try{
+    const row=await runtime.get('owner',task.id);
+    assert.equal(row.status,'blocked');assert.equal(row.preview,'');assert.equal(row.prompt,'');
+    assert.deepEqual(await runtime.list('other'),[]);
+    release.resolve('success');
+    assert.equal(await release.promise,'success');
+  }finally{clearTimeout(watchdog);release.resolve();}
+  await waitUntil(async()=>(await piFiles(f.root)).length===0);
+});
+
+for(const [quote,wrong,correct,owner] of [
+  ['已批准方案。','尚未批准方案','已批准方案'],
+  ['预算为10万元。','预算为20万元','预算为100000元'],
+  ['上线日期是2027年1月8日。','上线日期为2027-01-09','上线日期为2027-01-08'],
+  ['负责人为李四。','准备评审','准备评审','李四']
+])test('direct evidence contradictions are repaired once for '+quote,async t=>{
+  const f=await fixture(t),records=f.records.slice(0,1);
+  await f.repo.change(records[0].id,r=>{r.segments[0].text=quote;});
+  const answer=result(records);
+  const item=answer.decisions[0];item.text=wrong;
+  if(owner){item.owner='张三';answer.actions=answer.decisions;answer.decisions=[];}
+  const rejected=message(JSON.stringify(answer));
+  item.text=correct;if(owner)item.owner=owner;
+  const p=provider([reads(records),rejected,message(JSON.stringify(answer))]);
+  const runtime=await f.open(p),task=await runtime.request('owner',request(records));
+  const done=await settled(runtime,task.id);
+  assert.equal(done.status,'completed');
+  assert.deepEqual(done.result,answer);
+  assert.equal(p.fake.state.callCount,3);
+});

@@ -1,15 +1,11 @@
-import { networkAgent } from '../network-proxy.mjs';
+import { networkAgent, publicAddress } from '../network-proxy.mjs';
+export { publicAddress };
 import https from 'node:https';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { DomainError, requireThat } from '../../../../packages/records/src/record.mjs';
 
-export function publicAddress(value) {
-  if(isIP(value)===4){const [a,b,c]=value.split('.').map(Number);return a>0&&a<224&&a!==10&&a!==127&&!(a===100&&b>=64&&b<=127)&&!(a===169&&b===254)&&!(a===172&&b>=16&&b<=31)&&!(a===192&&(b===168||b===0||b===88&&c===99))&&!(a===198&&(b===18||b===19||b===51&&c===100))&&!(a===203&&b===0&&c===113);}
-  if(isIP(value)===6){const [a,b]=value.toLowerCase().split(':');return /^[23][0-9a-f]{3}$/.test(a)&&a!=='2002'&&!(a==='2001'&&(parseInt(b||'0',16)<0x200||parseInt(b||'0',16)===0xdb8));}
-  return false;
-}
 export const proxyAddress=value=>isIP(value)===4&&/^198\.(?:18|19)\./.test(value);
 export function privateNetworkAddress(value) {
   if(isIP(value)!==4)return false;

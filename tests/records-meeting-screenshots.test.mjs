@@ -126,3 +126,36 @@ for (const protocol of ['chat-completions','responses']) {
     assert.equal(await app.repo.get(imageId),null);
   });
 }
+
+test('incremental reads fetch only missing image rows, retain inline history, and reject corrupted or reordered frames', async () => {
+  const {meetingScreenshotFrames} = await import('../services/records/src/meeting-screenshots.mjs');
+  const record = {id:randomUUID(),owner:'fixture'}, key='meeting-screenshots:'+record.id;
+  const base = {owner:record.owner,recordId:record.id};
+  const frames = Array.from({length:24},(_,i)=>({
+    revision:i+1, atMs:i*10000, sha256:digest(Buffer.from(jpeg,'base64')),
+    ...(i ? {imageId:key+':'+(i+1)} : {jpeg})
+  }));
+  const reads = [];
+  let content = jpeg;
+  const repo={async get(id){
+    if (id===key) return {...base,frames};
+    reads.push(id);return {...base,jpeg:content};
+  }};
+  for(let i=1;i<=24;i++){
+    const result=await meetingScreenshotFrames(repo,record,i,i-1);
+    assert.equal(result.length,1);
+    assert.equal(result[0].revision,i);
+    assert.equal(result[0].jpeg,jpeg);
+  }
+  assert.equal(reads.length,23);
+  assert.equal(new Set(reads).size,23);
+  assert.deepEqual(await meetingScreenshotFrames(repo,record,24,24),[]);
+  assert.equal(reads.length,23);
+  content='aaaa';
+  await assert.rejects(meetingScreenshotFrames(repo,record,24,23),{code:'screenshot_unavailable'});
+  content=jpeg;
+  frames.at(-1).imageId=frames[3].imageId;
+  await assert.rejects(meetingScreenshotFrames(repo,record,24,23),{code:'screenshot_unavailable'});
+  frames.at(-1).revision=23;
+  await assert.rejects(meetingScreenshotFrames(repo,record,24,23),{code:'screenshot_unavailable'});
+});

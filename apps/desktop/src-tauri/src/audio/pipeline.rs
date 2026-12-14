@@ -213,7 +213,7 @@ impl Pipeline {
     }
     pub fn finish(mut self) -> Result<Vec<Vec<u8>>, String> {
         self.process(true)?;
-        if let Some(processor)=&mut self.processing {self.output.extend(processor.push(&[],true)?);}
+        if let Some(processor) = self.processing.take() { self.output.extend(processor.finish()?); }
         Ok(self.packets(true))
     }
 }

@@ -613,3 +613,13 @@ test('automatic samples need a consistent vector and terminal jobs expire separa
  const state=await service.people('owner');assert.equal(state.people[0].samples,1);
  assert.equal(state.jobs[0].error,'voiceprint_sample_uncertain');assert.equal(await repo.get(old),null);
 }));
+
+test('speaker weights defer hashing to the child which rejects same-size corruption before SDK startup',async()=>nativeFailureFixture('healthy',async root=>{
+  const {verifyLocalAsrAssets,transcribeLocalAsr}=await import('../services/records/src/local-asr.mjs');
+  const path=join(root,'speakers/embedding.onnx');
+  await writeFile(path,Buffer.alloc((await stat(path)).size));
+  await verifyLocalAsrAssets(root,{model:LOCAL_SPEAKER_MODEL,deferSpeakerWeights:true});
+  await assert.rejects(verifyLocalAsrAssets(root,{model:LOCAL_SPEAKER_MODEL}),{code:'local_asr_assets_invalid'});
+  await assert.rejects(transcribeLocalAsr(Buffer.alloc(96000),{LINGJI_LOCAL_ASR_DIR:root},{embedding:true}),{code:'local_asr_unavailable'});
+  await assert.rejects(stat(join(root,'speaker-started')),{code:'ENOENT'});
+}));

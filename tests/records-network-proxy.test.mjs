@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
+import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, stat, readFile, writeFile } from 'node:fs/promises';
@@ -143,6 +144,24 @@ test('a dispatcher can abort an unfinished request during graceful shutdown',asy
     await Promise.all([dispatcher.close(),dispatcher.destroy(),body]);
     assert.equal(timedOut,false);
   }finally{clearTimeout(safety);}
+});
+
+test('native direct updates reject a mixed private/public resolution before opening a socket',async t=>{
+  const directory=await root(t);
+  await saveProxySettings(directory,{...manual(''),mode:'direct'});
+  const network=installNetworkProxy(directory),server=http.createServer();
+  const detach=network.attachNativeTunnel(server,'fixture');t.after(async()=>{detach();await network.close();});
+  const port=await listen(t,server);
+  let lookups=0;
+  t.mock.method(dns,'lookup',async name=>{
+    assert.equal(name,'updates.example.test');lookups++;
+    return [{address:'8.8.8.8',family:4},{address:'127.0.0.1',family:4}];
+  });
+  const socket=net.connect(port,'127.0.0.1');
+  socket.write('CONNECT updates.example.test:443 HTTP/1.1\r\nHost: updates.example.test:443\r\nProxy-Authorization: Basic '+Buffer.from('lingji:fixture').toString('base64')+'\r\n\r\n');
+  assert.match((await once(socket,'data'))[0].toString(),/502/);
+  socket.destroy();
+  assert.equal(lookups,1);
 });
 
 test('native update tunnel follows proxy settings and keeps its credential away from the upstream', async t => {

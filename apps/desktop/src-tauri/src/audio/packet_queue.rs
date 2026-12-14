@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 use super::native_spool::{NativeSpool, Manifest, Receipt};
 
 const MAX_PACKET_BYTES: usize = 12 + 16_000 * 2;
@@ -10,9 +11,6 @@ const MAX_PACKET_BYTES: usize = 12 + 16_000 * 2;
 pub(super) struct PacketQueue {
     state: Mutex<State>,
     native: OnceLock<NativeSpool>,
-    native_action: Mutex<String>,
-    close_error: Mutex<Option<String>>,
-    close_action: Mutex<Option<String>>,
     available: Condvar,
 }
 
@@ -29,6 +27,11 @@ struct State {
     read: u64,
     written: u64,
     closed: bool,
+    closing: bool,
+    desired: &'static str,
+    stop_action: &'static str,
+    published: Option<&'static str>,
+    close_error: Option<String>,
     discarded: bool,
     last_ack: Option<(u32, u32, u32)>,
     produced_samples: u64,
@@ -51,12 +54,17 @@ impl PacketQueue {
 
     fn with_file(file: File) -> Self {
         Self {
-            native: OnceLock::new(), native_action: Mutex::new("source".into()), close_error: Mutex::new(None), close_action: Mutex::new(None),
+            native: OnceLock::new(),
             state: Mutex::new(State {
                 file: Some(file),
                 read: 0,
                 written: 0,
                 closed: false,
+                closing: false,
+                desired: "source",
+                stop_action: "source",
+                published: None,
+                close_error: None,
                 discarded: false,
                 last_ack: None,
                 produced_samples: 0,
@@ -77,32 +85,65 @@ impl PacketQueue {
         Ok(self.native.get().ok_or("此采集不是本机直传")?.manifest())
     }
     pub fn native_progress(&self) -> Result<(Manifest, Receipt, f32, f64), String> {
-        self.native.get().ok_or("此采集不是本机直传")?.progress()
+        let (manifest, mut receipt, rms, quiet) = self.native.get().ok_or("此采集不是本机直传")?.progress()?;
+        // The backend can acknowledge the visible stop before the final
+        // directory sync. Keep this session until the writer also succeeded.
+        if receipt.finished {
+            let state = self.state.lock().unwrap();
+            receipt.finished = !state.closing && state.published == Some(state.desired);
+        }
+        Ok((manifest, receipt, rms, quiet))
     }
     pub fn native_action(&self, action: &str) -> Result<(), String> {
-        if !["source", "pause", "seal"].contains(&action) { return Err("停止方式无效".into()); }
-        { let mut current = self.native_action.lock().unwrap();
-          if *current != "seal" && (*current != "pause" || action == "seal") { *current = action.into(); }
-        }
-        if action != "source" && self.state.lock().unwrap().closed {
-            if let Some(spool) = self.native.get() { spool.control(action)?; }
+        let mut state = self.state.lock().unwrap();
+        match action {
+            "seal" => state.desired = "seal",
+            "pause" if state.desired != "seal" => state.desired = "pause",
+            "pause" | "source" => (),
+            _ => return Err("停止方式无效".into()),
         }
         Ok(())
     }
-    pub fn action(&self) -> String { self.native_action.lock().unwrap().clone() }
-    pub fn wait_closed(&self) -> Result<(), String> {
-        let state = self.state.lock().unwrap();
-        let (state, _) = self.available.wait_timeout_while(state, std::time::Duration::from_secs(10), |state| !state.closed).unwrap();
-        if !state.closed { return Err("录音尾部正在保存，请稍后重试".into()); }
-        let error = self.close_error.lock().unwrap().clone();
-        if error.is_some() {
-            if let Some(spool) = self.native.get() {
-                let action = self.close_action.lock().unwrap().clone().ok_or("录音停止方式无效")?;
-                spool.close(&action)?;
-                let desired = self.action(); if desired != "source" { spool.control(&desired)?; }
-                *self.close_error.lock().unwrap() = None;
-            } else { return Err(error.unwrap()); }
+    pub fn action(&self) -> String { self.state.lock().unwrap().desired.into() }
+
+    // The writer owns the first publication. A retry or a later upgrade runs
+    // on at most one other thread, so even a stuck fsync cannot block the
+    // timeout, duplicate a stop manifest, or lose a concurrent seal request.
+    fn publish_close(&self) {
+        let spool = self.native.get().unwrap();
+        let mut state = self.state.lock().unwrap();
+        loop {
+            let first = state.published.is_none();
+            let action = if first { state.stop_action } else { state.desired };
+            drop(state);
+            let result = if first { spool.close(action).map(|_| ()) } else { spool.control(action) };
+            state = self.state.lock().unwrap();
+            state.close_error = result.err();
+            if state.close_error.is_some() { break; }
+            state.published = Some(action);
+            if state.desired == action { break; }
         }
+        state.closing = false;
+        drop(state);
+        self.available.notify_all();
+    }
+    pub fn wait_closed(self: &Arc<Self>) -> Result<(), String> {
+        self.wait_closed_for(Duration::from_secs(10))
+    }
+    fn wait_closed_for(self: &Arc<Self>, timeout: Duration) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        if self.direct() && state.closed && !state.closing && !state.discarded && state.published != Some(state.desired) {
+            state.closing = true;
+            let queue = self.clone();
+            if let Err(error) = std::thread::Builder::new().name("lingji-audio-stop".into())
+                .spawn(move || queue.publish_close()) {
+                state.closing = false;
+                return Err(format!("无法启动录音保存线程：{error}"));
+            }
+        }
+        let (state, _) = self.available.wait_timeout_while(state, timeout, |state| !state.closed || state.closing).unwrap();
+        if !state.closed || state.closing { return Err("录音尾部正在保存，请稍后重试".into()); }
+        if let Some(error) = &state.close_error { return Err(error.clone()); }
         Ok(())
     }
     pub fn writer(&self) -> WriterGuard<'_> {
@@ -216,19 +257,19 @@ impl PacketQueue {
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap();
         if state.closed { return; }
-        if let Some(spool) = self.native.get() {
-            let action = self.action(); *self.close_action.lock().unwrap() = Some(action.clone());
-            if let Err(error) = spool.close(&action) { *self.close_error.lock().unwrap() = Some(error); }
-        }
         state.closed = true;
+        state.closing = self.direct();
+        state.stop_action = state.desired;
         drop(state);
-        self.available.notify_all();
+        if self.direct() { self.publish_close(); }
+        else { self.available.notify_all(); }
     }
 
     pub fn cancel(&self) {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         state.discarded = true;
+        drop(state);
         if let Some(spool) = self.native.get() { spool.cancel_writes(); }
         self.available.notify_all();
     }
@@ -237,7 +278,6 @@ impl PacketQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::thread;
     fn packet(sequence: u32, samples: u32) -> Vec<u8> {
         [sequence.to_le_bytes().as_slice(), (sequence * 16000).to_le_bytes().as_slice(), samples.to_le_bytes().as_slice(), &vec![42; samples as usize * 2]].concat()
@@ -311,7 +351,7 @@ mod tests {
     #[test]
     fn direct_progress_keeps_published_tail_when_directory_sync_fails() {
         let root=tempfile::tempdir().unwrap(); let lease="a".repeat(64);std::fs::create_dir(root.path().join(&lease)).unwrap();
-        let queue=PacketQueue::new().unwrap();queue.bind_native(NativeSpool::bind(root.path(),&lease).unwrap()).unwrap();
+        let queue=Arc::new(PacketQueue::new().unwrap());queue.bind_native(NativeSpool::bind(root.path(),&lease).unwrap()).unwrap();
         super::super::native_spool::fail_next_directory_sync();
         assert!(queue.push(&packet(0,16000)).is_err());
         assert_eq!(queue.progress().0,16000);assert_eq!(queue.native_progress().unwrap().0.sample_end,16000);
@@ -320,11 +360,76 @@ mod tests {
     #[test]
     fn direct_stop_can_retry_its_immutable_manifest_after_io_recovers() {
         let root=tempfile::tempdir().unwrap();let lease="b".repeat(64);std::fs::create_dir(root.path().join(&lease)).unwrap();
-        let queue=PacketQueue::new().unwrap();queue.bind_native(NativeSpool::bind(root.path(),&lease).unwrap()).unwrap();queue.push(&packet(0,79)).unwrap();
-        super::super::native_spool::fail_next_directory_sync();queue.close();assert!(queue.close_error.lock().unwrap().is_some());
-        super::super::native_spool::fail_next_directory_sync();assert!(queue.wait_closed().is_err());
-        queue.wait_closed().unwrap();assert!(queue.close_error.lock().unwrap().is_none());
+        let queue=Arc::new(PacketQueue::new().unwrap());queue.bind_native(NativeSpool::bind(root.path(),&lease).unwrap()).unwrap();queue.push(&packet(0,79)).unwrap();
+        super::super::native_spool::fail_next_directory_sync();queue.close();assert!(queue.state.lock().unwrap().close_error.is_some());
+        let receipt = serde_json::json!({"schema": 1, "leaseId": lease, "watermark": 0,
+            "sampleEnd": 79, "finished": true, "error": null});
+        std::fs::write(root.path().join(&lease).join("receipt.json"), receipt.to_string()).unwrap();
+        assert!(!queue.native_progress().unwrap().1.finished);
+        let moved = root.path().join("missing");
+        std::fs::rename(root.path().join(&lease), &moved).unwrap();
+        assert!(queue.wait_closed().is_err());
+        std::fs::rename(&moved, root.path().join(&lease)).unwrap();
+        queue.wait_closed().unwrap();assert!(queue.state.lock().unwrap().close_error.is_none());
+        assert!(queue.native_progress().unwrap().1.finished);
         assert_eq!(queue.native_progress().unwrap().0.sample_end,79);assert!(root.path().join(&lease).join("000000.pcm").exists());
+    }
+
+    #[test]
+    fn stalled_stop_allows_bounded_wait_and_upgrades_without_replacing_the_fence() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = "d".repeat(64);
+        let directory = root.path().join(&lease);
+        std::fs::create_dir(&directory).unwrap();
+        let mut spool = NativeSpool::bind(root.path(), &lease).unwrap();
+        spool.stop_sync_delay = Duration::from_millis(1200);
+        let queue = Arc::new(PacketQueue::new().unwrap());
+        queue.bind_native(spool).unwrap();
+        queue.push(&packet(0, 79)).unwrap();
+        queue.native_action("pause").unwrap();
+        let worker = { let queue = queue.clone(); thread::spawn(move || queue.close()) };
+        let started = std::time::Instant::now();
+        while !std::fs::read_dir(&directory).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with(".stop-")) {
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(2));
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(queue.native_progress().unwrap().0.sample_end, 79);
+        queue.native_action("seal").unwrap();
+        queue.native_action("pause").unwrap();
+        assert!(queue.wait_closed_for(Duration::from_millis(40)).unwrap_err().contains("正在保存"));
+        eprintln!("stop_sync_delay_ms=1200 wait_limit_ms=40 elapsed_ms={}", start.elapsed().as_millis());
+        assert!(start.elapsed() < Duration::from_millis(750));
+        assert!(!directory.join("stop.json").exists());
+        assert!(queue.push(&packet(1, 1)).is_err());
+        queue.wait_closed().unwrap();
+        worker.join().unwrap();
+        let read = |name: &str| serde_json::from_slice::<serde_json::Value>(&std::fs::read(directory.join(name)).unwrap()).unwrap();
+        let stop = read("stop.json");
+        assert_eq!(stop["action"], "pause");
+        assert_eq!(stop["sampleEnd"], 79);
+        assert_eq!(read("control.json")["action"], "seal");
+    }
+
+    #[test]
+    fn already_closed_source_retries_a_failed_late_control() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = "e".repeat(64);
+        let directory = root.path().join(&lease);
+        std::fs::create_dir(&directory).unwrap();
+        let queue = Arc::new(PacketQueue::new().unwrap());
+        queue.bind_native(NativeSpool::bind(root.path(), &lease).unwrap()).unwrap();
+        queue.close();
+        let stop = std::fs::read(directory.join("stop.json")).unwrap();
+        let control = directory.join("control.json");
+        std::fs::write(&control, b"invalid").unwrap();
+        queue.native_action("pause").unwrap();
+        assert!(queue.wait_closed().is_err());
+        std::fs::remove_file(&control).unwrap();
+        queue.native_action("seal").unwrap();
+        queue.wait_closed().unwrap();
+        assert_eq!(std::fs::read(directory.join("stop.json")).unwrap(), stop);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(control).unwrap()).unwrap()["action"], "seal");
     }
 
     #[test]

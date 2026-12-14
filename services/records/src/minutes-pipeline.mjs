@@ -159,12 +159,12 @@ async function runMinutesAttempt(repo,recordId,claim,config,generate,options={})
     for(const previous of record.jobs)for(const entry of previous.windowCache||[])if(entry.policy===manifest.policy)cache.set(entry.key,entry.result);
     job.manifest={...manifest,windows:manifest.windows.map(({key,snapshot})=>({key,refs:snapshot.map(({id,revision})=>({segmentId:id,revision})),chars:JSON.stringify(snapshot).length}))};
     job.progress={completed:0,total:manifest.windows.length,stage:'windows'};
-  });
+  },{returnRecord:false});
   async function execute(key,input,stage,preview=false){
     await repo.change(recordId,record=>{
       const job=currentJob(record,claim);job.lease=Date.now()+(minutesTimeoutMs({...claim,...input,stage})+60000);
       if(job.progress.stage!==stage){job.progress.stage=stage;emit(record,'minutes.progress',{jobId:job.id,completed:job.progress.completed,total:job.progress.total,stage});}
-    });
+    },{returnRecord:false});
     let result=cache.get(key);
     if(result){validateMinutes(result,claim.snapshot,claim.liveContext,{newEvidenceOnly:true});reused++;}
     else if(inFlight.has(key)){result=await inFlight.get(key);reused++;}
@@ -204,7 +204,7 @@ async function runMinutesAttempt(repo,recordId,claim,config,generate,options={})
         }
       }
       job.progress.stage=stage;job.lease=Date.now()+(minutesTimeoutMs({...claim,...input,stage})+60000);emit(record,'minutes.progress',{jobId:job.id,completed:job.progress.completed,total:job.progress.total,stage});
-    });
+    },{returnRecord:false});
     cache.set(key,result);return {key,result};
   }
   let nodes=await mapWindows(manifest.windows,window=>execute(window.key,{snapshot:window.snapshot},manifest.windows.length===1?'single':'window'));

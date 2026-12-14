@@ -83,7 +83,10 @@ async function checkPath(path){
 // Legacy interrupted launches can leave shared plaintext outside rounds/. Only
 // touch documented artifacts with an exact source match. Never delete a folder.
 export async function forgetLearningScratch(workspace,recordId){
-  const scrub=async dir=>{
+  // Audio workers may withdraw several meetings from the same shared
+  // bundle concurrently. Serialize the complete read/filter/replace cycle.
+  const scrub=dir=>serialized(dir,async()=>{
+    await checkPath(dir);
     const read=async(name,reader)=>{
       const path=join(dir,name);
       await checkPath(path);
@@ -94,8 +97,8 @@ export async function forgetLearningScratch(workspace,recordId){
       const rows=await read(name,readLines);
       if(!rows)continue;
       const kept=rows.filter(row=>{
-        const id=row.source?.recordId||row.recordId;
-        return id!==recordId;
+        if(row.source?.recordId&&row.recordId&&row.source.recordId!==row.recordId)return true;
+        return (row.source?.recordId||row.recordId)!==recordId;
       });
       if(kept.length!==rows.length)await replaceFile(join(dir,name),kept.map(row=>JSON.stringify(row)+"\n").join(""));
     }
@@ -108,7 +111,7 @@ export async function forgetLearningScratch(workspace,recordId){
       snapshot.records=snapshot.records.filter(row=>row.id!==recordId);
       await replaceFile(join(dir,"records.json"),JSON.stringify(snapshot));
     }
-  };
+  });
   for(const entry of await readdir(workspace,{withFileTypes:true})){
     if(!entry.isDirectory())continue;
     const dir=join(workspace,entry.name);
@@ -127,18 +130,35 @@ export async function forgetReviewRecord(workspace, name, recordId) {
   return serialized(dir, async()=>{
     for(const name of ["records.json","dataset","prelabel"])await checkPath(join(dir,name));
     const snapshot=await optional(join(dir,"records.json"),readJson,null);
-    if(!snapshot?.records.some(row=>row.id===recordId))return false;
-    const ids=new Set(), files=new Map();
-    const matches=row=>row.recordId===recordId||row.source?.recordId===recordId;
+    // A partial download may have no records.json, or it may have been
+    // scrubbed before the last incoming file landed. Trust explicit row
+    // provenance first. An ambiguous sample id cannot remove a legacy review.
+    const ids=new Set(),otherIds=new Set(),files=new Map();
+    let changedAny=false;
+    const matches=row=>(row.recordId||row.source?.recordId)===recordId&&
+      (!row.source?.recordId||row.source.recordId===recordId);
     const indexes=["annotation-results.jsonl","dataset/cases.jsonl","prelabel/cases.jsonl"];
     for(const file of indexes){
       await checkPath(join(dir,file));
       const rows=await optional(join(dir,file),readLines,[]);
-      for(const row of rows)if(matches(row)&&row.sample_id)ids.add(row.sample_id);
+      for(const row of rows)if(row.sample_id)(matches(row)?ids:otherIds).add(row.sample_id);
       files.set(file,rows);
     }
-    const replace=(file,text)=>replaceFile(join(dir,file),text);
-    const keep=row=>!matches(row)&&!ids.has(row.sample_id);
+    const replace=(file,text)=>{changedAny=true;return replaceFile(join(dir,file),text);};
+    const keep=row=>(row.recordId||row.source?.recordId)?!matches(row):!ids.has(row.sample_id)||otherIds.has(row.sample_id);
+    for(const folder of ["prelabel","dataset"]){
+      for(const file of ["split-map.json","manifest.json"]){
+        const path=join(dir,folder,file);
+        await checkPath(path);
+        const value=await optional(path,readJson,null);
+        if(!value)continue;
+        let changed=false;
+        for(const map of file==="manifest.json"?[value.split_map,value.record_splits]:[value]){
+          if(map&&Object.hasOwn(map,recordId)){delete map[recordId];changed=true;}
+        }
+        if(changed)await replace(folder+"/"+file,JSON.stringify(value));
+      }
+    }
     const sets=["train","dev","test","weak-test","review","label-audit","asr-candidates","effective-reviews","asr-supervision"];
     for(const file of ["reviews.jsonl","review-history.jsonl","reviews-input.jsonl","teacher.jsonl",
       "base-predictions.jsonl","adapter-predictions.jsonl","asr-candidates.jsonl",
@@ -157,9 +177,11 @@ export async function forgetReviewRecord(workspace, name, recordId) {
       }
       if(changed)await replace(file,filtered.map(row=>JSON.stringify(row)+"\n").join(""));
     }
-    snapshot.records=snapshot.records.filter(row=>row.id!==recordId);
-    await replace("records.json",JSON.stringify(snapshot));
-    return true;
+    if(snapshot?.records?.some(row=>row.id===recordId)){
+      snapshot.records=snapshot.records.filter(row=>row.id!==recordId);
+      await replace("records.json",JSON.stringify(snapshot));
+    }
+    return changedAny;
   });
 }
 export async function saveReviews(workspace, name, input) {
@@ -205,6 +227,7 @@ export async function saveReviews(workspace, name, input) {
     )
       throw Error("audio_not_verified");
     cleaned.push({
+      recordId: found.source.recordId,
       sample_id: found.sample_id,
       input_hash: found.input_hash,
       target: review.target,
@@ -228,14 +251,8 @@ export async function saveReviews(workspace, name, input) {
         JSON.stringify({ eventId: randomUUID(), reviews: cleaned }) + "\n",
         { mode: 0o600 },
       );
-      const path = join(dir, "reviews.jsonl"),
-        temporary = path + "." + randomUUID() + ".tmp";
-      await writeFile(
-        temporary,
-        [...map.values()].map((row) => JSON.stringify(row) + "\n").join(""),
-        { mode: 0o600 },
-      );
-      await rename(temporary, path);
+      await replaceFile(join(dir,"reviews.jsonl"),
+        [...map.values()].map(row=>JSON.stringify(row)+"\n").join(""));
     });
   return { saved: cleaned.length };
 }

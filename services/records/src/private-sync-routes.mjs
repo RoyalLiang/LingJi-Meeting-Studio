@@ -81,12 +81,12 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
     requireThat(req.headers.host === origin.host && (method === 'GET' || req.headers.origin === origin.origin), 'origin_rejected', 403);
     const route = path.slice('/api/private-sync/'.length);
     const liveStream = route === 'live-audio' || route === 'live-audio-v2' || route === 'live-receipts';
-    if (liveStream) limit('private-sync-live:' + user.id, 360);
-    else if (route.startsWith('pair/') || route === 'direct/ice') limit('private-sync-pair:' + user.id, 160, 'request_rate_limited');
-    else limit('private-sync:' + user.id, 160);
+    if (liveStream) await limit('private-sync-live:' + user.id, 360);
+    else if (route.startsWith('pair/') || route === 'direct/ice') await limit('private-sync-pair:' + user.id, 160, 'request_rate_limited');
+    else await limit('private-sync:' + user.id, 160);
     const audioStream = route === 'audio' || liveStream;
     const large = route === 'delta-large';
-    if (route.startsWith('passkey/')) limit('sync-passkey:' + owner, 24);
+    if (route.startsWith('passkey/')) await limit('sync-passkey:' + owner, 24);
     if (route === 'mobile-session' && (method === 'GET' || method === 'POST')) {
       let expiresAt = auth.sessionExpiry(req);
       if (method === 'POST') {
@@ -118,10 +118,10 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
     } else if (route === 'factor' && method === 'GET') {
       send(res, 200, auth.factorStatus(user, req));
     } else if (route === 'factor/enroll' && method === 'POST') {
-      limit('account-factor:' + user.id, 5, 'login_rate_limited');
+      await limit('account-factor:' + user.id, 5, 'login_rate_limited');
       send(res, 200, await auth.beginTotp(user, req));
     } else if (route === 'factor' && ['POST', 'DELETE'].includes(method)) {
-      limit('account-factor:' + user.id, 5, 'login_rate_limited');
+      await limit('account-factor:' + user.id, 5, 'login_rate_limited');
       const { code } = await readBody(req, 1024);
       requireThat(typeof code === 'string' && code.length <= 24, 'account_factor_invalid', 400);
       if (method === 'POST') send(res, 200, await auth.confirmTotp(user, req, code));
@@ -132,7 +132,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
     } else if (route === 'usage' && method === 'GET') {
       send(res, 200, await store.usage(owner, url.searchParams.get('manage') === '1'));
     } else if (route === 'usage/reclaim-audio' && method === 'POST') {
-      limit('private-sync-reclaim:' + user.id, 12);
+      await limit('private-sync-reclaim:' + user.id, 12);
       send(res, 200, await store.reclaimConfirmedAudio(owner));
     } else if (route === 'vault' && method === 'GET') {
       let vault = await store.vault(owner);
@@ -149,10 +149,12 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       send(res, 200, { vault, account, legacy: !user.opaqueRecord, ...(hasPasskey ? { hasPasskey } : {}), ...(emptyUpgrade ? { emptyUpgrade } : {}), liveAudio: true, liveAudioV2: true,
         ...(url.searchParams.get('claims') === '1' ? {importClaims: true} : {}) });
     } else if (route === 'import-claim' && method === 'POST') {
-      const { vault, item, finish = false, inspect = false } = await readBody(req, 512);
+      const { vault, item, finish = false, inspect = false, prepare = false } = await readBody(req, 512);
       const device = req.headers['x-lingji-device-id'];
-      requireThat(validId(device) && validId(vault) && base64url(item, 43) && typeof finish === 'boolean' && typeof inspect === 'boolean' && !(inspect && finish), 'sync_invalid_recording', 400);
-      send(res, 200, await store.claimImport(owner, vault, item, device, finish, time(), inspect));
+      requireThat(validId(device) && validId(vault) && base64url(item, 43) && typeof finish === 'boolean'
+        && typeof inspect === 'boolean' && typeof prepare === 'boolean'
+        && Number(finish) + Number(inspect) + Number(prepare) <= 1, 'sync_invalid_recording', 400);
+      send(res, 200, await store.claimImport(owner, vault, item, device, finish, time(), inspect, prepare));
     } else if (route === 'vault' && method === 'PUT') {
       requireThat(!user.replacementVault, 'sync_vault_exists', 409);
       const { account, ...descriptor } = await readBody(req, 1024);
@@ -203,7 +205,7 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       await store.closeDirectRoom(owner, id, proofDigest(proof));
       send(res, 200, { ok: true });
     } else if (route === 'direct/ice' && method === 'POST') {
-      limit('private-sync-ice:' + user.id, 24);
+      await limit('private-sync-ice:' + user.id, 24);
       const { id, proof } = await readBody(req, 1024);
       requireThat(validId(id) && base64url(proof, 43), 'sync_invalid_pair', 400);
       const participant = await store.pair(owner, id, proofDigest(proof), undefined, time(), true);

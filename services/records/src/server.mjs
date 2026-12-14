@@ -156,7 +156,7 @@ export async function createRecordServer(options = {}) {
     return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) && typeof forwarded === 'string' && isIP(forwarded)
       && sameProxyValue(addressSignature(proxySecret,forwarded),req.headers['x-record-client-signature']) ? forwarded : address;
   };
-  const limitRequest = (key, limit, code) => {
+  const localLimit = (key, limit, code) => {
     const now = Date.now();
     if (now >= nextSweep) {
       nextSweep = now + 60000;
@@ -175,6 +175,17 @@ export async function createRecordServer(options = {}) {
     }
     const previous = buckets.get(key), entry = previous && previous.reset > now ? previous : { count: 0, reset: now + 60000 };
     requireThat(entry.count < limit, code, 429); entry.count++; buckets.set(key, entry); return entry;
+  };
+  const sharedLimits = syncStore || (repo.backend === 'postgres' && await repo.privateSync());
+  const limitRequest = async (key, limit, code = 'request_rate_limited') => {
+    if (!sharedLimits) {
+      const entry = localLimit(key, limit, code);
+      return () => { entry.count--; };
+    }
+    const bucket = auth.rateBucket(key);
+    const reset = await sharedLimits.reserveRate(bucket, limit);
+    requireThat(reset, code, 429);
+    return () => sharedLimits.releaseRate(bucket, reset);
   };
   const feedAfter = (id, cursor) => {
     const key = `${id}:${cursor}`;
@@ -232,23 +243,23 @@ export async function createRecordServer(options = {}) {
       if (path === '/api/auth/account') {
         if (req.method === 'GET') { send(res, 200, { opaque: Boolean(accountAuth) }); return; }
         requireThat(accountAuth, 'not_found', 404);
-        limitRequest('account-ip:' + clientAddress(req), 60, 'login_rate_limited');
+        await limitRequest('account-ip:' + clientAddress(req), 60, 'login_rate_limited');
         await accountAuth({ req, res, readBody, send, limit: limitRequest });
         return;
       }
       if (/^\/api\/auth\/(register|login)$/.test(path) && req.method === 'POST') {
-        limitRequest(`auth:${clientAddress(req)}`, 20, 'login_rate_limited');
+        await limitRequest(`auth:${clientAddress(req)}`, 20, 'login_rate_limited');
         const body = await readBody(req, 4000); const user = path.endsWith('register') ? await auth.register(body) : await auth.login(body);
         send(res, 200, { email: user.email, csrf: auth.csrf(user) }, { 'Set-Cookie': await auth.issue(user, req) }); return;
       }
       const shared = path.match(/^\/api\/shared\/([A-Za-z0-9_-]{40,100})$/);
       if (shared && req.method === 'GET') {
-        const permit = limitRequest(`share-invalid:${clientAddress(req)}`, 60, 'share_rate_limited');
+        const permit = await limitRequest(`share-invalid:${clientAddress(req)}`, 60, 'share_rate_limited');
         const tokenHash = digest(shared[1]); let r;
-        try { r = await repo.findShare(tokenHash); } catch (error) { permit.count--; throw error; }
+        try { r = await repo.findShare(tokenHash); } catch (error) { await permit(); throw error; }
         const share = r?.shares.find(s => s.hash === tokenHash && !s.revoked && s.expires > Date.now());
         const allowed = r && !r.deleted && Date.parse(r.deleteAt) > Date.now() && share;
-        if (allowed) permit.count--;
+        if (allowed) await permit();
         requireThat(allowed, 'share_expired_or_revoked', 404);
         const minutes = r.capture === 'completed' ? r.minutes || r.liveMinutes : r.liveMinutes || r.minutes;
         send(res, 200, { title: r.title, minutes: sharedMinutes(minutes),  }); return;
@@ -263,7 +274,7 @@ export async function createRecordServer(options = {}) {
       if (!['GET', 'HEAD'].includes(req.method)) auth.checkCsrf(req, user);
       if (path.startsWith('/api/private-sync/')) {
         if (path === '/api/private-sync/account-upgrade' && accountAuth) {
-          limitRequest('account-upgrade:' + user.id, 18, 'login_rate_limited');
+          await limitRequest('account-upgrade:' + user.id, 18, 'login_rate_limited');
           await accountAuth({ req, res, user, readBody, send, limit: limitRequest });
           return;
         }
@@ -503,7 +514,7 @@ export async function createRecordServer(options = {}) {
         requireThat(Number.isSafeInteger(through) && through >= 0 && through <= (record.visualRevision || 0), 'invalid_screenshot', 400);
         const after = Number(url.searchParams.get('after') || 0);
         requireThat(Number.isSafeInteger(after) && after >= 0 && after <= through, 'invalid_screenshot', 400);
-        const frames = (await meetingScreenshotFrames(repo, record, through)).filter(frame => frame.revision > after).map(({revision,atMs,jpeg})=>({revision,atMs,jpeg}));
+        const frames = (await meetingScreenshotFrames(repo, record, through, after)).map(({revision,atMs,jpeg})=>({revision,atMs,jpeg}));
         send(res, 200, {frames}, {'Cache-Control':'no-store'}); return;
       }
       if (action === 'corrections' && req.method === 'GET') { send(res, 200, await correctionCandidates(repo, record)); return; }

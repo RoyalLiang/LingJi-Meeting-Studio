@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-for (const useKeychain of [false, true]) test(`desktop backend starts through a directory alias and stops on parent EOF (system key ${useKeychain})`, { timeout: 30000 }, async () => {
+for (const [useKeychain,native] of [[false,false],[true,false],[false,true],[true,true]]) test(`desktop backend starts through a directory alias and stops on parent EOF (system key ${useKeychain}, private pipe ${native})`, { timeout: 30000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'lingji-entry-'));
   const source = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const alias = join(root, 'installed app');
@@ -16,9 +16,14 @@ for (const useKeychain of [false, true]) test(`desktop backend starts through a 
     await symlink(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
     const data = join(root, 'data');
     const key = useKeychain ? randomBytes(32) : undefined;
+    const identity = randomBytes(16);
     child = spawn(process.execPath, [join(alias, 'services/records/src/desktop-backend.mjs'), data], {
-      env: { ...process.env, RECORD_LEARNING_ENABLED: 'false', RECORD_INTEGRATIONS_KEY_FILE: '', LINGJI_DESKTOP_KEY_INPUT: key ? '1' : '' }, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, RECORD_LEARNING_ENABLED: 'false', RECORD_INTEGRATIONS_KEY_FILE: '', LINGJI_NATIVE_INPUT: native ? '1' : '', LINGJI_DESKTOP_KEY_INPUT: key ? '1' : '' }, stdio: ['pipe', 'pipe', 'pipe'],
     });
+    if (native) {
+      child.stdin.write(identity.subarray(0,6));
+      child.stdin.write(identity.subarray(6));
+    }
     if (key) {
       child.stdin.write(key.subarray(0, 10));
       child.stdin.write(key.subarray(10));
@@ -40,6 +45,9 @@ for (const useKeychain of [false, true]) test(`desktop backend starts through a 
       child.once('exit', code => { clearTimeout(timer); reject(new Error(`backend exited before handshake (${code}): ${stderr}`)); });
     });
     assert.equal(handshake.protocol, 1);
+    const bootstrap=await (await fetch(handshake.url+'/api/bootstrap',{headers:{Cookie:handshake.cookie.split(';')[0]}})).json();
+    assert.equal(bootstrap.nativeAudioTransport,native?'native-file-v1':null);
+    assert.ok(!JSON.stringify([bootstrap,handshake]).includes(identity.toString('hex')));
     assert.equal(new URL(handshake.url).hostname, '127.0.0.1');
     assert.equal((await fetch(handshake.url + '/api/health')).status, 200);
     assert.equal(JSON.parse(await readFile(join(data, 'runtime-state.json'), 'utf8')).url, handshake.url);

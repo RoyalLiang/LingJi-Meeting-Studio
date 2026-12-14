@@ -6,7 +6,14 @@ import { DomainError, requireThat } from '../../../packages/records/src/record.m
 
 const pendingDeadline = value => (value.lastAttemptAt ?? value.createdAt) + 86460000;
 const activeShare = value => !value.revoked && (value.expires || pendingDeadline(value)) > Date.now();
-const publicLink = value => ({ id: value.id, requestId: value.requestId, fingerprint: value.fingerprint, scope: value.scope, expires: value.expires, revoked: value.revoked, pending: !value.expires && activeShare(value), cancellationPending: Boolean(value.cancellationPending), ...(value.needsCheck && !value.revoked ? {
+// Expiry closes the upload window, but the user must still be able to retry
+// an unconfirmed revocation when a relay's rolling quota opens again.
+function cancelPendingUpload(current) {
+  if (current.revoked || current.expires) return;
+  current.cancellationPending = true;
+  delete current.envelope;
+}
+const publicLink = value => ({ id: value.id, requestId: value.requestId, fingerprint: value.fingerprint, scope: value.scope, expires: value.expires, revoked: value.revoked, pending: !value.expires && !value.revoked && (Boolean(value.cancellationPending) || activeShare(value)), cancellationPending: Boolean(value.cancellationPending), ...(value.needsCheck && !value.revoked ? {
   verificationUrl: new URL('/share-check/' + createHash('sha256').update(value.requestId + ':' + value.token).digest('hex'), value.origin).href,
 } : {}), url: value.expires && activeShare(value) && !value.cancellationPending ? `${value.origin}/s/${value.token}#${value.key}` : undefined });
 export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https://rookiecode.com' } = {}) {
@@ -42,6 +49,10 @@ export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https:
     catch (error) {
       if (error.code === 'encrypted_share_check_required') {
         await repo.change(value.id, current => { if (!current.revoked) current.needsCheck = true; });
+      } else if (method === 'DELETE' && value.needsCheck && !value.expires && error.code === 'encrypted_share_limit') {
+        // A previous challenge may still be marked locally when the relay
+        // has already accepted its proof and now rejects the tombstone.
+        await repo.change(value.id, cancelPendingUpload);
       }
       throw error;
     }
@@ -106,10 +117,7 @@ export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https:
       if (working.has(id)) await working.get(id).catch(() => {}); // An upload failure can still mean the relay committed.
       const value = await owned(owner, recordId, id);
       if (value.revoked) return { revoked: true };
-      if (!value.expires && !value.needsCheck) await repo.change(id, current => {
-        current.cancellationPending = true;
-        delete current.envelope;
-      });
+      if (!value.expires && !value.needsCheck) await repo.change(id, cancelPendingUpload);
       const result = await publishRequest(value, `/api/encrypted-shares/${value.token}`, { requestId: value.requestId, revokeToken: value.revokeToken }, 'DELETE');
       requireThat(result.revoked === true, 'encrypted_share_unavailable', 503);
       await repo.change(id, current => { current.revoked = true; delete current.cancellationPending; delete current.needsCheck; delete current.envelope; delete current.sealedKeys; delete current.key; delete current.revokeToken; });

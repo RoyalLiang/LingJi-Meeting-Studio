@@ -81,15 +81,24 @@ export async function cleanMeetingScreenshots(repo, recordId) {
   await repo.deleteScreenshotRows(recordId);
 }
 
-export async function meetingScreenshotFrames(repo, record, through) {
+export async function meetingScreenshotFrames(repo, record, through, after = 0) {
   const images = await repo.get(idFor(record.id));
   if (images?.owner !== record.owner || images.recordId !== record.id) return [];
-  return Promise.all(images.frames.filter(frame => frame.revision <= through).map(async frame => {
-    if (!frame.imageId) return frame;
-    const {imageId,...metadata} = frame;
-    const image = await repo.get(imageId);
-    requireThat(image?.recordId === record.id && image.owner === record.owner && typeof image.jpeg === 'string', 'screenshot_unavailable', 410);
-    return {...metadata, jpeg:image.jpeg};
+  const selected = images.frames.filter(frame => frame.revision > after && frame.revision <= through);
+  requireThat(selected.length === through - after && selected.every((frame, i) => frame.revision === after + i + 1),
+    'screenshot_unavailable', 410);
+  return Promise.all(selected.map(async frame => {
+    const {imageId, ...metadata} = frame;
+    let jpeg = frame.jpeg; // Early records held the JPEG inline.
+    if (imageId) {
+      requireThat(imageId === idFor(record.id) + ':' + frame.revision, 'screenshot_unavailable', 410);
+      const image = await repo.get(imageId);
+      requireThat(image?.recordId === record.id && image.owner === record.owner, 'screenshot_unavailable', 410);
+      jpeg = image.jpeg;
+    }
+    requireThat(typeof jpeg === 'string' && jpeg.length <= Math.ceil(maxBytes / 3) * 4 &&
+      (!frame.sha256 || digest(Buffer.from(jpeg, 'base64')) === frame.sha256), 'screenshot_unavailable', 410);
+    return {...metadata, jpeg};
   }));
 }
 

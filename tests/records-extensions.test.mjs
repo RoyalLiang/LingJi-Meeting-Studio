@@ -165,3 +165,27 @@ test('HTTP MCP initializes sessions, limits tools to explicit read grants and re
     await extensions.check('owner',installed.id);await assert.rejects(extensions.validate('owner',scope),{code:'extension_version_changed'});
   }finally{await repo.close();await rm(root,{recursive:true,force:true});}
 });
+
+test('MCP reuses a session only for the same live job and unchanged grant',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'lingji-mcp-grant-')),repo=await createRepository({root,databaseUrl:''}),fixture=remote();
+  const extensions=await createExtensions(repo,{request:fixture.request,localAccount:true});
+  const scope=extensions.createMcpScope(),other=extensions.createMcpScope();
+  try{
+    const plugin=await extensions.installPlugin('owner',{name:'Search',url:'https://mcp.example.test/mcp',confirmed:true});
+    const grant=()=>extensions.change('owner',plugin.id,{enabled:true,expectedVersion:plugin.version,approvedTools:['search']});
+    await grant();
+    const snapshot=await extensions.snapshot('owner',{pluginIds:[plugin.id],pluginVersions:{[plugin.id]:plugin.version},remoteToolsConfirmed:true});
+    const call=(job,before)=>extensions.call('owner',snapshot,{pluginId:plugin.id,toolName:'search',arguments:{query:'fixture'}},undefined,before,job);
+    fixture.calls.length=0;
+    const counts=method=>fixture.calls.filter(({options})=>(options.body?JSON.parse(options.body).method:options.method)===method).length;
+    await call(scope);await call(scope);
+    assert.equal(counts('initialize'),1);assert.equal(counts('tools/call'),2);
+    await call(other);assert.equal(counts('initialize'),2);
+    await assert.rejects(call(scope,()=>extensions.change('owner',plugin.id,{enabled:false})),{code:'extension_version_changed'});
+    assert.equal(counts('tools/call'),3);
+    await grant();await call(scope);
+    assert.equal(counts('initialize'),3);
+    await scope.close();await other.close();
+    assert.equal(counts('DELETE'),3);
+  }finally{await scope.close();await other.close();await repo.close();await rm(root,{recursive:true,force:true});}
+});

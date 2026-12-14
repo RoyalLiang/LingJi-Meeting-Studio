@@ -229,6 +229,9 @@ test('correction candidates skip repeated transcript scans and discard outdated 
     const tree=CorrectionSuggestions({record:{id:'meeting',segments}});
     return tree.props.children.flat().filter(item=>item?.type==='article').length;
   }
+  slot=0;
+  assert.equal(CorrectionSuggestions({record:{id:'meeting',segments},active:false}),null);
+  assert.equal(scanned,0);
   for (let i=0;i<50;i++) assert.equal(render(segments),1);
   assert.equal(scanned,10000);
   assert.equal(render([{id:'0',text:'字',revision:2}]),0);

@@ -137,7 +137,7 @@ export function MobileDirectSend({ vault, secret, entry, online }: Account & { e
   </>;
 }
 
-export function MobileDirectReceive({ vault, secret, imported, online }: Account & { imported: () => void; online: boolean }) {
+export function MobileDirectReceive({ vault, secret, imported, online, importClaims }: Account & { imported: () => void; online: boolean; importClaims: boolean }) {
   const [code, setCode] = useState('');
   const [qr, setQr] = useState('');
   const [expires, setExpires] = useState(0);
@@ -182,7 +182,7 @@ export function MobileDirectReceive({ vault, secret, imported, online }: Account
         .then(({ toDataURL }) => toDataURL(payload, { width: 200, margin: 2 }))
         .then(image => { if (!signal.aborted) setQr(image); })
         .catch(() => {});
-      await receiveDirectAudio(vault, root, invite.room, signal, setNotice);
+      await receiveDirectAudio(vault, root, invite.room, signal, setNotice, importClaims);
       if (!signal.aborted) {
         imported();
       }

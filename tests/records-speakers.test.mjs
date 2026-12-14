@@ -217,3 +217,90 @@ test('recovered connection remains restartable after worker ownership expires', 
     assert.equal(opened, 2, 'expired ownership must not restore the old attempt lockout');
   } finally { closeSpeakerStreams(repo); await repo.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('a long cumulative Doubao response preserves simultaneous speakers and only forwards later revisions', async t => {
+  const server=new WebSocketServer({port:0,host:'127.0.0.1'});
+  await new Promise(resolve=>server.once('listening',resolve));
+  let socket;
+  server.on('connection',client=>{socket=client;});
+  let updated;
+  const stream=createDoubaoSpeakerStream('zh',{
+    DOUBAO_API_KEY:'fixture',DOUBAO_ASR_URL:`ws://127.0.0.1:${server.address().port}/api/v3/sauc/bigmodel_async`,DOUBAO_ASR_RESOURCE_ID:'fixture'
+  },{onUpdate:()=>updated?.()});
+  t.after(async()=>{stream.close();for(const client of server.clients)client.terminate();await new Promise(resolve=>server.close(resolve));});
+  await stream.ready;
+  const {r,s}=fixture();
+  r.chunks=Array.from({length:668},(_,i)=>({key:'chunk-'+i,sourceId:s.id,sampleOffset:i*240000,sampleCount:240000}));
+  const rows=Array.from({length:10001},(_,i)=>({text:'语句'+i,start_time:i*1000,end_time:(i+1)*1000,speaker_id:0,definite:true}));
+  rows.push({...rows.at(-1),text:'同时说话',speaker_id:1});
+  async function push(final=false) {
+    const done = new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(stream.state.error||new Error('missing response')),3000);
+      updated=()=>{clearTimeout(timer);resolve();};
+    });
+    socket.send(response(rows,final));
+    await done;
+    const batch=stream.state.latest;
+    stream.state.latest=null;
+    if(batch)commitSpeakerTurns(r,s.id,'one',batch,1);
+    return batch;
+  }
+  assert.equal((await push()).length,10002);
+  assert.equal(r.segments.length,10002);
+  assert.deepEqual(r.segments.slice(-2).map(item=>item.speaker),['说话人 1','说话人 2']);
+  assert.ok(r.segments.slice(-2).every(item=>item.overlappingSpeech));
+  assert.equal(r.segments.at(-1).chunkKey,'chunk-666');
+  const revision=r.transcriptRevision;
+  assert.equal(await push(),null);
+  assert.equal(r.transcriptRevision,revision);
+  rows.at(-1).text='第二人修订';
+  assert.equal((await push()).length,1);
+  assert.equal(r.segments.length,10002);
+  assert.equal(r.segments.at(-2).text,'语句10000');
+  assert.equal(r.segments.at(-1).text,'第二人修订');
+  assert.equal(r.segments.at(-1).revision,2);
+  editSegment(r,r.segments.at(-1).id,{revision:2,text:'人工校对',speaker:'说话人 2'});
+  rows.at(-1).text='不可覆盖人工修订';
+  await push(true);
+  assert.equal(r.segments.at(-1).text,'人工校对');
+  assert.equal(stream.state.complete,true);
+});
+
+test('a final frame arriving during the preceding write is durable before speaker completion', async t => {
+  const root=await mkdtemp(join(tmpdir(),'speaker-final-frame-')),repo=await createRepository({root,databaseUrl:''});
+  t.after(async()=>{closeSpeakerStreams(repo);await repo.close();await rm(root,{recursive:true,force:true});});
+  const {r,s}=fixture();
+  delete s.asr;
+  for(const chunk of r.chunks)Object.assign(chunk,await repo.putAudio(r.id,Buffer.alloc(6400)));
+  seal(r,[{sourceId:s.id,epoch:s.epoch,lastSequence:2}]);
+  await repo.insert(r);
+  const state={latest:null,error:null,complete:false};
+  let ending=false;
+  const client={state,ready:Promise.resolve(),async write(){},end(){ending=true;state.latest=[turns[0]];},close(){}};
+  const change=repo.change.bind(repo);
+  repo.change=async(...args)=>{
+    const value=await change(...args);
+    if(ending&&!state.complete){state.complete=true;state.latest=turns.slice(1);}
+    return value;
+  };
+  for(let i=0;i<3;i++)await processSpeakerSources(repo,await repo.get(r.id),{},()=>client);
+  const saved=await repo.get(r.id);
+  assert.equal(saved.capture,'completed');
+  assert.deepEqual(saved.segments.map(segment=>segment.text),turns.map(turn=>turn.text));
+});
+
+test('two overlapping unassigned turns on a second input remain distinct without invented speaker identities',()=>{
+  const {r,s}=fixture();
+  commitSpeakerTurns(r,s.id,'one',turns,1);
+  const second=addSource(r,{kind:'display'});
+  second.asr={fence:'secondary',speakerMap:{},mayAllocate:false};
+  r.chunks.push({...r.chunks[0],sourceId:second.id});
+  const incoming=[{...turns[0],overlap:true},{...turns[0],speakerId:'1',text:'乙',overlap:true}];
+  commitSpeakerTurns(r,second.id,'secondary',incoming,1);
+  assert.deepEqual(r.segments.slice(-2).map(segment=>segment.text),[turns[0].text,'乙']);
+  assert.ok(r.segments.slice(-2).every(segment=>segment.overlappingSpeech&&!segment.speakerId));
+  const revision=r.transcriptRevision;
+  commitSpeakerTurns(r,second.id,'secondary',incoming,1);
+  assert.equal(r.transcriptRevision,revision);
+  assert.equal(second.asr.identityWarning,'ambiguous_replay');
+});

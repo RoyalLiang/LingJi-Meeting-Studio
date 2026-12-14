@@ -112,7 +112,9 @@ export function createSiteWorker({identify=publisher,downloadFetch=fetch}={}){
         const message=status===404 || status===410?'链接已到期或已撤销':status===429?'访问过于频繁，请稍后重试':'暂时无法读取纪要，请稍后重试';
         return new Response(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${message} · 聆记</title><link rel="stylesheet" href="/site.css"><main class="publisher wrap"><h1>${message}</h1><p>请向发布者确认链接状态。已经保存的内容副本无法收回。</p><a href="/">聆记首页</a></main></html>`,{status,headers:{...privacy,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'"}});
       }
-      return json({error:error instanceof ShareContentError?error.code:'sharing_unavailable'},status);
+      const response = json({error:error instanceof ShareContentError?error.code:'sharing_unavailable'},status);
+      if (status === 429) response.headers.set('Retry-After', String(error.retryAfter || 60));
+      return response;
     }
   }};
 }

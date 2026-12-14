@@ -1,45 +1,16 @@
 import { waveHeader } from './audio-wav.mjs';
 import {minutesReasoningEffort} from './minutes-reasoning.mjs';
 import { withMinutesVocabulary } from './minutes-vocabulary.mjs';
-import { groundSpeakerSummaries, orderMinutesTimelines } from '../../../packages/records/src/minutes-quality.mjs';
+import { MAX_AUDIO_SAMPLES as MAX_SAMPLES, referencedChunks, validateAudioMinutes } from './audio-minutes.mjs';
 import { minutesTimeoutMs } from './minutes-deadline.mjs';
 import { normalizeConfig, configured } from './config.mjs';
 import { completeModelJson } from './llm.mjs';
-import { minutesInstructions, minutesSchema, normalizeMinutesOutput } from './minutes-prompts.mjs';
-import { requireThat, validateMinutes } from '../../../packages/records/src/record.mjs';
+import { minutesInstructions, minutesSchema } from './minutes-prompts.mjs';
+import { requireThat } from '../../../packages/records/src/record.mjs';
 
-const MAX_SAMPLES = 16000 * 300;
 export const doubaoAudioConfigured = config => Boolean(config.LLM_PROTOCOL === 'responses' && config.LLM_API_URL && config.LLM_MODEL && configured(config.LLM_API_KEY));
 export function pcmWave(bytes) {
   return Buffer.concat([waveHeader(bytes.length), bytes]);
-}
-
-function referencedChunks(record, refs) {
-  const sources = new Map(record.sources.map(source => [source.id, source]));
-  const ranges = new Map();
-  for (const ref of refs) {
-    requireThat(ref.endMs - ref.startMs <= MAX_SAMPLES / 16, 'audio_minutes_window_limit', 422);
-    if (!ranges.has(ref.sourceId)) ranges.set(ref.sourceId, []);
-    ranges.get(ref.sourceId).push([ref.startMs, ref.endMs]);
-  }
-  for (const intervals of ranges.values()) {
-    intervals.sort((a, b) => a[0] - b[0]);
-    let end = -Infinity;
-    for (const range of intervals) range[1] = end = Math.max(end, range[1]);
-  }
-  return record.chunks.filter(chunk => {
-    const source = sources.get(chunk.sourceId), intervals = ranges.get(chunk.sourceId);
-    if (chunk.expired || !source || chunk.epoch !== source.epoch || chunk.sequence > source.watermark || !intervals) return false;
-    const start = (source.timelineOffsetMs || 0) + chunk.sampleOffset / 16;
-    const end = start + chunk.sampleCount / 16;
-    let left = 0, right = intervals.length;
-    while (left < right) {
-      const mid = (left + right) >>> 1;
-      if (intervals[mid][0] < end) left = mid + 1;
-      else right = mid;
-    }
-    return left > 0 && intervals[left - 1][1] > start;
-  });
 }
 
 // Keep short pauses, split long unselected gaps into timestamped clips.
@@ -105,11 +76,7 @@ export async function generateDoubaoAudioMinutes(repo, recordId, job, input, opt
     { role: 'system', content: minutesInstructions(job,true) },
     { role: 'user', content: [...clips.flatMap(clip => [{ type: 'input_text', text: `音频 ${clip.clipId}，对应时间及来源见下方 audio 映射。` }, clip.audio]), { type: 'input_text', text: JSON.stringify(data) }] },
   ], config, { ...options, jsonSchema:minutesSchema, reasoningEffort:minutesReasoningEffort(job,config), timeoutMs: minutesTimeoutMs(job) });
-  const validationSnapshot=job.validationSnapshot || refs;
-  normalizeMinutesOutput(result);
-  groundSpeakerSummaries(result,validationSnapshot);
-  orderMinutesTimelines(result,validationSnapshot);
-  validateMinutes(result,validationSnapshot,job.liveContext,{newEvidenceOnly:true});
+  validateAudioMinutes(result, job);
   result.audioEvidence = clips.flatMap(clip => clip.chunks.map(chunk => ({ clipId: clip.clipId, ...chunk })));
   result.runtime = { ...result.runtime, inputMode: config.MINUTES_MODE, model: config.LLM_MODEL };
   return result;

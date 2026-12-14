@@ -52,6 +52,26 @@ function insertShare(db, { id, requestId, tokenHash, revokeHash, creatorHash, le
   return db.prepare('INSERT INTO encrypted_shares (id,request_id,token_hash,revoke_hash,creator_hash,payload,payload_hash,created_at,expires_at,revoked_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM encrypted_shares WHERE creator_hash IN (?,?) AND created_at>?)<20 AND (SELECT COUNT(*) FROM encrypted_shares WHERE created_at>?)<2000').bind(id, requestId, tokenHash, revokeHash, creatorHash, payload, payloadHash, now, now + 86400000, revoked, creatorHash, legacyHash, now - 3600000, now - 86400000).run();
 }
 
+// Capacity is a rolling window, including revocation tombstones. A denied
+// request can scrub stale rows, but must never release a live quota slot.
+const nextMaintenance = new WeakMap();
+async function capacityError(binding, db, identity, now) {
+  const error = new ShareContentError('share_upload_limit', 429);
+  if (now >= (nextMaintenance.get(binding) || 0)) {
+    nextMaintenance.set(binding, now + 60000);
+    await expireShares(db, now).catch(() => {});
+  }
+  try {
+    const cutoff = await db.prepare(`SELECT
+      (SELECT created_at FROM encrypted_shares WHERE creator_hash IN (?,?) AND created_at>? ORDER BY created_at DESC LIMIT 1 OFFSET 19) AS hourly,
+      (SELECT created_at FROM encrypted_shares WHERE created_at>? ORDER BY created_at DESC LIMIT 1 OFFSET 1999) AS daily`)
+      .bind(identity.creatorHash, identity.legacyHash, now - 3600000, now - 86400000).first();
+    const next = Math.max((cutoff.hourly ?? 0) + 3600000, (cutoff.daily ?? 0) + 86400000);
+    error.retryAfter = Math.max(1, Math.min(86400, Math.ceil((next - now) / 1000)));
+  } catch { /* A retry estimate is optional. Keep the original quota decision. */ }
+  return error;
+}
+
 function checkEnabled(env) {
   if (!env.SHARE_TURNSTILE_SITE_KEY && !env.SHARE_TURNSTILE_SECRET_KEY) return false;
   requireThat(/^[a-zA-Z0-9_-]{1,100}$/.test(env.SHARE_TURNSTILE_SITE_KEY || '') && env.SHARE_TURNSTILE_SECRET_KEY, 'share_check_unavailable', 503);
@@ -108,7 +128,7 @@ export async function encryptedShareRoute(request, env) {
     requireThat(Object.keys(value).sort().join(',') === 'envelope,requestId,revokeToken,token');
     const envelope = normalizeEncryptedEnvelope(value.envelope), payload = JSON.stringify(envelope);
     const [tokenHash, revokeHash, payloadHash] = await Promise.all([hash(value.token), hash(value.revokeToken), hash(payload)]);
-    const find = () => db.prepare('SELECT * FROM encrypted_shares WHERE token_hash=?').bind(tokenHash).first();
+    const find = () => db.prepare('SELECT id,request_id,revoke_hash,payload_hash,expires_at,revoked_at FROM encrypted_shares WHERE token_hash=?').bind(tokenHash).first();
     const reply = row => {
       requireThat(row.request_id === value.requestId && row.revoke_hash === revokeHash, 'publish_request_conflict', 409);
       requireThat(!row.revoked_at && row.expires_at > now, 'share_expired_or_revoked', 410);
@@ -126,6 +146,7 @@ export async function encryptedShareRoute(request, env) {
     } catch (error) {
       let committed; try { committed = await find(); } catch { throw new ShareContentError('publish_retry_required', 503); }
       if (committed) return reply(committed);
+      if (error.code === 'share_upload_limit') throw await capacityError(env.DB, db, identity, now);
       if (error instanceof ShareContentError) throw error;
       throw new ShareContentError('publish_retry_required', 503);
     }
@@ -135,7 +156,8 @@ export async function encryptedShareRoute(request, env) {
   const match = path.match(/^\/api\/encrypted-shares\/([A-Za-z0-9_-]{43})(\/status)?$/);
   requireThat(match, 'not_found', 404);
   const tokenHash = await hash(match[1]);
-  const fields = match[2] ? 'revoked_at,expires_at,payload IS NOT NULL AS present' : '*';
+  const fields = match[2] ? 'revoked_at,expires_at,payload IS NOT NULL AS present'
+    : request.method === 'DELETE' ? 'id,request_id,revoke_hash,revoked_at,payload IS NOT NULL AS present' : 'expires_at,revoked_at,payload,payload_hash';
   const find = () => db.prepare('SELECT ' + fields + ' FROM encrypted_shares WHERE token_hash=?').bind(tokenHash).first();
   let row = await find();
   if (request.method === 'DELETE' && !match[2]) {
@@ -144,13 +166,15 @@ export async function encryptedShareRoute(request, env) {
     const revokeHash = await hash(value.revokeToken);
     if (!row) {
       await requireCheck(env, db, value.requestId, match[1], now);
+      const identity = await creator(request, env, db);
       let limited = false;
-      try { const result = await insertShare(db, { id: crypto.randomUUID(), requestId: value.requestId, tokenHash, revokeHash, ...await creator(request, env, db), payload: null, payloadHash: '', now, revoked: now }); limited = !result.meta.changes; } catch { /* Reconcile a racing create or a committed tombstone before reporting success. */ }
+      try { const result = await insertShare(db, { id: crypto.randomUUID(), requestId: value.requestId, tokenHash, revokeHash, ...identity, payload: null, payloadHash: '', now, revoked: now }); limited = !result.meta.changes; } catch { /* Reconcile a racing create or a committed tombstone before reporting success. */ }
       row = await find();
-      requireThat(row, limited ? 'share_upload_limit' : 'publish_retry_required', limited ? 429 : 503);
+      if (!row && limited) throw await capacityError(env.DB, db, identity, now);
+      requireThat(row, 'publish_retry_required', 503);
     }
     requireThat(revokeHash === row.revoke_hash && value.requestId === row.request_id, 'not_found', 404);
-    await db.prepare('UPDATE encrypted_shares SET revoked_at=COALESCE(revoked_at,?),payload=NULL WHERE id=?').bind(now, row.id).run();
+    if (!row.revoked_at || row.present) await db.prepare('UPDATE encrypted_shares SET revoked_at=COALESCE(revoked_at,?),payload=NULL WHERE id=?').bind(now, row.id).run();
     return json({ revoked: true });
   }
   requireThat(request.method === 'GET', 'method_not_allowed', 405);

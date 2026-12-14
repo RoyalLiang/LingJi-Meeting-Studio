@@ -38,7 +38,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   const mounted = useRef(false);
   const checkpointKey = 'lingji:native-recording:' + vaultId;
   const [recovery, setRecovery] = useState(() => readNativeCheckpoint(checkpointKey));
-  const [meetingFile, setMeetingFile] = useState<{ id: string; bytes: number; lowSpace: boolean } | null>(null);
+  const [meetingFile, setMeetingFile] = useState<{ id: string; bytes: number; lowSpace: boolean; legacy: boolean } | null>(null);
 
   useLayoutEffect(() => {
     if (!moveControlFocus.current) return;
@@ -133,13 +133,13 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
       if (message === 'system-audio-recovery-supported') void findMeeting();
       if (meetingOwner.current && message.startsWith('system-audio-found:' + meetingOwner.current + ':')
           && !closeCapture.current && !armedId.current) {
-        const [, , id, at, length, free] = message.split(':');
+        const [, , id, at, length, free, disk, format] = message.split(':');
         if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || !/^\d{1,13}$/.test(at)) return;
         const existing = readNativeCheckpoint(checkpointKey);
         if (existing && (!existing.meeting || existing.id !== id)) return;
         if (/^\d{1,10}$/.test(length)) {
           const bytes = Number(length);
-          setMeetingFile({ id, bytes, lowSpace: Number(free) < 120_000_000 });
+          setMeetingFile({ id, bytes: /^\d{1,10}$/.test(disk) ? Number(disk) : bytes, lowSpace: Number(free) < 120_000_000, legacy: format === 'legacy' });
           if (existing) {
             const issue = meetingRecoveryIssue(existing, bytes);
             if (issue) setError(issue);
@@ -515,6 +515,10 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
             if (end < 0 || Number(data.slice(5, end)) !== captured) return;
             data = data.slice(end + 1);
           }
+          if (meeting && (data === 'locked' || data === 'unreadable')) {
+            parkNative(data === 'locked' ? '暂时无法解锁会议临时文件，请解锁手机后重试。请勿清除应用数据' : '会议临时文件读取或校验失败，已保留原文件与保存进度');
+            return;
+          }
           if (data === 'error') { if (ready || saved) parkNative('麦克风读取中断，可恢复后继续保存'); else nativeError('麦克风录音中断，请重试'); return; }
           if (data === 'missing') {
             if (meeting) {
@@ -671,7 +675,7 @@ export function QuickMobileRecording({ vaultId, append, commit, status, visible,
   const capturing = phase === 'recording' || paused;
   const file = recovery?.meeting && meetingFile?.id === recovery.id ? meetingFile : null;
   const recoveryHint = file
-    ? `会议临时文件约 ${(file.bytes / 1_000_000).toFixed(2)} MB，${file.lowSpace ? '剩余空间不足 120 MB，请腾出空间后恢复' : '保存后删除临时文件'}`
+    ? `${file.legacy ? '旧版未加密' : ''}会议临时文件约 ${(file.bytes / 1_000_000).toFixed(2)} MB，${file.lowSpace ? '剩余空间不足 120 MB，请腾出空间后恢复' : '保存后删除临时文件'}`
     : recovery?.meeting ? '点按恢复会议录音，保存后清理临时文件' : '点按恢复上次录音';
   const feedback = phase === 'saving' ? (progress ? '正在保存到本机 · 已保存 ' + progress + ' 秒' : '正在保存到本机') : paused ? '已暂停' : phase === 'idle' && recovery ? recoveryHint : status;
   if (!visible) return (capturing || phase === 'saving' || draft.current) && <aside className="quick-mobile-mini liquid-material liquid-dock" aria-label="录音状态">

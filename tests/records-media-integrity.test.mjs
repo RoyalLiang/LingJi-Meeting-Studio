@@ -28,7 +28,11 @@ test('an S3 conflict requires an identical object and oversized bodies are close
   const client={send:async command=>{
     switch(command.constructor.name){
       case 'GetBucketVersioningCommand': return {};
-      case 'PutObjectCommand': throw Object.assign(new Error('collision'),{$metadata:{httpStatusCode:409}});
+      case 'PutObjectCommand':
+        assert.equal(command.input.ChecksumSHA256,Buffer.from(digest(bytes),'hex').toString('base64'));
+        assert.equal(command.input.Key,'meeting-audio/'+object);
+        assert.equal(command.input.IfNoneMatch,'*');
+        throw Object.assign(new Error('collision'),{$metadata:{httpStatusCode:409}});
       case 'GetObjectCommand': return response;
       case 'ListObjectsV2Command': return {Contents:[{Key:'meeting-audio/'+object},{Key:'meeting-audio/foreign/object'}]};
       case 'DeleteObjectsCommand': removed=command.input.Delete.Objects; return {};
@@ -60,4 +64,19 @@ test('audio only skips write transactions while waiting for a live batch',async(
   const candidate={id:randomUUID(),realtimeAudioConsent:true,sources:[{id:'input',epoch:'1',watermark:0}],
     chunks:[{sourceId:'input',epoch:'1',sequence:0,sampleCount:16000,sampleOffset:0,state:'pending',attempts:0}]};
   await processDoubaoModelAudio({change:async()=>assert.fail('unnecessary write transaction')},candidate,{});
+});
+
+test('malformed ASR payloads consistently report a protocol error without leaking decoder exceptions',()=>{
+  for(const [flags,format,payload] of [[0,0x11,'bad gzip'],[0,0x10,'['],[0,0x10,'null'],[0,0x10,'[]'],[4,0x10,'{}'],[0,0x12,'{}']]){
+    const frame=Buffer.concat([Buffer.from([0x11,0x90|flags,format,0,0,0,0,payload.length]),Buffer.from(payload)]);
+    assert.throws(()=>decodeAsrFrame(frame),{code:'doubao_invalid_frame'});
+  }
+  const valid=Buffer.from([0x11,0x92,0x10,0,0,0,0,2,123,125]);
+  assert.deepEqual(decodeAsrFrame(valid),{final:true,result:{}});
+});
+
+test('Doubao provider error codes survive well-formed frames but truncated error bodies fail closed',()=>{
+  const frame=Buffer.from([0x11,0xf0,0x10,0,0,0,0,42,0,0,0,2,123,125]);
+  assert.throws(()=>decodeAsrFrame(frame),{code:'doubao_asr_42'});
+  for(const end of [8,11,13])assert.throws(()=>decodeAsrFrame(frame.subarray(0,end)),{code:'doubao_invalid_frame'});
 });

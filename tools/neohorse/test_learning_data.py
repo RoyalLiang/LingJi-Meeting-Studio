@@ -141,6 +141,30 @@ class LearningTests(unittest.TestCase):
         cases[0]["request"]["state"] += "changed"
         self.assertEqual(migrate_rule_reviews(cases,[review],POLICY),[review])
 
+    def test_prediction_reuses_verified_adapter_without_a_second_load(self):
+        import hashlib
+        from types import SimpleNamespace
+        from predict_learning import predict_cases
+        _, _, cases = self.examples()
+        case = cases[0]
+        calls = []
+        def predict(request):
+            calls.append(request)
+            return {"answers":{case["task"]:{"choice":next(iter(request["questions"][case["task"]]["criteria"])),
+                                          "probabilities":{}}}}
+        with tempfile.TemporaryDirectory() as folder:
+            root=pathlib.Path(folder)
+            args=SimpleNamespace(cases=root/"cases.jsonl", output=root/"predictions.jsonl", adapter=root)
+            args.cases.write_text(json.dumps(case)+"\n")
+            (root/"adapter_model.safetensors").write_bytes(b"fixture")
+            predict_cases(args, SimpleNamespace(predict=predict, runtime_info=lambda:{}))
+            report=json.loads(args.output.with_suffix(".report.json").read_text())
+            self.assertEqual(report["adapter_sha256"],hashlib.sha256(b"fixture").hexdigest())
+            self.assertEqual(len(calls),1)
+            self.assertEqual(report["failures"],0)
+            with self.assertRaises(ValueError):
+                predict_cases(args, None)
+
     def test_prediction_batches_and_promotion(self):
         from predict_learning import case_batches
         from finalize_learning_round import promotion_allowed

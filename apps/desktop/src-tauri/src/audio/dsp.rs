@@ -62,6 +62,12 @@ impl Processor {
   Ok(result)
  }
  pub fn push(&mut self, samples: &[i16], finish: bool) -> Result<Vec<i16>,String> {
+  self.process(samples, finish, true)
+ }
+ pub fn finish(mut self) -> Result<Vec<i16>,String> {
+  self.process(&[], true, false)
+ }
+ fn process(&mut self, samples: &[i16], finish: bool, reuse: bool) -> Result<Vec<i16>,String> {
   if !self.microphone {
    let mut reference=self.reference.lock().unwrap();
    // A silent loopback can resume without packets for the elapsed time.
@@ -88,7 +94,7 @@ impl Processor {
    let take=(FRAME-skip).min((self.received-self.produced) as usize);
    output.extend_from_slice(&processed[skip..skip+take]);self.produced+=take as u64;self.offset+=count as u64;
   }
-  if finish {
+  if finish && reuse && self.received != 0 {
    // Draining adds padded frames to the C state; reset at the format boundary before accepting more real PCM.
    *self=Self::new(&self.record,true,self.offset)?;
   }

@@ -9,7 +9,7 @@ import { clearJournalCache, loadMeetingCopy, meetingCopies, queueMeeting, syncMe
 import { copyMeetingTime } from '../sync/meeting-time';
 import type { WorkspaceDirectory } from '../workspace-model';
 import { LIVE_AUDIO_FLUSH_THRESHOLD, acknowledgeMobileRecording, nextMobileRecording, pushLiveAudio, receiveMobileRecordings } from '../sync/mobile';
-import { claimRecording, createMobileAudioReceiver, importGuard, receiveLiveAudio } from '../sync/mobile-desktop';
+import { claimRecording, createMobileAudioReceiver, importGuard, receiveLiveAudio, recoverMobileSeals } from '../sync/mobile-desktop';
 import { Button, Modal } from './ui';
 import { AccountStorageUsageView, storageSize, type AccountStorageUsage } from './AccountStorage';
 import { AccountNavigation } from './AccountNavigation';
@@ -334,12 +334,24 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     if (!ready || !online || !unlocked || !vault || !accountEmail || !desktop || recording) return;
     const localVault = vault, owner = accountEmail, seenKey = seenStorageKey;
     const controller = new AbortController(), signal = controller.signal;
-    let active = false, failures = 0, retryAt = 0;
+    let active = false, failures = 0, retryAt = 0, retrySealsAt = 0, sealIssue = '';
     async function cycle() {
       if (active || pending.current || !secret.current || signal.aborted || Date.now() < retryAt) return;
       active = true;
       const key = secret.current.slice();
       try {
+        if (importClaims && Date.now() >= retrySealsAt) {
+          retrySealsAt = Date.now() + 30000;
+          try {
+            await recoverMobileSeals(localVault, signal);
+            sealIssue = '';
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof ApiError && (error.status === 401 || error.status === 429 || error.status >= 500)) throw error;
+            // One damaged local recording must not prevent unrelated meetings from syncing.
+            sealIssue = syncError(error);
+          }
+        }
         const { records } = await api<{ records: RecordListItem[] }>('/private-sync/mobile-results', 'POST', {
           vault: localVault.id, includeDesktop: automatic,
         }, signal);
@@ -383,17 +395,25 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
             const guard = importClaims ? importGuard(localVault, next.id, signal, acquiredAt) : undefined;
             await importAudio(next.file, created, () => {}, signal, created.sources.find(source => source.kind === 'import'), guard);
             const [item, manifests] = await Promise.all([api<RecordDetail>('/records/' + created.id, 'GET', undefined, signal), localManifests(created.id)]);
+            const sources = item.sources.map(source => ({ sourceId: source.id, sessionId: source.sessionId, epoch: source.epoch,
+              lastSequence: source.lastSequence ?? manifests.find(manifest => manifest.sourceId === source.id && manifest.epoch === source.epoch)?.lastSequence ?? source.watermark }));
+            if (guard && (!sources.length || sources.some((source, index) => source.lastSequence < 0 || source.lastSequence !== item.sources[index].watermark))) {
+              throw new Error('录音片段仍在保存，请稍后重试');
+            }
             await guard?.(true);
-            await api('/records/' + created.id + '/seal', 'POST', {
-              sources: item.sources.map(source => ({ sourceId: source.id, sessionId: source.sessionId, epoch: source.epoch,
-                lastSequence: source.lastSequence ?? manifests.find(manifest => manifest.sourceId === source.id && manifest.epoch === source.epoch)?.lastSequence ?? source.watermark })),
-            }, signal);
+            await api('/records/' + created.id + '/seal', 'POST', { sources }, signal);
           }
-          if (importClaims) await claimRecording(localVault, next.id, signal, true);
+          if (importClaims && !created.deleted && ['sealed', 'completed'].includes(created.capture)
+            && (!created.sources.length || created.sources.some(source => source.watermark !== source.lastSequence))) {
+            throw new Error('录音片段仍在保存，请稍后重试');
+          }
+          if (importClaims && await claimRecording(localVault, next.id, signal, 'finish') !== 'owned') {
+            throw new Error('录音接收归属已变更');
+          }
           await acknowledgeMobileRecording(localVault, next.id, next.confirmedOps, signal);
           if (!signal.aborted) importedCallback.current?.();
         }
-        if (!signal.aborted) setBackgroundIssue('');
+        if (!signal.aborted) setBackgroundIssue(sealIssue);
         failures = 0;
       } catch (failure) {
         if (signal.aborted) return;
@@ -857,7 +877,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       </section>
       {vault && unlocked && <section className="account-overview-card account-overview-direct">
         <header><h2>跨端直传</h2><Button variant="ghost" onClick={() => setTab('sync')}>会议同步</Button></header>
-        <MobileDirectReceive key={vault.id} vault={vault} secret={secret} online={online} imported={() => importedCallback.current?.()}/>
+        <MobileDirectReceive importClaims={importClaims} key={vault.id} vault={vault} secret={secret} online={online} imported={() => importedCallback.current?.()}/>
       </section>}
       <section className="account-overview-card account-overview-security">
         <header><h2>账号安全</h2><Button variant="ghost" onClick={() => setTab('security')}>安全设置</Button></header>
@@ -941,7 +961,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         </div>}
       </AccountSection>
       {vault && unlocked && <AccountSection title="手机录音直传">
-        <MobileDirectReceive key={vault.id} vault={vault} secret={secret} online={online} imported={() => importedCallback.current?.()}/>
+        <MobileDirectReceive importClaims={importClaims} key={vault.id} vault={vault} secret={secret} online={online} imported={() => importedCallback.current?.()}/>
       </AccountSection>}
     </>}
     <div hidden={tab !== 'security'}>
@@ -955,7 +975,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     </div>
     <div hidden={tab !== (desktop ? 'sync' : 'phone')}>
       {desktop && vault && unlocked && <AccountSection title="手机录音直传">
-        <MobileDirectReceive key={vault.id} vault={vault} secret={secret} online={online} imported={() => importedCallback.current?.()}/>
+        <MobileDirectReceive importClaims={importClaims} key={vault.id} vault={vault} secret={secret} online={online} imported={() => importedCallback.current?.()}/>
       </AccountSection>}
       <AccountSection title="手机 App 记录">
         <div className="account-entry">

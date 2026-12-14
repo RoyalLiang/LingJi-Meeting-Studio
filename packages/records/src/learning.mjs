@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-export const learningServiceTarget = (config = {}) => ({host:config.LEARNING_SSH_HOST || '',remoteBase:config.LEARNING_REMOTE_BASE || ''});
-export const validLearningServiceTarget = ({host,remoteBase}) => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(host) && /^\/[a-zA-Z0-9/_.-]+$/.test(remoteBase);
+export const learningServiceTarget = (config = {}) => ({host:config.LEARNING_SSH_HOST || '',remoteBase:typeof config.LEARNING_REMOTE_BASE==='string'?config.LEARNING_REMOTE_BASE.replace(/\/+$/,''):config.LEARNING_REMOTE_BASE||''});
+export const validLearningServiceTarget = ({host,remoteBase}) => typeof host==="string" && typeof remoteBase==="string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(host) && /^\/[a-zA-Z0-9/_.-]+$/.test(remoteBase) && !remoteBase.slice(1).split("/").some(part=>!part || part==="." || part==="..");
 export const learningFingerprint = (record) =>
   createHash("sha256")
     .update(

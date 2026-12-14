@@ -35,11 +35,12 @@ export function CorrectionSuggestions({ record, changed, active: visible = true 
     } catch (e) { if (active.current) setMessage(messageOf(e)); }
     finally { pending.current = false; if (active.current) setBusy(false); }
   }
+  const needsIndex = visible && Boolean(review?.candidates.length);
   const segments = useMemo(() => {
     const index = new Map<string, RecordDetail['segments'][number]>();
-    if (review?.candidates.length) for (const segment of record.segments) index.set(segment.id, segment);
+    if (needsIndex) for (const segment of record.segments) index.set(segment.id, segment);
     return index;
-  }, [record.segments, Boolean(review?.candidates.length)]);
+  }, [record.segments, needsIndex]);
   const {groups, candidates} = useMemo(() => {
     const groups = new Map<string,Candidate[]>();
     const candidates = review?.candidates.filter(c => {
@@ -52,8 +53,9 @@ export function CorrectionSuggestions({ record, changed, active: visible = true 
     for (const group of groups.values()) group.sort((a,b) => a.start-b.start);
     return {groups, candidates};
   }, [review, segments]);
+  if (!visible) return null;
   return <section className="correction-review" aria-label="词表辅助纠错"><div className="actions"><span className="correction-review-icon" aria-hidden="true"><BookOpenText size={16}/></span><Button disabled={busy} onClick={() => void check(false)}>检查词表纠错</Button><Button variant="ghost" className="correction-model-check" disabled={busy} onClick={() => void check(true)}>使用模型检查（发送原文与词表）</Button><span className="correction-status" role="status">{busy ? '正在检查…' : ''}</span></div>
-    <Toast message={visible ? message : ''} error={Boolean(message)} dismiss={()=>setMessage('')}/>
+    <Toast message={message} error={Boolean(message)} dismiss={()=>setMessage('')}/>
     {review && !candidates.length && <p role="status">没有待确认候选。可在设置中补充词语、名称和误识别写法。</p>}
     {review && review.totalSegments > review.reviewedSegments && <p>别名检查覆盖最近 {review.reviewedSegments} 段，共 {review.totalSegments} 段。</p>}
     {review?.phoneticReview && <p>{review.phoneticReview.available ? `普通话同音检查：完整核对 ${review.phoneticReview.reviewedSegments} 段，共 ${review.phoneticReview.totalSegments} 段。${review.phoneticReview.limited ? '本次范围有限，其余内容请分段核对。' : ''}` : '同音词库暂不可用，原始转录与别名检查仍可使用。'}</p>}

@@ -48,7 +48,6 @@ public final class MeetingCaptureService extends Service {
         synchronized (MeetingCaptureService.class) {
             if (!running || !captureId.equals(authorized) || !MeetingCallListener.connected()) return false;
             if (owner == null || NativeMicrophone.findMeeting(this, owner) != null) throw new IOException("Recover previous meeting first");
-            recording = new NativeMicrophone(this, captureId, owner);
             writer = RecordingService.openMeeting(recording);
             return true;
         }
@@ -115,6 +114,15 @@ public final class MeetingCaptureService extends Service {
         int calls = 0;
         long deadline = SystemClock.elapsedRealtime() + 5000;
         try {
+            if (captureId != null) {
+                // Warm the Keystore off both the UI and audio threads before opening AudioRecord.
+                recording = new NativeMicrophone(this, captureId, owner);
+                try { recording.prepareMeeting(); }
+                catch (IOException failure) {
+                    report("system-audio-error:无法启用会议录音加密保护，请解锁手机后重试");
+                    return;
+                }
+            }
             while (running && !MeetingCallListener.connected() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(250);
             main.post(() -> { if (running) send("system-audio-armed"); });
             while (running && MeetingCallListener.connected() && calls < 4) {
@@ -130,6 +138,7 @@ public final class MeetingCaptureService extends Service {
                 } else report("system-audio-error:录音中断，请检查麦克风权限与可用存储空间");
             }
         } finally {
+            if (recording != null) recording.discardHeader();
             main.post(this::stopSelf);
         }
     }
@@ -139,7 +148,7 @@ public final class MeetingCaptureService extends Service {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LingJi:meeting");
         if (captureId != null) {
             lock.acquire();
-            try { capture(audio, null); }
+            try { capture(audio, null, lock); }
             finally {
                 try { if (writer != null) writer.close(); }
                 finally { if (lock.isHeld()) lock.release(); }
@@ -151,7 +160,7 @@ public final class MeetingCaptureService extends Service {
             // Only the live service owns this backlog. A process exit closes the unlinked file.
             if (!file.delete()) throw new IOException("Unable to secure meeting spool");
             lock.acquire();
-            try { capture(audio, spool); }
+            try { capture(audio, spool, lock); }
             finally {
                 if (lock.isHeld()) lock.release();
                 // A bridge ACK represents a durable write, including a short
@@ -168,13 +177,13 @@ public final class MeetingCaptureService extends Service {
         }
     }
 
-    private void capture(AudioManager audio, RandomAccessFile spool) throws IOException {
+    private void capture(AudioManager audio, RandomAccessFile spool, PowerManager.WakeLock lock) throws IOException {
         int minimum = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         AudioRecord recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
             RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minimum, SAMPLES * 8));
         NoiseSuppressor noise = null;
         short[] samples = new short[SAMPLES];
-        boolean started = false, warned = false;
+        boolean started = false, warned = false, micPaused = false;
         long endedAt = 0;
         try {
             if (!running) return;
@@ -185,7 +194,28 @@ public final class MeetingCaptureService extends Service {
                 } catch (RuntimeException ignored) {}
             }
             recorder.startRecording();
+            if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Cannot start meeting microphone");
             while (running && !finishing && (recording == null || !recording.ending) && MeetingCallListener.connected()) {
+                if (paused && writer != null) {
+                    if (!micPaused) {
+                        recorder.stop();
+                        writer.pause();
+                        if (lock.isHeld()) lock.release();
+                        micPaused = true;
+                    }
+                    long now = SystemClock.elapsedRealtime();
+                    if (inMeeting(audio)) endedAt = 0;
+                    else if (endedAt == 0) endedAt = now;
+                    else if (now - endedAt >= 10_000) return;
+                    SystemClock.sleep(250);
+                    continue;
+                }
+                if (micPaused) {
+                    lock.acquire();
+                    recorder.startRecording();
+                    if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Cannot resume meeting microphone");
+                    micPaused = false;
+                }
                 int size = 0;
                 while (running && size < SAMPLES) {
                     int count = recorder.read(samples, size, SAMPLES - size, AudioRecord.READ_BLOCKING);

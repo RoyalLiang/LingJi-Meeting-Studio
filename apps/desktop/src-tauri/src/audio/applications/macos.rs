@@ -51,7 +51,43 @@ fn descendants(selected:&Target)->Result<Vec<AudioObjectID>,String>{
 fn check(status:i32)->Result<(),String>{if status==0{Ok(())}else{Err(format!("无法接入所选应用声音，请检查音频权限后重试（{status}）。"))}}
 fn numbers(ids:&[AudioObjectID])->Retained<NSArray<NSNumber>>{NSArray::from_retained_slice(&ids.iter().map(|id|NSNumber::new_u32(*id)).collect::<Vec<_>>())}
 
-pub struct Tap {selected:Target,description:Retained<CATapDescription>,tap:AudioObjectID,aggregate:AudioObjectID,ids:Vec<AudioObjectID>,checked:Instant}
+struct Processes {
+ request: std::sync::mpsc::SyncSender<()>,
+ result: std::sync::mpsc::Receiver<Result<Vec<AudioObjectID>, String>>,
+}
+impl Processes {
+ fn start(selected: Target) -> Result<Self,String> {
+  let (request, work) = std::sync::mpsc::sync_channel(1);
+  let (done, result) = std::sync::mpsc::sync_channel(1);
+  std::thread::Builder::new().name("lingji-tap-processes".into()).spawn(move || {
+   // Only enumerate process metadata here. The capture thread retains
+   // exclusive ownership of the tap, aggregate and Objective-C objects.
+   while work.recv().is_ok() {
+    let ids = objc2::rc::autoreleasepool(|_| descendants(&selected));
+    if done.send(ids).is_err() { break; }
+   }
+  }).map_err(|e| e.to_string())?;
+  Ok(Self { request, result })
+ }
+ fn poll(&self, selected: &Target, since: Instant) -> Result<Option<Vec<AudioObjectID>>, String> {
+  // A completed enumeration can already be stale when capture resumes.
+  if since.elapsed() >= Duration::from_secs(3) {
+   return Err("无法及时核实应用声音来源，请重新接入".into());
+  }
+  let ids = match self.result.try_recv() {
+   Ok(result) => result?,
+   Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(None),
+   Err(_) => return Err("应用进程监测已停止".into()),
+  };
+  alive(selected)?;
+  Ok(Some(ids))
+ }
+}
+
+pub struct Tap {
+ selected:Target,description:Retained<CATapDescription>,tap:AudioObjectID,aggregate:AudioObjectID,
+ ids:Vec<AudioObjectID>,checked:Instant,processes:Processes,refreshing:bool,
+}
 impl Tap {
  pub fn open(host:&cpal::Host,selected:Target)->Result<(cpal::Device,Self,String),String>{
   if !objc2::available!(macos = 14.2) { return Err("按应用录音需要 macOS 14.2 或更高版本。".into()); }
@@ -61,7 +97,8 @@ impl Tap {
   alive(&selected)?;let ids=descendants(&selected)?;
   let description=unsafe{CATapDescription::initStereoMixdownOfProcesses(CATapDescription::alloc(),&numbers(&ids))};
   unsafe{description.setPrivate(true);description.setExclusive(false);description.setMuteBehavior(CATapMuteBehavior::Unmuted);description.setName(&NSString::from_str("Lingji selected application"));}
-  let mut guard=Self{selected,description,tap:0,aggregate:0,ids,checked:Instant::now()};
+  let processes = Processes::start(selected.clone())?;
+  let mut guard=Self{selected,description,tap:0,aggregate:0,ids,checked:Instant::now(),processes,refreshing:false};
   check(unsafe{AudioHardwareCreateProcessTap(Some(&guard.description),&mut guard.tap)})?;
   let uid=format!("com.lingji.application.{}.{}",std::process::id(),guard.tap);
   let properties=create_audio_aggregate_device_properties(unsafe{guard.description.UUID().UUIDString()},&uid,"Lingji selected application");
@@ -78,11 +115,18 @@ impl Tap {
   Ok((device,guard,format!("应用声音 · {label}")))
  }
  pub fn refresh(&mut self)->Result<(),String>{
-  if self.checked.elapsed()<Duration::from_secs(1){return Ok(());}self.checked=Instant::now();
-  objc2::rc::autoreleasepool(|_| self.refresh_processes())
+  if !self.refreshing {
+   if self.checked.elapsed() < Duration::from_secs(1) { return Ok(()); }
+   self.checked = Instant::now();
+   self.processes.request.try_send(()).map_err(|_| "应用进程监测已停止")?;
+   self.refreshing = true;
+  }
+  let Some(ids) = self.processes.poll(&self.selected, self.checked)? else { return Ok(()); };
+  self.refreshing = false;
+  if ids == self.ids { return Ok(()); }
+  objc2::rc::autoreleasepool(|_| self.refresh_processes(ids))
  }
- fn refresh_processes(&mut self)->Result<(),String>{
-  let ids=descendants(&self.selected)?;if ids==self.ids{return Ok(());}
+ fn refresh_processes(&mut self, ids: Vec<AudioObjectID>)->Result<(),String>{
   unsafe{self.description.setProcesses(&numbers(&ids));self.description.setExclusive(false);}
   let description=&*self.description as *const CATapDescription;
   check(unsafe{AudioObjectSetPropertyData(self.tap,NonNull::from(&property(kAudioTapPropertyDescription)),0,std::ptr::null(),size_of::<*const CATapDescription>() as u32,NonNull::from(&description).cast())})?;self.ids=ids;Ok(())
@@ -202,6 +246,21 @@ pub fn create_audio_aggregate_device_properties(
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test]
+ fn ready_process_snapshot_still_requires_a_fresh_request_and_live_owner() {
+  let current = target(std::process::id()).unwrap();
+  let (request, _work) = std::sync::mpsc::sync_channel(1);
+  let (done, result) = std::sync::mpsc::sync_channel(1);
+  let processes = Processes { request, result };
+  assert_eq!(processes.poll(&current, Instant::now()).unwrap(), None);
+  done.send(Ok(vec![7])).unwrap();
+  assert_eq!(processes.poll(&current, Instant::now()).unwrap(), Some(vec![7]));
+  let stale = Target { pid: current.pid, started: format!("{}0", current.started) };
+  done.send(Ok(vec![7])).unwrap();
+  assert!(processes.poll(&stale, Instant::now()).is_err());
+  done.send(Ok(vec![7])).unwrap();
+  assert!(processes.poll(&current, Instant::now() - Duration::from_secs(4)).is_err());
+ }
  #[test]
  fn process_identity_is_stable_and_reused_pid_cannot_broaden_the_tap(){
   let current=target(std::process::id()).unwrap();assert_eq!(target(current.pid),Some(current.clone()));assert!(alive(&current).is_ok());

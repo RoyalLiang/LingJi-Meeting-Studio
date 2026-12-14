@@ -269,6 +269,19 @@ test('encrypted delta across authenticated accounts preserves ordering and idemp
   assert.equal((await claim(peer,true)).status,409);
   assert.equal((await claim(devices[states.indexOf('owned')],true)).data.state,'owned');
   assert.equal((await claim(peer)).data.state,'complete');
+  const pendingItem = randomBytes(32).toString('base64url');
+  const sealing = (device, flags = {}) => first('/private-sync/import-claim','POST',
+    {vault:vault.id,item:pendingItem,...flags},{'X-LingJi-Device-ID':device});
+  assert.equal((await sealing(devices[0],{prepare:true})).data.state,'busy');
+  assert.equal((await sealing(devices[0])).data.state,'owned');
+  for (const flags of [{prepare:'true'},{prepare:true,finish:true},{prepare:true,inspect:true}]) {
+    assert.equal((await sealing(devices[0],flags)).status,400);
+  }
+  assert.deepEqual((await sealing(devices[0],{prepare:true})).data,{state:'owned',prepared:true});
+  assert.equal((await sealing(devices[1])).data.state,'busy');
+  assert.equal((await sealing(devices[0],{inspect:true})).data.state,'owned');
+  assert.equal((await sealing(devices[0],{finish:true})).data.state,'owned');
+  assert.equal((await sealing(devices[1])).data.state,'complete');
   const operation = { id, ...await seal(root, vault, 'revision', id, encoder.encode(stamp)) };
   const payload = { vault: vault.id, operations: [operation] };
   const sent = await first('/private-sync/delta', 'POST', payload);
@@ -682,6 +695,9 @@ test('per-device revocation and TOTP recovery protect OPAQUE login after restart
   const enrolled = await owner('/private-sync/factor', 'POST', { code });
   assert.equal(enrolled.status, 200);
   const backup = enrolled.data.recovery[0];
+  // Enrolment and confirmation have already consumed two admissions. The
+  // separate five-attempt recovery exercise needs a fresh window, even on restart.
+  t.mock.timers.tick(61000);
   assert.equal((await owner('/private-sync/factor')).data.enabled, true);
   await restart();
   const blocked = await accountExchange(login, email, password);
@@ -802,6 +818,32 @@ test('a blank device can upgrade an empty legacy vault, but cannot replace meeti
   }
 });
 
+test('HTTP admission retains the login window when the sync server restarts', async t => {
+  const {request, restart} = await cloud(t);
+  const invalid = () => request('/auth/register', 'POST', {email:'invalid-fixture'});
+  for (let i = 0; i < 20; i++) assert.equal((await invalid()).status, 400);
+  await restart();
+  const denied = await invalid();
+  assert.equal(denied.status, 429);
+  assert.equal(denied.data.error, 'login_rate_limited');
+});
+
+test('sync admission survives restart and late refunds cannot reopen the next window', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lingji-sync-admission-'));
+  const first = await createPrivateSyncStore({root});
+  assert.equal(await first.reserveRate('a', 1, 200), 60200);
+  await first.close();
+  const second = await createPrivateSyncStore({root});
+  t.after(async () => { await second.close(); await rm(root, {recursive:true,force:true}); });
+  assert.equal(await second.reserveRate('a', 1, 201), null);
+  assert.equal(await second.reserveRate('b', 1, 202), 60202);
+  assert.equal(await second.reserveRate('a', 1, 60200), 120200);
+  await second.releaseRate('a', 60200);
+  assert.equal(await second.reserveRate('a', 1, 60201), null);
+  await second.releaseRate('a', 120200);
+  assert.equal(await second.reserveRate('a', 1, 60202), 120200);
+});
+
 test('accepted direct audio renews only the claimed room past the invitation deadline', async t => {
   const root = await mkdtemp(join(tmpdir(), 'lingji-direct-renewal-'));
   const store = await createPrivateSyncStore({ root });
@@ -893,6 +935,8 @@ test('lagging desktops retain audio until quota pressure reclaims acknowledged c
   assert.equal(late.trimmed, true);
   assert.deepEqual(late.operations.map(operation => operation.seq), [2, 3, 4, 5]);
   assert.equal(late.cursor, 5);
+  const mixed = await store.push(owner + ':live-audio', vault.id, [firstBatch[0],firstBatch[1],firstBatch[0],nextOp], owner);
+  assert.deepEqual(mixed.acknowledgements.map(op=>op.seq), [1,2,1,5]);
   const replay = await store.push(owner + ':live-audio', vault.id, [firstBatch[0]], owner);
   assert.deepEqual(replay.acknowledgements, [{ id: firstBatch[0].id, seq: 1 }]);
   await assert.rejects(store.push(owner + ':live-audio', vault.id, [{ ...firstBatch[0], body: 'changed' }], owner), { code: 'sync_operation_conflict' });
@@ -1050,6 +1094,182 @@ test('busy encrypted legacy recordings neither decode nor block an unrelated rec
   assert.equal((await sync.nextMobileRecording(vault,root)).id,ids[0]);
 });
 
+test('lost seal and confirmation responses survive restart without a second importer or premature complete', async t => {
+  const built=await build({stdin:{loader:'ts',resolveDir:process.cwd(),contents:`
+    export * from './apps/web/src/sync/mobile-desktop';
+    export {pendingSealIntents} from './apps/web/src/sync/mobile';
+  `},bundle:true,write:false,format:'esm'});
+  const code='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64');
+  const initial=await import(code+'#initial');
+  const {vault}=await createVault(),foreign=(await createVault()).vault;
+  const dir=await mkdtemp(join(tmpdir(),'lingji-final-confirmation-'));
+  let store=await createPrivateSyncStore({root:dir});
+  t.after(async()=>{await store.close();await rm(dir,{force:true,recursive:true});});
+  await store.initialize('owner',vault);
+  const signal=new AbortController().signal;
+  let phase,local,item,failed,seals,now=1000;
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const data=JSON.parse(options.body);
+    if(url.endsWith('/import-claim')){
+      item=data.item;
+      if(!failed && data.prepare && phase==='before-prepare'){failed=true;throw Error('lost');}
+      if(!failed && data.finish && phase==='before-confirm'){failed=true;throw Error('lost');}
+      const claim=await store.claimImport('owner',vault.id,item,'first',data.finish,now,data.inspect,data.prepare);
+      if(!failed && ((data.prepare && phase==='before-seal') || (data.finish && phase==='after-confirm'))){
+        failed=true;throw Error('lost');
+      }
+      return Response.json(claim);
+    }
+    if(url.endsWith('/recording')){
+      assert.equal(data.id,local.id);
+      assert.equal(data.existingOnly,true);
+      return Response.json(local);
+    }
+    if(url.endsWith('/seal')){
+      assert.equal(data.sources[0].lastSequence,11);
+      assert.equal(local.capture,'recording');
+      seals++;
+      local.capture='sealed';
+      local.sources[0].lastSequence=11;
+      if(!failed && phase==='after-seal'){failed=true;throw Error('lost');}
+      return Response.json({});
+    }
+    throw Error('unexpected request');
+  });
+  for(phase of ['before-prepare','before-seal','after-seal','before-confirm','after-confirm']){
+    const id=randomUUID();
+    failed=false;seals=0;local={id,capture:'recording',sources:[{id,epoch:id,sessionId:id,kind:'import',watermark:11}]};
+    const receive=initial.createMobileAudioReceiver(vault,signal,true);
+    await assert.rejects(receive({id,kind:'finish',title:'测试',sequence:12}));
+    assert.ok(failed,phase);
+    await store.close();
+    store=await createPrivateSyncStore({root:dir});
+    now+=360000;
+    if(phase!=='before-prepare'){
+      assert.equal((await store.claimImport('owner',vault.id,item,'second',false,now)).state,
+        phase==='after-confirm'?'complete':'busy',phase);
+    }
+    const resumed=await import(code+'#'+phase);
+    assert.deepEqual(await resumed.pendingSealIntents(foreign),[]);
+    assert.deepEqual(await resumed.pendingSealIntents(vault),[{id,sequence:12}]);
+    await resumed.recoverMobileSeals(vault,signal);
+    await resumed.recoverMobileSeals(vault,signal);
+    assert.deepEqual(await resumed.pendingSealIntents(vault),[]);
+    assert.equal(local.capture,'sealed');
+    assert.equal(seals,1);
+    assert.equal((await store.claimImport('owner',vault.id,item,'second',false,now)).state,'complete');
+  }
+});
+
+test('seal recovery isolates a failed recording, refuses lease-only servers and defers to another owner',async t=>{
+  const built=await build({stdin:{loader:'ts',resolveDir:process.cwd(),contents:`
+    export * from './apps/web/src/sync/mobile-desktop';
+    export {pendingSealIntents,saveSealIntent} from './apps/web/src/sync/mobile';
+  `},bundle:true,write:false,format:'esm'});
+  const sync=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+  const {vault}=await createVault(),signal=new AbortController().signal;
+  const [first,second]=[randomUUID(),randomUUID()].sort(),sealed=[];
+  const finish={id:first,kind:'finish',title:'测试',sequence:2};
+  let legacy=true,blocked=false,active;
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const data=JSON.parse(options.body);
+    if(url.endsWith('/import-claim')){
+      if(data.inspect)return Response.json({state:'busy'});
+      if(blocked || (data.prepare && legacy))return Response.json({state:blocked?'busy':'owned'});
+      return Response.json({state:'owned',prepared:!!data.prepare});
+    }
+    if(url.endsWith('/recording')){
+      assert.equal(data.existingOnly,true);
+      active=data.id;
+      if(!legacy && active===first && !blocked)return Response.json({error:'unavailable'},{status:409});
+      return Response.json({id:active,capture:'recording',sources:[{kind:'import',id:active,epoch:active,sessionId:active,watermark:1}]});
+    }
+    if(url.endsWith('/seal')){sealed.push(active);return Response.json({});}
+    throw Error('unexpected request');
+  });
+  await assert.rejects(sync.createMobileAudioReceiver(vault,signal,true)(finish),/升级同步服务/);
+  assert.deepEqual(sealed,[]);
+  await sync.saveSealIntent(vault,second,2);
+  legacy=false;
+  await assert.rejects(sync.recoverMobileSeals(vault,signal));
+  assert.deepEqual(sealed,[second]);
+  assert.deepEqual(await sync.pendingSealIntents(vault),[{id:first,sequence:2}]);
+  blocked=true;
+  await sync.recoverMobileSeals(vault,signal);
+  assert.deepEqual(sealed,[second]);
+  assert.deepEqual(await sync.pendingSealIntents(vault),[{id:first,sequence:2}]);
+});
+
+test('a sleeping receiver rechecks ownership before a durable write, including a backward clock jump',async t=>{
+  const built=await build({entryPoints:['apps/web/src/sync/mobile-desktop.ts'],bundle:true,write:false,format:'esm'});
+  const {createMobileAudioReceiver}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+  const {vault}=await createVault(),signal=new AbortController().signal;
+  let now=Date.now(),claims=0,writes=0,owner=true;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(url.endsWith('/import-claim')){
+      claims++;
+      return Response.json({state:owner?'owned':'busy'});
+    }
+    if(url.endsWith('/recording')){
+      const {id}=JSON.parse(options.body);
+      owner=false;
+      now+=400000;
+      return Response.json({id,capture:'recording',sources:[{kind:'import',id,sessionId:id,epoch:id,watermark:-1}]});
+    }
+    if(url.endsWith('/audio')){writes++;return Response.json({durable:true,watermark:0});}
+    throw Error('unexpected request');
+  });
+  const receive=createMobileAudioReceiver(vault,signal,true);
+  const frame={id:randomUUID(),title:'续期',kind:'pcm',sequence:0,offset:0,pcm:{length:2,codec:'pcm',bytes:new Uint8Array(2)}};
+  assert.equal(await receive(frame),null);
+  assert.equal(writes,0);
+  assert.equal(claims,2);
+  now-=500000;
+  assert.equal(await receive(frame),null);
+  assert.equal(claims,3);
+});
+
+test('a guest can reload the same direct invitation and never overwrites an accepted offer',async t=>{
+  const storage=new Map();
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');
+  Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
+    getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)
+  }});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,'sessionStorage',previous);else delete globalThis.sessionStorage;});
+  const {readFile}=await import('node:fs/promises');
+  const source=await readFile('apps/web/src/sync/mobile-direct.ts','utf8');
+  const bundle=await build({stdin:{loader:'ts',contents:source+'\nexport {guestRoom,resumeStep};',resolveDir:join(process.cwd(),'apps/web/src/sync')},bundle:true,write:false,format:'esm'});
+  const base='data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64');
+  const id=randomUUID(),tab=await import(base+'#before'),fresh=await import(base+'#after');
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const first=tab.guestRoom(id),second=fresh.guestRoom(id);
+  assert.deepEqual(second.room,first.room);
+  assert.equal(first.retry,false);
+  assert.equal(second.retry,true);
+  const {vault,root}=await createVault();
+  const signal=new AbortController().signal;
+  const answer=await seal(root,vault,'mobile-direct/sdp/1',id+':2',encoder.encode('sdp-answer'));
+  const reply=answer.nonce+answer.body;
+  let frames=['offer',reply];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.ok(url.endsWith('/pair/exchange'));
+    assert.deepEqual(JSON.parse(options.body),second.room);
+    const state=Response.json({frames});
+    if(frames.length===1)frames.push(reply);
+    return state;
+  });
+  assert.equal(await fresh.resumeStep(second.room,vault,root,signal),3);
+  frames=['offer'];
+  assert.equal(await fresh.resumeStep(second.room,vault,root,signal),3);
+  frames=Array(8).fill('already used');
+  await assert.rejects(fresh.resumeStep(second.room,vault,root,signal),/重新生成接收码/);
+  assert.notEqual(fresh.guestRoom(randomUUID()).room.proof,first.room.proof);
+  now+=301000;
+  assert.notEqual(fresh.guestRoom(id).room.proof,first.room.proof);
+});
+
 test('a cached prefix cannot renew a lease across missing middle frames or seal a truncated stream',async t=>{
   const bundle=await build({entryPoints:['apps/web/src/sync/mobile-desktop.ts'],bundle:true,write:false,format:'esm'});
   const {createMobileAudioReceiver}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
@@ -1061,7 +1281,7 @@ test('a cached prefix cannot renew a lease across missing middle frames or seal 
     if(url.endsWith('/import-claim')){
       const {inspect,finish}=JSON.parse(options.body);
       claims.push(inspect?'inspect':finish?'finish':'own');
-      return Response.json({state:inspect?'busy':'owned'});
+      return Response.json({state:inspect?'busy':'owned',prepared:JSON.parse(options.body).prepare});
     }
     if(url.endsWith('/recording'))return Response.json({id,capture:'recording',sources:[{kind:'import',id,epoch:id,sessionId:id,watermark}]});
     if(url.endsWith('/seal')){seals.push(JSON.parse(options.body));return Response.json({});}
@@ -1090,13 +1310,14 @@ test('a whole-file import refreshes its lease on progress, after sleep and befor
   const bundled=await build({entryPoints:['apps/web/src/sync/mobile-desktop.ts'],bundle:true,write:false,format:'esm'});
   const {importGuard}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
   const {vault}=await createVault(), controller=new AbortController();
-  let now=Date.now(), state='owned', checks=0;
+  let now=Date.now(), state='owned', checks=0, suspended=false;
   t.mock.method(Date,'now',()=>now);
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     assert.match(url,/import-claim$/);
     assert.equal(JSON.parse(options.body).finish,false);
     checks++;
-    return Response.json({state});
+    if (suspended) now += 360000;
+    return Response.json({state,prepared:JSON.parse(options.body).prepare});
   });
   const guard=importGuard(vault,randomUUID(),controller.signal,now);
   await guard();now+=119999;await guard();assert.equal(checks,0);
@@ -1104,8 +1325,10 @@ test('a whole-file import refreshes its lease on progress, after sleep and befor
   await guard(true);assert.equal(checks,2);
   now+=301000;state='busy';await assert.rejects(guard(),/其他设备/);
   state='complete';await assert.rejects(guard(true),/其他设备/);
+  state='owned';suspended=true;
+  await assert.rejects(guard(true),/接收确认超时/);
   controller.abort();await assert.rejects(guard(),{name:'AbortError'});
-  assert.equal(checks,4);
+  assert.equal(checks,5);
 });
 
 test('a peer ACK cannot skip the local prefix or let a suffix claim the import', async t => {

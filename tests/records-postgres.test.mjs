@@ -20,15 +20,41 @@ test('Postgres private sync serializes claims, accounts for both logs and recove
     for (const table of ['sync_import_claims','sync_delta','sync_vaults']) {
       await pool.query('DELETE FROM '+table+' WHERE owner IN ($1,$2,$3)',[owner,large,receipts]);
     }
+    await pool.query('DELETE FROM sync_request_windows WHERE bucket=$1',[owner]);
     await store.close();
     await pool.end();
   });
+  const replica=await createPrivateSyncStore({pool,root:tmpdir()});
+  const windows=await Promise.all(Array.from({length:24},(_,i)=>
+    (i%2?replica:store).reserveRate(owner,5,1000)));
+  assert.equal(windows.filter(Boolean).length,5);
+  assert.equal(await store.reserveRate(owner,5,2000),null);
+  await replica.releaseRate(owner,61000);
+  assert.equal(await store.reserveRate(owner,5,2001),61000);
+  assert.equal(await replica.reserveRate(owner,1,61000),121000);
+  await store.releaseRate(owner,61000);
+  assert.equal(await replica.reserveRate(owner,1,61001),null);
   for (const stream of [owner,large,receipts]) await store.initialize(stream,{id});
   const claims=await Promise.all(['A','B'].map(device=>store.claimImport(owner,id,'item',device,false,1)));
   assert.deepEqual(claims.map(v=>v.state).sort(),['busy','owned']);
   const next=claims[0].state==='busy'?'A':'B';
   assert.equal((await store.claimImport(owner,id,'item',next,false,300002)).state,'owned');
   assert.equal((await store.claimImport(owner,id,'item',next,true,300003)).state,'owned');
+  await store.claimImport(owner,id,'abandoned','A',false,1);
+  await store.claimImport(owner,id,'new-item','A',false,90000000);
+  assert.equal((await store.claimImport(owner,id,'item','C',false,90000001,true)).state,'complete');
+  const active = await pool.query('SELECT item FROM sync_import_claims WHERE owner=$1 ORDER BY item',[owner]);
+  assert.deepEqual(active.rows.map(row=>row.item),['item','new-item']);
+  const prepare=(client,device,now)=>client.claimImport(owner,id,'sealing',device,false,now,false,true);
+  assert.equal((await prepare(store,'A',1)).state,'busy','cannot reserve without a lease');
+  await store.claimImport(owner,id,'sealing','A',false,1);
+  assert.equal((await prepare(store,'A',2)).state,'owned');
+  assert.equal((await replica.claimImport(owner,id,'sealing','A',false,3)).state,'owned');
+  await store.claimImport(owner,id,'sweep','B',false,999000000);
+  assert.equal((await replica.claimImport(owner,id,'sealing','B',false,999000001)).state,'busy');
+  assert.equal((await prepare(replica,'B',999000002)).state,'busy');
+  assert.equal((await replica.claimImport(owner,id,'sealing','A',true,999000003)).state,'owned');
+  assert.equal((await store.claimImport(owner,id,'sealing','B',false,999000004)).state,'complete');
   const op={id:crypto.randomUUID(),body:'x'.repeat(600000)};
   await store.push(large,id,[op],owner);
   assert.equal((await store.pull(owner,id,0,true)).largeHead,1);
@@ -36,8 +62,17 @@ test('Postgres private sync serializes claims, accounts for both logs and recove
   assert.equal((await store.usage(owner)).meetings,Buffer.byteLength(JSON.stringify(op)));
   assert.equal((await store.usage(owner)).audio,0);
   assert.equal(await store.emptyUpgradeAvailable(owner),false);
+  const batch=Array.from({length:64},(_,i)=>({id:crypto.randomUUID(),body:'page-'+i}));
+  const initial=await store.push(owner,id,batch);
+  assert.deepEqual(initial.acknowledgements.map(row=>row.seq),Array.from({length:64},(_,i)=>i+1));
+  assert.deepEqual(await replica.push(owner,id,batch),initial);
+  const extra={id:crypto.randomUUID(),body:'append'};
+  const mixed=await store.push(owner,id,[extra,batch[1],extra]);
+  assert.deepEqual(mixed.acknowledgements.map(row=>row.seq),[65,2,65]);
+  await assert.rejects(store.push(owner,id,[{...extra,body:'conflict'}]),{code:'sync_operation_conflict'});
   for (let i=0;i<12;i++) await store.push(receipts,id,[{id:crypto.randomUUID(),body:'x'.repeat(100000)}],owner);
   assert.equal((await store.pullSubstream(owner,receipts,id,0)).trimmed,true);
+  await replica.close();
 });
 test('Postgres notifications commit, suppress rollback, reconnect and index retained knowledge', { skip: !databaseUrl }, async t => {
   assert.match(new URL(databaseUrl).pathname, /test/i, 'Use a dedicated test database');
@@ -137,7 +172,7 @@ test('Postgres retained record search uses GIN candidates, literal filtering and
   });
   records[0].segments[0].text += ' ' + 'İ'.repeat(100) + 'Target ' + 'x'.repeat(200);
   for (const record of records) await repo.insert(record);
-  for (const query of ['alphasearch','性能卡点','Quote"slash\\']) {
+  for (const query of ['alphasearch','Al','"s','性','性能','性能卡点','Quote"slash\\']) {
     const result = await repo.listSummaries(owner, 'inbox', query); assert.equal(result.length, 1); assert.equal(result[0].id, records[0].id); assert.ok(result[0].search.highlights.length);
   }
   assert.match((await repo.listSummaries(owner, 'inbox', 'alphasearch'))[0].search.snippet, /AlphaSearch/);
@@ -148,6 +183,8 @@ test('Postgres retained record search uses GIN candidates, literal filtering and
     await client.query('SET enable_seqscan=off');
     const plan = await client.query("EXPLAIN (FORMAT JSON) SELECT id FROM record_list_projection WHERE grams @> ARRAY['性能卡','能卡点']::TEXT[]");
     assert.match(JSON.stringify(plan.rows), /record_list_search_grams/);
+    const capture = await client.query("EXPLAIN (FORMAT JSON) SELECT 1 FROM record_list_projection WHERE COALESCE((data->>'deleted')::boolean,false)=false AND data->'summary'->>'capture'='recording' AND (data->>'deleteAt')::timestamptz>now() LIMIT 1");
+    assert.match(JSON.stringify(capture.rows), /record_capture_active/);
   } finally { await client.query('RESET enable_seqscan'); client.release(); }
   await repo.change(records[0].id, record => { record.segments[0].text = '完成修正'; record.transcriptRevision++; });
   assert.equal((await repo.listSummaries(owner, 'inbox', '性能卡点')).length, 0);

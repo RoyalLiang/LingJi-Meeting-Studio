@@ -5,10 +5,19 @@ import type { CaptureSignal } from '../audio/signal';
 import { Button } from './ui';
 import { CaptureSignals } from './CaptureSignals';
 
+const recordingTitle = '对话正在被记住';
+const recordingCaption = <><span className="sr-only">{recordingTitle}</span><span className="capture-remembering" aria-hidden="true">{Array.from(recordingTitle).map((letter,index)=><span key={index} className="capture-remembering-letter" style={{animationDelay:`${index*80}ms`}}>{letter}</span>)}</span></>;
+
 function meetingControlsState(record: RecordDetail) {
   const ended = record.capture === 'sealed' || record.capture === 'completed';
-  const job = record.jobs?.filter(job=>['queued','running'].includes(job.status)).at(-1);
-  const latest = record.jobs?.filter(job=>job.status!=='cancelled').at(-1);
+  const jobs = record.jobs || [];
+  let job, latest;
+  for (let i = jobs.length - 1; i >= 0; i--) {
+    const current = jobs[i];
+    if (current.status === 'cancelled') continue;
+    latest ??= current;
+    if (current.status === 'queued' || current.status === 'running') { job = current; break; }
+  }
   const failed = ['failed','stale'].includes(latest?.status || '') && latest?.transcriptRevision===record.transcriptRevision && !(latest?.status==='stale' && record.minutes?.edited);
   const audioFailed = ended && record.transcription==='failed';
   const awaitingSummary = !audioFailed && record.autoMinutes?.enabled && Boolean(record.segments?.length) && !record.minutes?.edited && (!record.minutes || record.minutes.transcriptRevision!==record.transcriptRevision) && !failed;
@@ -27,14 +36,14 @@ export function MeetingControls({ record, recording, busy, phase = 'idle', ready
   const microphoneOn = signals.some(signal => signal.kind === 'microphone');
   const { ended, job, failed, audioFailed, finishing, blocked } = meetingControlsState(record);
   const nodes = job?.progress?.total ? `（${job.progress.completed}/${job.progress.total} 个节点）` : '';
-  const title = progress ? '正在导入音频' : recording ? '对话正在被记住' : audioFailed ? '录音已结束，尾段转录待重试' : finishing ? '录音已结束，正在后台收尾' : ended && failed ? '录音已结束，纪要待重试' : ended ? '本场已收好' : paused ? '录音已暂停' : '准备录音';
+  const title = progress ? '正在导入音频' : recording ? recordingTitle : audioFailed ? '录音已结束，尾段转录待重试' : finishing ? '录音已结束，正在后台收尾' : ended && failed ? '录音已结束，纪要待重试' : ended ? '本场已收好' : paused ? '录音已暂停' : '准备录音';
   const summaryProgress = job?.status==='queued' ? '纪要与重点速览已排队。' : job?.progress?.stage==='synthesis' ? `正在汇总${job.scope==='live' ? '本轮纪要' : '会议终稿'}与重点速览${nodes}。` : `正在整理纪要与重点速览${nodes}。`;
-  const description = repairing ? '音频补传完成后即可继续。' : progress || (audioFailed ? job ? `尾段转录已暂停。${summaryProgress}请在转录提示中重试。` : '尾段转录已暂停，已完成的转录和重点仍可查看。请在转录提示中重试。' : finishing ? record.pendingChunks > 0 ? `正在处理尾段转录（${record.pendingChunks} 个音频包），纪要与重点速览将继续更新。` : record.capture==='sealed' ? '正在补传与转录已保存的尾段音频，已开启的总结会继续更新。' : summaryProgress : ended && failed ? '整理未完成，已保存的转录和重点仍可查看。' : record.pendingChunks > 0 ? '正在处理音频…' : recording ? '正在聆听' : '');
+  const description = repairing ? '音频补传完成后即可继续。' : progress || (audioFailed ? job ? `尾段转录已暂停。${summaryProgress}请在转录提示中重试。` : '尾段转录已暂停，请在转录提示中重试。' : finishing ? record.pendingChunks > 0 ? `正在处理尾段转录（${record.pendingChunks} 个音频包），纪要与重点速览将继续更新。` : record.capture==='sealed' ? '正在补传并转录尾段音频。' : summaryProgress : ended && failed ? '整理未完成，已保存的转录和重点仍可查看。' : record.pendingChunks > 0 ? '正在处理音频…' : recording ? '正在聆听' : '');
   const remembering=recording&&!progress;
   const quietStatus=remembering&&!repairing&&!ended;
   return <section className={`meeting-controls glass${finishing ? ' is-processing' : ''}${blocked ? ' is-blocked' : ''}`} aria-label="会议录音控制">
     <div className="meeting-controls-main">
-      <div className="capture-status"><span className={`record-indicator ${recording ? 'on' : ''}`}><Record size={22} weight="fill"/></span><div><b>{remembering?<><span className="sr-only">{title}</span><span className="capture-remembering" aria-hidden="true">{Array.from(title).map((letter,index)=><span key={index} className="capture-remembering-letter" style={{animationDelay:`${index*80}ms`}}>{letter}</span>)}</span></>:title}</b>{description && <small className={quietStatus?'sr-only':undefined} role="status" title={record.pendingChunks > 0 ? `${record.pendingChunks} 个音频包${audioFailed ? '等待重试' : '正在处理'}` : undefined}>{description}</small>}</div></div>
+      <div className="capture-status"><span className={`record-indicator ${recording ? 'on' : ''}`}><Record size={22} weight="fill"/></span><div><b>{remembering?recordingCaption:title}</b>{description && <small className={quietStatus?'sr-only':undefined} role="status" title={record.pendingChunks > 0 ? `${record.pendingChunks} 个音频包${audioFailed ? '等待重试' : '正在处理'}` : undefined}>{description}</small>}</div></div>
       {recording && <div className="meeting-source-strip"><CaptureSignals signals={signals}/></div>}
       <div className="capture-controls">{cancelImport && <Button variant="ghost" onClick={cancelImport}>停止导入</Button>}
         {phase === 'stopping' ? <Button disabled aria-live="polite"><Square size={16} weight="fill"/>正在收尾…</Button> : recording ? <><Button disabled={busy} variant="ghost" aria-label="音频来源" title="音频来源" onClick={sources}><Headphones size={17}/><span className="capture-action-label">音频来源</span></Button>{screenshots&&<Button disabled={busy||screenshots.picking} variant="ghost" aria-pressed={screenshots.active} aria-label={screenshots.active?'停止截屏':'会议画面'} onClick={screenshots.toggle}><Camera size={17}/><span className="capture-action-label">{screenshots.active?'停止截屏':'会议画面'}</span></Button>}<Button disabled={busy} aria-pressed={microphoneOn} aria-label={microphoneOn ? '关闭麦克风' : '开启麦克风'} title={microphoneOn ? '关闭麦克风' : '开启麦克风'} onClick={microphone}>{microphoneOn ? <MicrophoneSlash size={17}/> : <Microphone size={17}/>}<span className="capture-action-label">{microphoneOn ? '关闭麦克风' : '开启麦克风'}</span></Button><Button aria-label="暂停或结束会议" title="暂停 / 结束" disabled={busy} onClick={finish}><Square size={16} weight="fill"/><span className="capture-finish-label">暂停 / 结束</span></Button></> : ended ? <Button variant="primary" disabled={busy || !ready} onClick={quick}><Plus size={17}/>开启新会议</Button> : <>

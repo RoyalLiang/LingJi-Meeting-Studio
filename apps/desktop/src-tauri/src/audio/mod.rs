@@ -115,29 +115,61 @@ fn audio_host(system: bool) -> Result<cpal::Host, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn system_device(host: &cpal::Host) -> Result<cpal::Device, String> {
-    // Use the server's actual monitor source rather than guessing its name.
-    let output = host.default_output_device().ok_or("默认输出设备不可用")?;
-    let sink = output.id().map_err(|e| e.to_string())?;
+fn system_device(host: &cpal::Host, sink: &cpal::DeviceId) -> Result<cpal::Device, String> {
+    // Observe the same exact sink used to resolve the monitor. A second
+    // lookup during a route change could otherwise remember the wrong ID.
+    let monitor = lookup_monitor(sink.id().to_owned())?;
+    host.device_by_id(&cpal::DeviceId::new(cpal::HostId::PulseAudio, monitor))
+        .ok_or("默认输出的监视音源不可用；不会自动改用麦克风".into())
+}
+
+#[cfg(target_os = "linux")]
+fn lookup_monitor(sink: String) -> Result<String, String> {
+    use std::os::unix::net::UnixStream;
+    static LOOKUP: AtomicBool = AtomicBool::new(false);
+    if LOOKUP.swap(true, Ordering::AcqRel) {
+        return Err("上一次系统音频查询尚未退出，请稍后重试".into());
+    }
+    struct Pending;
+    impl Drop for Pending {
+        fn drop(&mut self) { LOOKUP.store(false, Ordering::Release); }
+    }
+    let pending = Pending;
     let (sender, receiver) = mpsc::sync_channel(1);
     let (cancel, registration) = futures::future::AbortHandle::new_pair();
-    std::thread::spawn(move || {
+    let current = Arc::new(Mutex::new(None::<UnixStream>));
+    let socket_slot = current.clone();
+    std::thread::Builder::new().name("lingji-pulse-lookup".into()).spawn(move || {
+        let _pending = pending;
         let result = (|| {
             let name = std::ffi::CString::new("Lingji system capture").unwrap();
-            let client = pulseaudio::Client::from_env(name).map_err(|e| e.to_string())?;
-            let sink = std::ffi::CString::new(sink.id()).map_err(|e| e.to_string())?;
+            // from_env performs a synchronous handshake before the future
+            // exists. Retain a shutdown handle to interrupt that phase too.
+            let path = pulseaudio::socket_path_from_env().ok_or("系统音频服务不可用")?;
+            let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok());
+            let socket = UnixStream::connect(path).map_err(|e| e.to_string())?;
+            let timeout = Some(Duration::from_secs(3));
+            socket.set_read_timeout(timeout).map_err(|e| e.to_string())?;
+            socket.set_write_timeout(timeout).map_err(|e| e.to_string())?;
+            *socket_slot.lock().unwrap() = Some(socket.try_clone().map_err(|e| e.to_string())?);
+            let client = pulseaudio::Client::new_unix(name, socket, cookie).map_err(|e| e.to_string())?;
+            let sink = std::ffi::CString::new(sink).map_err(|e| e.to_string())?;
             let request = futures::future::Abortable::new(client.sink_info_by_name(sink), registration);
             let info = futures::executor::block_on(request)
                 .map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
             info.monitor_source_name.ok_or("默认输出没有监视音源".to_string())?
                 .into_string().map_err(|e| e.to_string())
         })();
+        drop(_pending);
         let _ = sender.send(result);
-    });
-    let monitor = receiver.recv_timeout(Duration::from_secs(3))
-        .map_err(|e| { cancel.abort(); format!("查询系统音频超时或失败：{e}") })??;
-    host.device_by_id(&cpal::DeviceId::new(cpal::HostId::PulseAudio, monitor))
-        .ok_or("默认输出的监视音源不可用；不会自动改用麦克风".into())
+    }).map_err(|error| error.to_string())?;
+    receiver.recv_timeout(Duration::from_secs(3)).map_err(|e| {
+        cancel.abort();
+        if let Some(socket) = current.lock().unwrap().take() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        format!("查询系统音频超时或失败：{e}")
+    })?
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -345,12 +377,53 @@ where
         .map_err(|e| e.to_string())
 }
 
-fn send_packets(sender: &PacketQueue, packets: Vec<Vec<u8>>) -> Result<(), String> {
-    for packet in packets { sender.push(&packet)?; }
+trait PacketSink {
+    fn submit(&self, packet: Vec<u8>) -> Result<(), String>;
+}
+#[cfg(any(test, feature = "smoke-test"))]
+impl PacketSink for PacketQueue {
+    fn submit(&self, packet: Vec<u8>) -> Result<(), String> { self.push(&packet) }
+}
+impl PacketSink for SyncSender<Vec<u8>> {
+    fn submit(&self, packet: Vec<u8>) -> Result<(), String> {
+        self.send(packet).map_err(|_| "录音缓存写入线程已退出".into())
+    }
+}
+
+// The resampler and echo reference must keep moving together even if one
+// source is waiting on a slow fsync. Four encoded packets cost at most
+// 128,048 bytes. Only the processing thread can wait here, never the callback.
+fn with_packet_writer(
+    queue: &PacketQueue,
+    stop: &AtomicBool,
+    process: impl FnOnce(&SyncSender<Vec<u8>>) -> Result<(), String>,
+) -> Result<(), String> {
+    std::thread::scope(|scope| {
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(4);
+        let disk = std::thread::Builder::new().name("lingji-audio-disk".into())
+            .spawn_scoped(scope, move || {
+                for packet in receiver {
+                    if let Err(message) = queue.push(&packet) {
+                        stop.store(true, Ordering::Release);
+                        return Err(message);
+                    }
+                }
+                Ok(())
+            }).map_err(|e| format!("无法启动音频缓存线程：{e}"))?;
+        let result = process(&sender);
+        drop(sender);
+        // Publish the stop fence only after the final packet was synced.
+        disk.join().map_err(|_| "录音缓存线程意外中断")??;
+        result
+    })
+}
+
+fn send_packets(sender: &impl PacketSink, packets: Vec<Vec<u8>>) -> Result<(), String> {
+    for packet in packets { sender.submit(packet)?; }
     Ok(())
 }
 
-fn finish_capture(packets: &PacketQueue, mut pipeline: Pipeline, frames: Receiver<InputBlock>, discard: bool) -> Result<(), String> {
+fn finish_capture(packets: &impl PacketSink, mut pipeline: Pipeline, frames: Receiver<InputBlock>, discard: bool) -> Result<(), String> {
     if !discard {
         for data in frames.try_iter() { send_packets(packets, pipeline.push(&data)?)?; }
         send_packets(packets, pipeline.finish()?)?;
@@ -358,7 +431,7 @@ fn finish_capture(packets: &PacketQueue, mut pipeline: Pipeline, frames: Receive
     Ok(())
 }
 
-fn prepare_restart(sender: &PacketQueue, pipeline: &mut Pipeline, frames: Receiver<InputBlock>, attempts: usize) -> Result<(),String> {
+fn prepare_restart(sender: &impl PacketSink, pipeline: &mut Pipeline, frames: Receiver<InputBlock>, attempts: usize) -> Result<(),String> {
     for data in frames.try_iter() { send_packets(sender,pipeline.push(&data)?)?; }
     send_packets(sender,pipeline.flush()?)?;
     if attempts>=3 { return Err("音频设备连续切换失败，请重新选择设备".into()); }
@@ -426,7 +499,7 @@ impl Captures {
                             [v, v]
                         })
                         .collect();
-                    send_packets(&packets, pipe.push(&data)?)?;
+                    send_packets(packets.as_ref(), pipe.push(&data)?)?;
                     offset += 960;
                     frames += 1;
                     if frame_limit.is_none() { std::thread::sleep(Duration::from_millis(20)); }
@@ -437,7 +510,7 @@ impl Captures {
                     while !stop.load(Ordering::Acquire) { std::thread::sleep(Duration::from_millis(1)); }
                 }
                 if !discard.load(Ordering::Acquire) {
-                    send_packets(&packets, pipe.finish()?)?;
+                    send_packets(packets.as_ref(), pipe.finish()?)?;
                 }
                 Ok::<(), String>(())
             })();
@@ -490,7 +563,7 @@ impl Captures {
         let selected = selected.map(str::to_string);
         std::thread::spawn(move || {
             let _writer = packets.writer();
-            let result = (|| {
+            let result = with_packet_writer(&packets, &worker_stop, |output| {
                 let mut retained: Option<Pipeline> = None;
                 let mut announced = Some(ready.clone());
                 let mut restarts = 0;
@@ -521,7 +594,9 @@ impl Captures {
                 let device = if worker_kind == "display" {
                         #[cfg(target_os="macos")]
                         {if let Some(target)=application_target {let (device,tap,label)=applications::macos::Tap::open(&host,target)?;application=Some(tap);label_override=Some(label);Some(device)}else{Some(system_device(&host)?)}}
-                        #[cfg(not(target_os="macos"))]
+                        #[cfg(target_os="linux")]
+                        {Some(system_device(&host, sink.as_ref().ok_or("默认输出设备不可用")?)?)}
+                        #[cfg(not(any(target_os="macos",target_os="linux")))]
                         {Some(system_device(&host)?)}
                 } else if let Some(id) = selected_input {
                     let id = id.parse().map_err(|_| "音频设备标识无效")?;
@@ -589,7 +664,7 @@ impl Captures {
                     Err(message) => return Err(message),
                 };
                 let mut pipeline = if let Some(mut previous) = retained.take() {
-                    send_packets(&packets, previous.reconfigure(config.sample_rate(), config.channels() as usize)?)?;
+                    send_packets(output, previous.reconfigure(config.sample_rate(), config.channels() as usize)?)?;
                     previous
                 } else {
                     let pipe=Pipeline::new(config.sample_rate(), config.channels() as usize)?;
@@ -603,7 +678,7 @@ impl Captures {
                                 pipeline.set_processing(processing.lock().unwrap().take());
                                 let ready=pipeline.push(&data)?;
                                 captured_samples.store(pipeline.captured_samples(),Ordering::Release);
-                                send_packets(&packets,ready)?;
+                                send_packets(output,ready)?;
                             },
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -617,17 +692,17 @@ impl Captures {
                 drop(stream);
                 if rebuild.load(Ordering::Acquire) && !worker_stop.load(Ordering::Acquire) {
                     if stable_since.elapsed() >= Duration::from_secs(10) { restarts=0; }
-                    prepare_restart(&packets,&mut pipeline,frames,restarts)?;
+                    prepare_restart(output,&mut pipeline,frames,restarts)?;
                     restarts += 1;
                     stable_since=std::time::Instant::now();
                     retained=Some(pipeline);
                     std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
-                finish_capture(&packets, pipeline, frames, worker_discard.load(Ordering::Acquire))?;
+                finish_capture(output, pipeline, frames, worker_discard.load(Ordering::Acquire))?;
                 return Ok::<(), String>(());
                 }
-            })();
+            });
             worker_stop.store(true, Ordering::Release);
             if let Err(message) = result {
                 *worker_error.lock().unwrap() = Some(message.clone());
@@ -696,10 +771,23 @@ impl Captures {
             status.recording |= capturing;
             status.microphone_on |= capturing && session.kind == "microphone";
             sealed |= session.receiver.action() == "seal";
-            let produced = session.receiver.progress().0;
+            let produced = session.receiver.native_manifest().ok()?.sample_end;
             status.duration_ms = status.duration_ms.max(native_timeline_end(&descriptor["source"], produced));
+            let removed = session.native_purged.load(Ordering::Acquire);
+            purged |= removed;
+            if !capturing && !session.native_pending.load(Ordering::Acquire)
+                && (removed || session.receiver.action() == "seal") { continue; }
             match session.receiver.native_progress() {
-                Ok((manifest, receipt, rms, _)) => { purged |= receipt.purged; if !receipt.purged { status.pending_count += (manifest.last_sequence - receipt.watermark).max(0) as u64; } if capturing { status.rms = status.rms.max(rms as f64); } }
+                Ok((manifest, receipt, rms, _)) => {
+                    purged |= receipt.purged;
+                    if !receipt.purged {
+                        let outstanding = (manifest.last_sequence - receipt.watermark).max(0) as u64;
+                        // A PCM watermark does not confirm the stop manifest.
+                        let waiting_for_stop = !capturing && (!receipt.finished || receipt.error.is_some());
+                        status.pending_count += outstanding.max(u64::from(waiting_for_stop));
+                    }
+                    if capturing { status.rms = status.rms.max(rms as f64); }
+                }
                 Err(_) => status.pending_count += 1,
             }
         }
@@ -710,6 +798,15 @@ impl Captures {
         let descriptors = self.direct_sessions(); let mut failure = None;
         for value in descriptors.iter().filter(|value| value["recordId"] == record_id) {
             if let Err(error) = self.stop_direct(value["id"].as_str().ok_or("音频连接无效")?, action) { failure.get_or_insert(error); }
+        }
+        if failure.is_none() && action == "seal" {
+            // Keep disabled-source guards during pause and while any late
+            // preparation could still bind. A sealed record cannot resume.
+            let mut intents = self.intents.lock().unwrap();
+            let sessions = self.sessions.lock().unwrap();
+            if sessions.values().all(|s| s.native_bound.load(Ordering::Acquire) || s.stop.load(Ordering::Acquire)) {
+                intents.retain(|(record, _), _| record != record_id);
+            }
         }
         match failure { Some(error) => Err(error), None => Ok(()) }
     }
@@ -725,7 +822,7 @@ impl Captures {
         sessions.into_iter().filter_map(|session| {
             let binding = session.binding.lock().unwrap().clone()?;
             if binding.get("recordId").and_then(|value| value.as_str()) != Some(record_id) { return None; }
-            let samples=session.captured_samples.load(Ordering::Acquire).max(session.receiver.progress().0);
+            let samples=session.captured_samples.load(Ordering::Acquire).max(session.receiver.native_manifest().ok()?.sample_end);
             Some(native_timeline_end(&binding["source"], samples))
         }).max().unwrap_or(0)
     }
@@ -754,6 +851,7 @@ impl Captures {
         let session = self.sessions.lock().unwrap().get(id).cloned().ok_or("采集已结束")?;
         let (manifest, receipt, rms, quiet) = session.receiver.native_progress()?;
         session.native_pending.store(!(receipt.finished || receipt.purged), Ordering::Release);
+        session.native_purged.store(receipt.purged, Ordering::Release);
         let failure = session.error.lock().unwrap().clone();
         Ok(serde_json::json!({"sampleEnd": manifest.sample_end, "acknowledgedSampleEnd": receipt.sample_end, "bufferedBytes": if receipt.purged {0} else {(manifest.sample_end-receipt.sample_end)*2}, "rms":rms,"quietSeconds":quiet,"stopped":session.stop.load(Ordering::Acquire),"finished":receipt.finished,"error":receipt.error.or(failure)}))
     }
@@ -928,6 +1026,95 @@ mod tests {
             assert!(stop.load(Ordering::Acquire), "a warning must not restart a failed device");
             assert!(error.lock().unwrap().is_some());
         }
+    }
+
+    #[test]
+    fn disk_failure_stops_capture_and_preserves_published_packets() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = "d".repeat(64);
+        let directory = root.path().join(&lease);
+        std::fs::create_dir(&directory).unwrap();
+        let queue = PacketQueue::new().unwrap();
+        queue.bind_native(native_spool::NativeSpool::bind(root.path(), &lease).unwrap()).unwrap();
+        let stop = AtomicBool::new(false);
+        let failure = with_packet_writer(&queue, &stop, |output| {
+            let mut pipeline = Pipeline::new(16_000, 1)?;
+            let first = pipeline.push(&vec![0.3; 6400])?;
+            send_packets(output, first.clone())?;
+            send_packets(output, first) // Duplicate sequence, must not overwrite the first packet.
+        }).unwrap_err();
+        assert!(stop.load(Ordering::Acquire));
+        assert!(failure.contains("序号不连续"));
+        queue.close();
+        assert_eq!(queue.native_manifest().unwrap().sample_end, 6400);
+        assert!(directory.join("000000.pcm").is_file());
+    }
+
+    #[test]
+    fn dual_source_slow_disk_keeps_exact_pcm_and_stop_fences() {
+        use sha2::{Digest, Sha256};
+        use std::time::Instant;
+        std::thread::scope(|sources| {
+            for (rate, block, mic, delay) in [(48_000u32, 128usize, true, 4600), (96_000, 64, false, 2700)] {
+                sources.spawn(move || {
+                    let root = tempfile::tempdir().unwrap();
+                    let lease = "a".repeat(64);
+                    let directory = root.path().join(&lease);
+                    std::fs::create_dir(&directory).unwrap();
+                    let mut spool = native_spool::NativeSpool::bind(root.path(), &lease).unwrap();
+                    spool.first_sync_delay = Duration::from_millis(delay);
+                    let queue = PacketQueue::new().unwrap();
+                    queue.bind_native(spool).unwrap();
+                    let (input, frames) = device_input_queue(rate, 2);
+                    let stop = AtomicBool::new(false);
+                    let error = Mutex::new(None);
+                    let pipe = || {
+                        let pipeline = Pipeline::new(rate, 2).unwrap();
+                        if mic { pipeline.with_microphone_filter() } else { pipeline }
+                    };
+                    let signal: Vec<_> = (0..(rate as usize * 5 + 417))
+                        .flat_map(|n| [((n % 421) as f32 - 210.0) / 256.0; 2]).collect();
+                    let mut baseline = pipe();
+                    let mut expected = Vec::new();
+                    for data in signal.chunks(block * 2) { expected.extend(baseline.push(data).unwrap()); }
+                    expected.extend(baseline.finish().unwrap());
+                    let begin = Instant::now();
+                    std::thread::scope(|scope| {
+                        let source = &signal;
+                        let stop = &stop;
+                        let error = &error;
+                        scope.spawn(move || {
+                            for (index, samples) in source.chunks(block * 2).enumerate() {
+                                let due = Duration::from_secs_f64((index * block) as f64 / rate as f64);
+                                std::thread::sleep(due.saturating_sub(begin.elapsed()));
+                                queue_input(&input, samples, error, stop);
+                            }
+                        });
+                        let _guard = queue.writer();
+                        with_packet_writer(&queue, stop, |output| {
+                            let mut pipeline = pipe();
+                            for data in frames { send_packets(output, pipeline.push(&data)?)?; }
+                            send_packets(output, pipeline.finish()?)
+                        }).unwrap();
+                    });
+                    assert!(!stop.load(Ordering::Acquire), "{:?}", error.lock().unwrap());
+                    let elapsed = begin.elapsed();
+                    assert!(elapsed >= Duration::from_millis(delay));
+                    let mut count = 0u64;
+                    for (sequence, packet) in expected.iter().enumerate() {
+                        let file = std::fs::read(directory.join(format!("{sequence:06}.pcm"))).unwrap();
+                        assert_eq!(&file[..packet.len()], packet);
+                        assert_eq!(&file[packet.len()..], &Sha256::digest(packet)[..]);
+                        count += ((packet.len() - 12) / 2) as u64;
+                    }
+                    let fence: serde_json::Value = serde_json::from_slice(&std::fs::read(directory.join("stop.json")).unwrap()).unwrap();
+                    assert_eq!(fence["lastSequence"], expected.len() - 1);
+                    assert_eq!(fence["sampleEnd"], count);
+                    assert_eq!(count, (signal.len() / 2) as u64 * 16_000 / rate as u64);
+                    eprintln!("rate={rate} block={block} sync_delay_ms={delay} samples={count} packets={} elapsed_ms={}", expected.len(), elapsed.as_millis());
+                });
+            }
+        });
     }
 
     #[test]
@@ -1162,6 +1349,8 @@ mod tests {
         let status=captures.native_status().unwrap();assert!(status.paused);assert!(!status.can_resume);assert!(status.pending_count>0);
         for (index,((_,lease,directory),manifest)) in bindings.iter().zip(&manifests).enumerate() {
             assert!(manifest["sampleEnd"].as_u64().unwrap()>0);
+            std::fs::write(directory.join("receipt.json"),serde_json::json!({"schema":1,"leaseId":lease,"watermark":manifest["lastSequence"],"sampleEnd":manifest["sampleEnd"],"finished":false,"error":null}).to_string()).unwrap();
+            assert!(!captures.native_status().unwrap().can_resume, "data ACKs alone must not release the pause barrier");
             std::fs::write(directory.join("receipt.json"),serde_json::json!({"schema":1,"leaseId":lease,"watermark":manifest["lastSequence"],"sampleEnd":manifest["sampleEnd"],"finished":true,"error":null}).to_string()).unwrap();
             let status=captures.native_status().unwrap();assert!(status.paused);assert_eq!(status.can_resume,index==bindings.len()-1);
         }

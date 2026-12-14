@@ -76,8 +76,15 @@ export async function processSpeakerSources(repo,candidate,config,createStream=c
       }
       await entry.previewWork;
       await speech({preview:{value:entry.client.state.preview,runtime:entry.client.state.runtime||{}}});
-      const turns=entry.client.state.latest;entry.client.state.latest=null;
-      if(turns?.length){await repo.change(candidate.id,r=>commitSpeakerTurns(r,source.id,entry.fence,turns,entry.generation), {returnRecord:false});telemetry.event('asr.confirmed',{recordId:candidate.id,sourceId:source.id,durationMs:entry.client.state.runtime?.firstConfirmedMs});}
+      // The final socket frame may arrive while the preceding transaction
+      // commits. Drain that tail before marking the source complete.
+      do {
+        const turns = entry.client.state.latest;
+        if (!turns?.length) break;
+        entry.client.state.latest = null;
+        await repo.change(candidate.id, r => commitSpeakerTurns(r, source.id, entry.fence, turns, entry.generation), {returnRecord:false});
+        telemetry.event('asr.confirmed',{recordId:candidate.id,sourceId:source.id,durationMs:entry.client.state.runtime?.firstConfirmedMs});
+      } while (entry.client.state.complete && entry.client.state.latest?.length);
       if(entry.client.state.error)throw entry.client.state.error;
       if(entry.client.state.complete){
         let finished=false;await repo.change(candidate.id,r=>{finished=finishSpeakerSource(r,source.id,entry.fence,entry.generation);}, {returnRecord:false});

@@ -17,8 +17,26 @@ export async function createAudioArchive({root,db,pool,header}) {
   const handles=new Map();
   const offsets=new Map();
   const versionQuery=db?.prepare('PRAGMA data_version');
-  let version;
+  let version, pending;
+  function lookupPostgres(object) {
+    // Playback prefetches four objects and waveform reads up to eight. Share one
+    // indexed query per event-loop turn without caching rows past a later purge.
+    if (!pending) {
+      const keys = new Set();
+      const result = new Promise(resolve => setImmediate(resolve)).then(async () => {
+        if (pending?.keys === keys) pending = undefined;
+        const batch = await rows('SELECT object,archive,byte_offset,byte_length FROM record_audio_archive_offsets WHERE object=ANY($1::text[])', [[...keys]]);
+        return new Map(batch.map(row => [row.object, row]));
+      });
+      pending = {keys, result};
+    }
+    const {keys, result} = pending;
+    keys.add(object);
+    if (keys.size >= 128) pending = undefined;
+    return result.then(batch => batch.get(object));
+  }
   async function lookup(object){
+    if (pool) return lookupPostgres(object);
     if(versionQuery){
       const current=versionQuery.get().data_version;
       if(current!==version){offsets.clear();version=current;}
@@ -38,7 +56,8 @@ export async function createAudioArchive({root,db,pool,header}) {
     async read(object) {
       const row=await lookup(object);
       if(!row)return null;
-   requireThat(/^[a-f0-9-]{36}\/archive-[a-f0-9-]{36}\.pcm(?:\.pack)?$/.test(row.archive),'audio_object_corrupt',500);
+      requireThat(/^[a-f0-9-]{36}\/archive-[a-f0-9-]{36}\.pcm(?:\.pack)?$/.test(row.archive) &&
+        row.archive.startsWith(object.split('/')[0] + '/'), 'audio_object_corrupt', 500);
       requireThat(Number.isSafeInteger(Number(row.byte_offset))&&Number(row.byte_offset)>=0&&Number.isSafeInteger(Number(row.byte_length))&&Number(row.byte_length)>0&&Number(row.byte_length)<=32*1024*1024,'audio_object_corrupt',500);
       let entry=handles.get(row.archive);
       if(!entry){entry={file:open(join(root,'audio',row.archive),'r'),readers:0,retired:false};
@@ -78,7 +97,26 @@ export async function createAudioArchive({root,db,pool,header}) {
             if(client)await client.query('BEGIN');else db.exec('BEGIN IMMEDIATE');
             const raw=client?(await client.query('SELECT data FROM record_aggregates WHERE id=$1 FOR UPDATE',[record.id])).rows[0]?.data:header(JSON.parse(db.prepare('SELECT data FROM aggregates WHERE id=?').get(record.id)?.data||'null'));
             requireThat(raw&&!raw.deleted&&raw.retainAudio&&raw.capture==='completed'&&raw.generation===record.generation,'audio_archive_stale',409);
-            for(const chunk of offsets){const args=[chunk.object,record.id,chunk.sourceId,chunk.epoch,chunk.sequence,archive,chunk.byteOffset,chunk.byteLength];if(client)await client.query('INSERT INTO record_audio_archive_offsets VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(object) DO NOTHING',args);else db.prepare('INSERT OR IGNORE INTO record_audio_archive_offsets VALUES(?,?,?,?,?,?,?,?)').run(...args);}
+            if (client) {
+              // Each packed file belongs to one source and epoch. Keep the
+              // existing transaction and conflict handling, with bounded binds.
+              for (let i = 0; i < offsets.length; i += 256) {
+                const page = offsets.slice(i, i + 256);
+                await client.query(`INSERT INTO record_audio_archive_offsets
+                  (object,record_id,source_id,epoch,sequence,archive,byte_offset,byte_length)
+                  SELECT object,$1,$2,$3,sequence,$4,byte_offset,byte_length
+                  FROM unnest($5::text[],$6::integer[],$7::bigint[],$8::integer[])
+                  AS items(object,sequence,byte_offset,byte_length)
+                  ON CONFLICT(object) DO NOTHING`, [
+                  record.id, page[0].sourceId, page[0].epoch, archive,
+                  page.map(c => c.object), page.map(c => c.sequence), page.map(c => c.byteOffset), page.map(c => c.byteLength),
+                ]);
+              }
+            } else {
+              const insert = db.prepare('INSERT OR IGNORE INTO record_audio_archive_offsets VALUES(?,?,?,?,?,?,?,?)');
+              for (const chunk of offsets) insert.run(chunk.object, record.id, chunk.sourceId, chunk.epoch,
+                chunk.sequence, archive, chunk.byteOffset, chunk.byteLength);
+            }
             if(client)await client.query('COMMIT');else db.exec('COMMIT');installed=true;
           }catch(error){try{if(client)await client.query('ROLLBACK');else db.exec('ROLLBACK');}catch{/* Commit may have reached the database before the connection failed. */}throw error;}finally{client?.release();}
           // Old hash references remain valid through the committed offset table.

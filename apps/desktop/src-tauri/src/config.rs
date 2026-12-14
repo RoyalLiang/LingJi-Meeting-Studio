@@ -202,12 +202,21 @@ mod tests {
     }
     #[test]
     fn fresh_profile_skips_occupied_port_but_registered_origin_stays_fixed() {
-        let root=tempfile::tempdir().unwrap();let api="https://fresh-profile.test";
-        let hash=Sha256::digest(api.as_bytes());let initial=49_152+u16::from_le_bytes([hash[0],hash[1]])%16_384;
-        let occupied=TcpListener::bind(("127.0.0.1",initial));
-        let first=bind(root.path(),api).unwrap();assert_ne!(first.listener.local_addr().unwrap().port(),initial);
-        let selected=first.listener.local_addr().unwrap().port();drop(first);
-        let _blocker=TcpListener::bind(("127.0.0.1",selected)).unwrap();assert!(bind(root.path(),api).is_err());drop(occupied);
+        let root = tempfile::tempdir().unwrap();
+        let (api, occupied) = (0..128).find_map(|i| {
+            let api = format!("https://fresh-profile-{i}.test");
+            let hash = Sha256::digest(api.as_bytes());
+            let initial = 49_152 + u16::from_le_bytes([hash[0], hash[1]]) % 16_384;
+            TcpListener::bind(("127.0.0.1", initial)).ok().map(|listener| (api, listener))
+        }).expect("reserve a fresh profile's initial port");
+        let first = bind(root.path(), &api).unwrap();
+        assert_ne!(first.listener.local_addr().unwrap(), occupied.local_addr().unwrap());
+
+        // Keep the registered port occupied throughout, without racing another bind.
+        let _blocker = first.listener;
+        drop(first._lock);
+        let lock = acquire_lock(root.path()).unwrap();
+        assert!(bind_with_lock(root.path(), &api, lock).is_err());
     }
 
 }

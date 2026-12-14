@@ -1,3 +1,4 @@
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { requireThat } from '../../../packages/records/src/record.mjs';
 
 const textFields = new Set(['title','heading','text','summary','speaker','owner','due','label','name','definition','description','columns','cells','quote','valueText','unit']);
@@ -48,6 +49,25 @@ export function searchGrams(query) {
   return [...new Set([...chars.slice(0,-2).map((_,i)=>chars.slice(i,i+3).join('')), ...cjkSearchTokens(query).split(' ').filter(Boolean)])];
 }
 
+// Reduce repeated text before a full GIN rebuild. Only the new body is
+// indexed. A bounded set keeps high-entropy documents on the SQL path.
+async function compactGrams(text) {
+  const grams = new Set();
+  let previous = '', pair = '', count = 0;
+  for (const char of text) {
+    if (pair) grams.add(pair + char);
+    if (previous) {
+      pair = previous + char;
+      grams.add(pair);
+    }
+    previous = char;
+    count++;
+    if ((count === 4096 && grams.size > count) || grams.size > 65536) return null;
+    if (count % 16384 === 0) await yieldToIO();
+  }
+  return JSON.stringify([...grams]);
+}
+
 export async function createRecordSearch({ db, pool }) {
   if (db) db.function('lingji_cjk_tokens', {deterministic:true}, text=>cjkSearchTokens(text || ''));
   if (pool) {
@@ -88,7 +108,12 @@ export async function createRecordSearch({ db, pool }) {
       if (deleted) db.prepare('DELETE FROM record_search_cjk WHERE rowid=?').run(row.rowid);
       else db.prepare('INSERT OR REPLACE INTO record_search_cjk(rowid,search) VALUES(?,?)').run(row.rowid,cjkSearchTokens(text));
     },
-    async writePg(client, id, list) {
+    async writePg(client, id, list, before) {
+      // The old public snapshot is only a hint to avoid doing this work for
+      // a pure append. The durable projection remains authoritative below.
+      const compact = list.search.length >= 16384 &&
+        (!before || !list.searchBody.startsWith(recordSearchBody(before)))
+        ? await compactGrams(list.search) : null;
       // The aggregate is locked by the caller. Keep the transcript in a row:
       // a parameter to the immutable tokenizer can be folded at plan time,
       // even when the digest matches. Skip identical list projections.
@@ -103,6 +128,8 @@ export async function createRecordSearch({ db, pool }) {
         )
         INSERT INTO record_list_projection(id,data,grams,search_digest)
         SELECT $1,data,CASE
+          WHEN $3::jsonb IS NOT NULL THEN ARRAY(
+            SELECT DISTINCT gram FROM jsonb_array_elements_text($3::jsonb) AS items(gram) ORDER BY gram)
           WHEN grams IS NULL OR digest IS DISTINCT FROM 'v4:'||md5(prior)
             THEN lingji_record_search_grams_v1(body)
           WHEN body=prior THEN grams
@@ -113,18 +140,21 @@ export async function createRecordSearch({ db, pool }) {
           ELSE lingji_record_search_grams_v1(body)
         END,'v4:'||md5(body) FROM changes
         ON CONFLICT(id) DO UPDATE SET data=excluded.data, grams=excluded.grams, search_digest=excluded.search_digest`,
-      [id, JSON.stringify(list)]);
+      [id, JSON.stringify(list), compact]);
     },
     async list(owner, scope = 'all', query = '') {
       requireThat(typeof query === 'string' && query.length <= 200 && !query.includes('\0'), 'invalid_search_query', 400);
-      query = foldSearchText(query).trim(); const now = new Date().toISOString(), indexed = (Array.from(query).length >= 3 || isCjkPair(query));
+      query = foldSearchText(query).trim(); const now = new Date().toISOString(), length = Array.from(query).length;
+      // PostgreSQL stores all adjacent pairs. SQLite's extra FTS table only
+      // contains CJK pairs. Always verify literal matches after GIN filtering.
+      const indexed = length >= 3 || (pool ? length === 2 : isCjkPair(query));
       let rows;
       if (pool) {
         const filter = indexed ? ' AND p.grams @> $5::TEXT[]' : '';
         const match = query ? "AND strpos(p.data->>'search',$4)>0" : '';
         const snippet = query ? "substring(COALESCE(p.data->>'searchBody',p.data->>'search') FROM GREATEST(1,strpos(p.data->>'search',$4)-60) FOR GREATEST(220,length($4)+120))" : 'NULL';
         const rank = query ? "CASE WHEN strpos(lower(p.data->'summary'->>'title'),$4)>0 THEN 0 ELSE 1 END,(length(p.data->>'search')-length(replace(p.data->>'search',$4,'')))::float8/GREATEST(length(p.data->>'search'),1) DESC," : '';
-        rows = (await pool.query(`SELECT (p.data->'summary')||jsonb_build_object('seconds',COALESCE(a.duration_ms/1000.0,(p.data->'summary'->>'seconds')::float8),'updatedAt',COALESCE(NULLIF(a.updated_at,''),p.data->'summary'->>'updatedAt'),'transcription',COALESCE(a.transcription,p.data->'summary'->>'transcription')) AS data,${snippet} AS snippet FROM record_list_projection p LEFT JOIN record_audio_stats a ON a.record_id=p.id WHERE p.data->>'owner'=$1 AND p.data->>'deleted'='false' AND p.data->>'deleteAt'>$2 AND ($3='all' OR ($3='inbox' AND p.data->'summary'->>'workspaceId' IS NULL) OR p.data->'summary'->>'workspaceId'=$3) ${match}${filter} ORDER BY ${rank}p.data->'summary'->>'createdAt' DESC,p.id DESC LIMIT 200`, [owner,now,scope,...(query ? [query] : []),...(indexed ? [searchGrams(query)] : [])])).rows;
+        rows = (await pool.query(`SELECT (p.data->'summary')||jsonb_build_object('seconds',COALESCE(a.duration_ms/1000.0,(p.data->'summary'->>'seconds')::float8),'updatedAt',COALESCE(NULLIF(a.updated_at,''),p.data->'summary'->>'updatedAt'),'transcription',COALESCE(a.transcription,p.data->'summary'->>'transcription')) AS data,${snippet} AS snippet FROM record_list_projection p LEFT JOIN record_audio_stats a ON a.record_id=p.id WHERE p.data->>'owner'=$1 AND p.data->>'deleted'='false' AND p.data->>'deleteAt'>$2 AND ($3='all' OR ($3='inbox' AND p.data->'summary'->>'workspaceId' IS NULL) OR p.data->'summary'->>'workspaceId'=$3) ${match}${filter} ORDER BY ${rank}p.data->'summary'->>'createdAt' DESC,p.id DESC LIMIT 200`, [owner,now,scope,...(query ? [query] : []),...(indexed ? [length === 2 ? [query] : searchGrams(query)] : [])])).rows;
       } else {
         const searchTable=isCjkPair(query)?'record_search_cjk':'record_search';
         const from = indexed ? `${searchTable} JOIN record_list_projection p ON p.rowid=${searchTable}.rowid` : 'record_list_projection p';

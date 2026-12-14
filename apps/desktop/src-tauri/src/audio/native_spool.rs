@@ -74,7 +74,14 @@ struct State {
 pub struct NativeSpool {
     directory: PathBuf,
     lease: String,
+    // Serialize producers and stop/cancel while keeping status readers off
+    // the file flush path. The state lock protects the atomic publication.
+    writes: Mutex<()>,
     state: Mutex<State>,
+    #[cfg(test)]
+    pub(super) first_sync_delay: std::time::Duration,
+    #[cfg(test)]
+    pub(super) stop_sync_delay: std::time::Duration,
 }
 impl NativeSpool {
     pub fn bind(root: &Path, lease: &str) -> Result<Self, String> {
@@ -117,6 +124,11 @@ impl NativeSpool {
         Ok(Self {
             directory,
             lease: lease.into(),
+            writes: Mutex::new(()),
+            #[cfg(test)]
+            first_sync_delay: std::time::Duration::ZERO,
+            #[cfg(test)]
+            stop_sync_delay: std::time::Duration::ZERO,
             state: Mutex::new(State {
                 manifest: Manifest {
                     last_sequence: -1,
@@ -128,7 +140,10 @@ impl NativeSpool {
             }),
         })
     }
-    pub fn cancel_writes(&self) { self.state.lock().unwrap().closed = true; }
+    pub fn cancel_writes(&self) {
+        let _writer = self.writes.lock().unwrap();
+        self.state.lock().unwrap().closed = true;
+    }
 
     pub fn push(&self, packet: &[u8]) -> Result<(), String> {
         if packet.len() < 14 || packet.len() > MAX_PACKET {
@@ -143,7 +158,8 @@ impl NativeSpool {
         {
             return Err("原生音频包时序无效".into());
         }
-        let mut state = self.state.lock().unwrap();
+        let _writer = self.writes.lock().unwrap();
+        let state = self.state.lock().unwrap();
         if state.closed
             || sequence as i64 != state.manifest.last_sequence + 1
             || offset as u64 != state.manifest.sample_end
@@ -161,6 +177,7 @@ impl NativeSpool {
         {
             return Err("本机录音缓存空间不足，采集已停止，已保存片段仍保留".into());
         }
+        drop(state);
         let mut temporary = tempfile::Builder::new()
             .prefix(".pcm-")
             .tempfile_in(&self.directory)
@@ -168,8 +185,11 @@ impl NativeSpool {
         temporary
             .write_all(packet)
             .and_then(|_| temporary.write_all(&Sha256::digest(packet)))
-            .and_then(|_| temporary.as_file().sync_all())
             .map_err(failure)?;
+        #[cfg(test)]
+        if sequence == 0 { std::thread::sleep(self.first_sync_delay); }
+        temporary.as_file().sync_all().map_err(failure)?;
+        let mut state = self.state.lock().unwrap();
         let _published = temporary
             .persist_noclobber(self.directory.join(format!("{sequence:06}.pcm")))
             .map_err(failure)?;
@@ -192,6 +212,7 @@ impl NativeSpool {
         } else {
             0.0
         };
+        drop(state);
         #[cfg(not(unix))]
         _published.sync_all().map_err(failure)?;
         sync_directory(&self.directory)
@@ -260,8 +281,8 @@ impl NativeSpool {
     }
     pub fn control(&self, action: &str) -> Result<(), String> {
         if !["pause", "seal"].contains(&action) { return Err("未知录音停止方式".into()); }
-        let state = self.state.lock().unwrap();
-        if !state.closed { return Err("请先保存录音尾部".into()); }
+        let _writer = self.writes.lock().unwrap();
+        if !self.state.lock().unwrap().closed { return Err("请先保存录音尾部".into()); }
         let path = self.directory.join("control.json");
         if path.exists() {
             let mut bytes = Vec::new(); File::open(&path).map_err(failure)?.take(2049).read_to_end(&mut bytes).map_err(failure)?;
@@ -279,12 +300,15 @@ impl NativeSpool {
         if !["source", "pause", "seal"].contains(&action) {
             return Err("未知录音停止方式".into());
         }
+        let _writer = self.writes.lock().unwrap();
         let mut state = self.state.lock().unwrap();
         state.closed = true;
+        let manifest = state.manifest.clone();
+        drop(state);
         let bytes = serde_json::to_vec(&Stop {
             schema: 1,
-            last_sequence: state.manifest.last_sequence,
-            sample_end: state.manifest.sample_end,
+            last_sequence: manifest.last_sequence,
+            sample_end: manifest.sample_end,
             action,
         })
         .map_err(failure)?;
@@ -298,10 +322,10 @@ impl NativeSpool {
                 .prefix(".stop-")
                 .tempfile_in(&self.directory)
                 .map_err(failure)?;
-            temporary
-                .write_all(&bytes)
-                .and_then(|_| temporary.as_file().sync_all())
-                .map_err(failure)?;
+            temporary.write_all(&bytes).map_err(failure)?;
+            #[cfg(test)]
+            std::thread::sleep(self.stop_sync_delay);
+            temporary.as_file().sync_all().map_err(failure)?;
             temporary.persist_noclobber(&path).map_err(failure)?;
         }
         // Flush the published handle too: Windows cannot fsync a directory.
@@ -312,7 +336,7 @@ impl NativeSpool {
             .and_then(|file| file.sync_all())
             .map_err(failure)?;
         sync_directory(&self.directory)?;
-        Ok(state.manifest.clone())
+        Ok(manifest)
     }
 }
 

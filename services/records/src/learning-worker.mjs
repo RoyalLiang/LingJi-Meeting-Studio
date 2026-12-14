@@ -7,6 +7,7 @@ import {
   queueLearningReview,
   learningFingerprint,
   learningServiceTarget,
+  validLearningServiceTarget,
 } from "../../../packages/records/src/learning.mjs";
 import { emit, requireThat } from "../../../packages/records/src/record.mjs";
 import {
@@ -18,6 +19,7 @@ import {
   readLines,
   roundDirectory,
 } from "../../../scripts/alpha-learning/review-store.mjs";
+import { retryLearningCleanup, learningSourceDigest } from "../../../scripts/alpha-learning/run.mjs";
 import { learningServiceFor } from './learning-service.mjs';
 import { readConfig } from './config.mjs';
 const repoRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -92,7 +94,7 @@ export async function purgeLearningRecord(repo,record) {
       for(const entry of await readdir(dir,{withFileTypes:true})){
         const path=join(dir,entry.name);
         if(entry.isDirectory()&&/^(?:rounds|r\d{3,6}|intake-r\d{3,6}|asr-r\d{3,6}|prelabel|dataset)$/.test(entry.name))await removePrepared(path);
-        else if(entry.isFile()&&/^(?:(?:manifest|records|registry|round-report|round|runtime-manifest|split-map)\.json|(?:adapter-predictions|annotation-results|asr-candidates|base-predictions|candidates|review-history|reviews-input|reviews|teacher|cases|train|dev|test|weak-test|review|label-audit|effective-reviews|asr-supervision)\.jsonl|bridge\.log)$/.test(entry.name))await rm(path,{force:true});
+        else if(entry.isFile()&&/^(?:(?:manifest|records|registry|round-report|round|runtime-manifest|split-map|split-r\d{3,6})\.json|(?:adapter-predictions|annotation-results|asr-candidates|base-predictions|candidates|review-history|reviews-input|reviews|teacher|cases|train|dev|test|weak-test|review|label-audit|effective-reviews|asr-supervision)\.jsonl|bridge\.log)$/.test(entry.name))await rm(path,{force:true});
       }
     };
     await removePrepared(local);
@@ -250,6 +252,7 @@ export async function processLearningRecord(repo, id, providers = {}) {
     });
     return true;
   } catch (error) {
+    if(!providers.learningPreparation)queueCleanup(repo);
     await repo.change(id, (record) => {
       if (
         !current(record, claim.fingerprint) ||
@@ -555,6 +558,8 @@ export async function processLearningTraining(repo, owner, providers = {}) {
     await writeJson(join(inputBundle, "manifest.json"), {
       schema: "alpha-human-approved-v1",
       planHash: claim.planHash,
+      approvedSourceCount: corpus.records.length,
+      approvedSourceDigest: learningSourceDigest(corpus.records),
     });
     await writeJson(
       join(inputBundle, "split-map.json"),
@@ -598,6 +603,7 @@ export async function processLearningTraining(repo, owner, providers = {}) {
       delete state.lease;
     });
   } catch (error) {
+    if(!providers.learningTraining)queueCleanup(repo);
     await repo.change(id, (state) => {
       if (state.fence !== claim.fence) return;
       state.status = "failed";
@@ -614,8 +620,83 @@ export async function processLearningTraining(repo, owner, providers = {}) {
     }
   }
 }
-export async function runLearningCycle(repo, providers = {}) {
+// Run once on startup, then only after a failed attempt. Do not hold the
+// audio lane or depend on another training job arriving to retry cleanup.
+const cleanupSchedules=new WeakMap();
+const cleanupTargets=new WeakMap();
+const changedTarget=(repo,target)=>{
+  const previous=cleanupTargets.get(repo);
+  return !previous||previous.host!==target.host||previous.remoteBase!==target.remoteBase;
+};
+// An idle lane can compare the settings it already read without touching
+// the database, scanning workspaces or opening an SSH connection.
+export function checkLearningCleanup(repo,config){
+  return repo.backend==="sqlite"&&(
+    changedTarget(repo,learningServiceTarget(config))||learningCleanupDue(repo)<=Date.now()
+  );
+}
+export const learningCleanupDue=repo=>cleanupSchedules.get(repo)?.due??Infinity;
+function queueCleanup(repo, attempts=0) {
+  const delay=Math.min(3600000,60000*2**Math.min(attempts,6));
+  cleanupSchedules.set(repo,{due:Date.now()+delay,attempts:attempts+1});
+}
+async function directories(path,pattern) {
+  try{
+    if(!(await lstat(path)).isDirectory())return [];
+    return (await readdir(path,{withFileTypes:true})).filter(entry=>entry.isDirectory()&&pattern.test(entry.name));
+  }catch(error){if(error.code==="ENOENT")return [];throw error;}
+}
+const cleanupCursors=new WeakMap();
+export async function recoverLearningCleanup(repo,target,executeCommand) {
+  const result={completed:0,failed:0};
+  if(!validLearningServiceTarget(target))return result;
+  const candidates=[];
+  for(const [folder,pattern] of [["learning",/^[a-f0-9-]{36}$/],["learning-training",/^[a-f0-9]{64}$/]]){
+    const base=join(repo.root,folder);
+    for(const {name} of await directories(base,pattern)){
+      const workspace=join(base,name);
+      for(const entry of await directories(join(workspace,"rounds"),/^r\d{3,6}$/))
+        candidates.push({workspace,round:entry.name});
+    }
+  }
+  // Rotate past a blocked receipt. Missing markers on one round must not
+  // prevent a later meeting's cleanup. Bound each pass on an offline host.
+  const start=cleanupCursors.get(repo)||0;
+  for(let n=0;n<candidates.length;n++){
+    const index=(start+n)%candidates.length;
+    try{
+      const onBusy=()=>{result.busy=true;};
+      if(await retryLearningCleanup({...candidates[index],...target,executeCommand,onBusy}))result.completed++;
+    }catch{result.failed++;}
+    if(result.completed===4 || result.failed){
+      cleanupCursors.set(repo,index+1);
+      return result;
+    }
+  }
+  cleanupCursors.delete(repo);
+  return result;
+}
+
+export async function runLearningCycle(repo, providers = {}, config) {
   if(repo.backend!=='sqlite' && !providers.learningPreparation)return;
+  if(!providers.learningPreparation){
+    config??=await readConfig(repo.root,process.env,{cache:true});
+    const target=learningServiceTarget(config);
+    if(changedTarget(repo,target)){
+      if(cleanupTargets.has(repo))learningServiceFor(repo).invalidate();
+      cleanupTargets.set(repo,target);
+      cleanupSchedules.delete(repo);
+      cleanupCursors.delete(repo);
+    }
+  }
+  if(!providers.learningPreparation && (cleanupSchedules.get(repo)?.due??0)<=Date.now()){
+    const attempts=cleanupSchedules.get(repo)?.attempts||0;
+    queueCleanup(repo,attempts);
+    const result=await recoverLearningCleanup(repo,cleanupTargets.get(repo),providers.learningCleanupCommand);
+    if(result.failed)console.warn("[learning] remote cleanup pending, retry scheduled");
+    else if(result.completed===4 || result.busy)queueCleanup(repo);
+    else cleanupSchedules.set(repo,{due:Infinity,attempts:0});
+  }
   if (!providers.learningPreparation && !(await learningServiceFor(repo).check()).available) {
     for(const job of await repo.listDueJobs("learning-training")){
       if(job.status==="running" && job.attempts>=3)

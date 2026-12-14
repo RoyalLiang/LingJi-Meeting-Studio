@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { createSecretStore } from './integrations/secret-store.mjs';
 import https from 'node:https';
+import dns from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
@@ -25,6 +26,11 @@ const file = root => join(root, 'network-proxy.json');
 const scope = value => JSON.stringify(['network-proxy',value.url,value.username]);
 const resetPools = new Map();
 const addressHost = host => isIP(host) === 6 ? '[' + host + ']' : host;
+export function publicAddress(value) {
+  if(isIP(value)===4){const [a,b,c]=value.split('.').map(Number);return a>0&&a<224&&a!==10&&a!==127&&!(a===100&&b>=64&&b<=127)&&!(a===169&&b===254)&&!(a===172&&b>=16&&b<=31)&&!(a===192&&(b===168||b===0||b===88&&c===99))&&!(a===198&&(b===18||b===19||b===51&&c===100))&&!(a===203&&b===0&&c===113);}
+  if(isIP(value)===6){const [a,b]=value.toLowerCase().split(':');return /^[23][0-9a-f]{3}$/.test(a)&&a!=='2002'&&!(a==='2001'&&(parseInt(b||'0',16)<0x200||parseInt(b||'0',16)===0xdb8));}
+  return false;
+}
 const localAddresses = new BlockList();
 localAddresses.addSubnet('127.0.0.0', 8, 'ipv4');
 localAddresses.addAddress('::1', 'ipv6');
@@ -193,7 +199,7 @@ function proxyFailure(error) {
   return new DomainError(Object.hasOwn(reasons,code)?reasons[code]:'proxy_connection_failed',502);
 }
 // Always select the CONNECT agent; native updater tunnels carry their own TLS.
-async function tunnel(agent, target, secureEndpoint, routes) {
+async function tunnel(agent, target, secureEndpoint, routes, native = false) {
   const url = new URL(target), req = new EventEmitter();
   let raw;
   req.destroy = () => raw?.destroy();
@@ -210,7 +216,7 @@ async function tunnel(agent, target, secureEndpoint, routes) {
       const route = kind === 'DIRECT' ? '' : ({ PROXY: 'http', HTTP: 'http', HTTPS: 'https', SOCKS: 'socks5h', SOCKS5: 'socks5h', SOCKS4: 'socks4a' })[kind];
       if (route === undefined) continue;
       const next = new ApplicationProxyAgent({ agent: false, getProxyForUrl: () => route ? `${route}://${address}` : '' });
-      try { const socket = await tunnel(next, target, secureEndpoint); socket.once('close', () => next.destroy()); return socket; } catch { next.destroy(); /* PAC explicitly defines failover order. */ }
+      try { const socket = await tunnel(next, target, secureEndpoint, undefined, native); socket.once('close', () => next.destroy()); return socket; } catch { next.destroy(); /* PAC explicitly defines failover order. */ }
     }
     throw new Error('proxy_connection_failed');
   }
@@ -227,7 +233,19 @@ async function tunnel(agent, target, secureEndpoint, routes) {
     } catch (error) { connection.destroy(); throw error; }
     finally { clearTimeout(timeout); }
   }
-  return new Promise((resolve, reject) => buildConnector({})( { hostname: options.host, port: String(options.port), protocol: secureEndpoint ? 'https:' : 'http:', servername: options.servername }, (error, socket) => error ? reject(error) : resolve(socket)));
+  // Proxy routes resolve the name at their configured gateway. On a direct
+  // native connection pin a checked address instead of resolving twice.
+  const hostname = options.host;
+  let lookup;
+  if (native) {
+    const addresses = await dns.lookup(hostname, { all: true });
+    requireThat(addresses.length && addresses.every(item => publicAddress(item.address)), 'invalid_proxy_target', 400);
+    lookup = (_name, options, done) => {
+      if (options.all) done(null, addresses);
+      else done(null, addresses[0].address, addresses[0].family);
+    };
+  }
+  return new Promise((resolve, reject) => buildConnector(lookup ? {lookup, autoSelectFamily:true} : {})({ hostname, port: String(options.port), protocol: secureEndpoint ? 'https:' : 'http:', servername: options.servername }, (error, socket) => error ? reject(error) : resolve(socket)));
 }
 
 export function createProxyDispatcher(resolveProxy) {
@@ -357,7 +375,7 @@ export function installNetworkProxy(root) {
           const target = new URL('https://' + request.url);
           requireThat(!loopback(target.hostname) && !isIP(target.hostname.replace(/^\[|\]$/g,'')) && target.hostname.includes('.') &&
             !target.hostname.endsWith('.local') && Number(target.port || 443) > 0 && !target.username && !target.password && request.url === target.host + (target.port ? '' : ':443'), 'invalid_proxy_target', 400);
-          const upstream = await tunnel(agent, target.href, false);
+          const upstream = await tunnel(agent, target.href, false, undefined, true);
           if (socket.destroyed) { upstream.destroy(); return; }
           sockets.add(upstream); upstream.once('close', () => sockets.delete(upstream)); upstream.on('error', () => socket.destroy());
           socket.once('close', () => upstream.destroy()); socket.setTimeout(0);

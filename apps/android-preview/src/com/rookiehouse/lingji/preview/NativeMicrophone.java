@@ -18,6 +18,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.file.Files;
 import java.util.concurrent.CompletableFuture;
 
 /** Records independently of WebView scheduling. The page drains completed PCM blocks. */
@@ -36,9 +37,14 @@ final class NativeMicrophone {
     private volatile boolean failed, silenced;
 
     final String owner;
+    private MeetingCipher cipher;
+    private boolean wroteMeeting;
+    private File stagedHeader;
 
     static File meetingFile(Context context, String owner, String id) {
-        return new File(context.getNoBackupFilesDir(), "meeting-" + owner + "-" + id + ".pcm");
+        String stem = "meeting-" + owner + "-" + id;
+        File old = new File(context.getNoBackupFilesDir(), stem + ".pcm");
+        return old.exists() ? old : new File(context.getNoBackupFilesDir(), stem + MeetingCipher.EXTENSION);
     }
 
     // A WebView can die before flushing localStorage. Only disclose a
@@ -50,8 +56,10 @@ final class NativeMicrophone {
             String name = file.getName();
             if (!name.startsWith(prefix) || !file.isFile()) continue;
             String suffix = name.substring(prefix.length());
-            if (suffix.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[.]pcm")) {
-                return suffix.substring(0, 36) + ":" + file.lastModified() + ":" + file.length() + ":" + file.getUsableSpace();
+            if (suffix.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[.](?:pcm|lgm1)")) {
+                if (MeetingCipher.incompleteHeader(file)) continue;
+                return suffix.substring(0, 36) + ":" + file.lastModified() + ":" + MeetingCipher.length(file) + ":" + file.getUsableSpace()
+                    + ":" + file.length() + ":" + (name.endsWith(".pcm") ? "legacy" : "encrypted");
             }
         }
         return null;
@@ -72,10 +80,40 @@ final class NativeMicrophone {
         lock.setReferenceCounted(false);
     }
 
+    void prepareMeeting() throws IOException {
+        if (owner == null || !file.getName().endsWith(MeetingCipher.EXTENSION) || file.exists() || wroteMeeting) {
+            throw new IOException("Unsafe meeting target");
+        }
+        if (stagedHeader != null) throw new IOException("Meeting already prepared");
+        cipher = MeetingCipher.create(file);
+        // Sync only the wrapped key here, before taking either service lock.
+        // A crash before publication leaves no discoverable recording.
+        stagedHeader = File.createTempFile(".meeting-", ".pending", file.getParentFile());
+        try (FileOutputStream stage = new FileOutputStream(stagedHeader)) {
+            stage.write(cipher.header);
+            stage.getFD().sync();
+        } catch (IOException failure) {
+            discardHeader();
+            throw failure;
+        }
+    }
+
+    void discardHeader() {
+        if (stagedHeader != null) {
+            stagedHeader.delete();
+            stagedHeader = null;
+        }
+    }
+
     String restore() {
-        long length = file.length();
-        if (!file.exists()) return "missing";
+        long length = MeetingCipher.length(file);
+        if (!file.exists() || MeetingCipher.incompleteHeader(file)) return "missing";
         if (!file.isFile() || !file.canRead() || length > WAV_LIMIT + 1) return "error";
+        if (file.getName().endsWith(MeetingCipher.EXTENSION)) {
+            try { cipher = MeetingCipher.restore(file); }
+            catch (IOException failure) { return "locked"; }
+            failed = MeetingCipher.partial(file);
+        }
         available = length & ~1L; // A torn last sample does not invalidate the whole recording.
         done = ready = true;
         return status();
@@ -140,19 +178,32 @@ final class NativeMicrophone {
         private final Checkpoints checkpoints;
 
         MeetingWriter() throws IOException {
-            if (owner == null || !file.createNewFile()) throw new IOException("Recording already exists");
+            if (cipher == null) prepareMeeting();
+            if (wroteMeeting || ready || done || stagedHeader == null) throw new IOException("Recording already exists");
+            wroteMeeting = true;
+            FileOutputStream opened = null;
             try {
-                output = new FileOutputStream(file);
+                opened = new FileOutputStream(stagedHeader, true);
+                if (opened.getChannel().size() != cipher.header.length) throw new IOException("Incomplete meeting header");
+                // A same-directory move uses rename on Android. Serialize the
+                // no-replace check across all writers in this app process.
+                synchronized (NativeMicrophone.class) {
+                    Files.move(stagedHeader.toPath(), file.toPath());
+                }
+                stagedHeader = null;
+                output = opened;
                 checkpoints = new Checkpoints(output);
             } catch (IOException failure) {
-                file.delete();
+                if (opened != null) try { opened.close(); } catch (IOException ignored) {}
                 throw failure;
+            } finally {
+                discardHeader();
             }
         }
 
         void append(byte[] pcm) throws IOException {
             if (available + pcm.length > WAV_LIMIT) throw new IOException("Meeting size limit");
-            output.write(pcm);
+            output.write(cipher.seal(pcm, available));
             long energy = 0;
             for (int i = 0; i < pcm.length; i += 2) {
                 int value = (pcm[i] & 255) | (pcm[i + 1] << 8);
@@ -164,11 +215,17 @@ final class NativeMicrophone {
             checkpoints.update(available);
         }
 
+        void pause() throws IOException {
+            level = 0;
+            checkpoints.flush();
+        }
+
         @Override public void close() throws IOException {
             try (FileOutputStream stream = output) {
                 checkpoints.close();
             } finally {
-                available = file.length() & ~1L;
+                available = MeetingCipher.length(file);
+                failed = MeetingCipher.partial(file);
                 ready = done = true;
             }
         }
@@ -282,12 +339,15 @@ final class NativeMicrophone {
         byte[] bytes = new byte[size];
         try {
             if (reader == null) reader = new RandomAccessFile(file, "r");
-            reader.seek(offset);
-            reader.readFully(bytes);
+            if (cipher != null) cipher.read(reader, offset, bytes);
+            else {
+                reader.seek(offset);
+                reader.readFully(bytes);
+            }
             return Base64.encodeToString(bytes, Base64.NO_WRAP);
         } catch (IOException failure) {
-            return "error";
-        }
+            return cipher == null ? "error" : "unreadable";
+        } finally { java.util.Arrays.fill(bytes, (byte)0); }
     }
 
     synchronized void pause(boolean value) {
@@ -308,7 +368,7 @@ final class NativeMicrophone {
     }
 
     synchronized boolean releaseMeeting(long bytes) {
-        if (owner == null || !done || !readToEnd || bytes != available || bytes != (file.length() & ~1L)) return false;
+        if (owner == null || !done || !readToEnd || bytes != available || bytes != (MeetingCipher.length(file) & ~1L)) return false;
         return release();
     }
 

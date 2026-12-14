@@ -298,7 +298,6 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 .app-shell .v10-sidebar .project-navigation > .button {
   background: transparent;
   border: 0;
-  border-radius: var(--r-item);
   box-shadow: none;
   transition: background-color 140ms ease, color 140ms ease, transform 150ms var(--studio-spring-snappy), box-shadow 150ms ease;
 }
@@ -520,7 +519,6 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
   justify-content: flex-start;
   gap: 9px;
   border: 0;
-  border-radius: var(--r-control);
   background: transparent;
   box-shadow: none;
   height: 36px;
@@ -1073,8 +1071,6 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 }
 .studio-page-topbar .studio-page-tools > .context-toggle {
   padding: 0 11px;
-  background: transparent;
-  color: var(--ink-2);
   gap: 6px;
 }
 .settings-page.account-surface > .surface-heading .account-context-toggle {
@@ -1195,7 +1191,7 @@ html[data-macos-overlay="true"] .app-shell :is(button, .button, a, input, select
 .studio-inline-quote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; flex-basis: 100%; margin: 6px 0 4px; padding: 10px 14px; border: 0; border-radius: var(--r-item); background: color-mix(in srgb, var(--branch-color, var(--accent)) 6%, var(--bg-surface-2)); }
 .studio-inline-quote blockquote { flex: 1 1 220px; margin: 0; color: var(--ink-2); font-size: .875rem; line-height: 1.62; overflow-wrap: anywhere; }
 .studio-inline-quote > span { font-size: .75rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.app-shell .studio-inline-quote > .button { min-height: 28px; padding: 3px 10px; border-radius: var(--r-pill); background: var(--bg-elev); color: var(--brand, var(--accent)); font-size: .75rem; font-weight: 600; box-shadow: none; }
+.app-shell .studio-inline-quote > .button { min-height: 28px; padding: 3px 10px; border-radius: var(--r-pill); font-size: .75rem; font-weight: 600; box-shadow: none; }
 .app-shell .studio-inline-quote > .button:hover { background: var(--brand-soft); }
 .app-shell .notes-workbench .notes-toolbar { height: auto; flex-wrap: wrap; }
 .studio-note-formats { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-end: auto; }

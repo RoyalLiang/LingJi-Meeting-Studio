@@ -499,7 +499,12 @@ public final class MainActivity extends Activity {
                 }
                 if (data.matches("system-audio-attach:[0-9a-f]{64}:[a-f0-9-]{36}")) {
                     String[] fields = data.split(":");
-                    postToRecorder("native:" + fields[2] + ":" + RecordingService.attach(MainActivity.this, fields[2], fields[1]));
+                    recordingReads.execute(() -> {
+                        String status = RecordingService.attach(MainActivity.this, fields[2], fields[1]);
+                        runOnUiThread(() -> {
+                            if (port == recordingPort) postToRecorder("native:" + fields[2] + ":" + status);
+                        });
+                    });
                     return;
                 }
                 if (data.matches("system-audio-release:[0-9a-f]{64}:[a-f0-9-]{36}:[0-9]{1,10}")) {
@@ -593,7 +598,7 @@ public final class MainActivity extends Activity {
                             new android.app.AlertDialog.Builder(MainActivity.this)
                                 .setTitle("检测下一场会议并录音？")
                                 .setMessage("通知使用权可让聆记读取通知。检测期间仅在本机核对支持的会议应用和通话状态。会议开始后会用麦克风录音，结束后停止检测。请先征得参会者同意。"
-                                    + (armId == null ? "" : "\n\n为防止中断丢失录音，应用会在私有目录临时保存未加密音频，每小时约 115 MB，回听和待发副本另占空间。确认保存后删除临时文件，中断后请尽快恢复。"))
+                                    + (armId == null ? "" : "\n\n为防止中断丢失录音，应用会在私有目录临时保存加密音频，每小时约 115 MB，回听和待发副本另占空间。确认保存后删除临时文件，中断后请尽快恢复。"))
                                 .setPositiveButton("继续", (dialog, which) -> {
                                     if (port != recordingPort || !meetingRequested || !java.util.Objects.equals(armId, meetingId)) return;
                                     requestSystemAudio();

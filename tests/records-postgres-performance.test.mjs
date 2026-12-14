@@ -96,6 +96,13 @@ test('Postgres CJK and mixed-case knowledge search share indexed grams and warm 
   await verifyIndex();
   await repo.change(record.id,r=>{r.notes='现在深圳';},{returnRecord:false});
   await verifyIndex();
+  for(const notes of ['🚢甲乙\nC'.repeat(4000), '甲乙🚢\nC'.repeat(4000), '缩短🚢'.repeat(5000)]) {
+    await repo.change(record.id,r=>{r.notes=notes;},{returnRecord:false});
+    await verifyIndex();
+  }
+  assert.deepEqual(await repo.listSummaries(owner,'all','甲乙'),[]);
+  await repo.change(record.id,r=>{r.notes='现在深圳';},{returnRecord:false});
+  await verifyIndex();
   assert.deepEqual(await repo.listSummaries(owner,'all','广州'),[]);
   assert.equal((await repo.listSummaries(owner,'all','深圳'))[0].id,record.id);
   const bytes=Buffer.alloc(32000,1);await repo.ingestAudio(owner,record.id,{sessionId:source.sessionId,sourceId:source.id,epoch:source.epoch,sequence:0,sampleOffset:0,sampleCount:16000,sampleRate:16000,digest:digest(bytes)},bytes);

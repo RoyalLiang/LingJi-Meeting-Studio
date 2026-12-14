@@ -12,7 +12,7 @@ import { validateMinutes, createRecord, requestMinutes, commitMinutes } from '..
 import { mergeLiveMinutes, minutesContext } from '../packages/records/src/live-minutes.mjs';
 import { sharedMinutes } from '../packages/records/src/shared-content.mjs';
 import { minutesQualityInstructions, groundSpeakerSummaries, manualMinutesContent, orderMinutesTimelines, minutesTextChunks, minutesActionText } from '../packages/records/src/minutes-quality.mjs';
-import { audioMinutesInstructions } from '../services/records/src/audio-minutes.mjs';
+import { minutesInstructions } from '../services/records/src/minutes-prompts.mjs';
 import { exportMinutesMarkdown } from '../services/records/src/markdown-export.mjs';
 import { createRepository } from '../services/records/src/repository.mjs';
 import { runMinutesPipeline } from '../services/records/src/minutes-pipeline.mjs';
@@ -111,7 +111,7 @@ test('live merge, bounded deduplication context and share/export preserve rich e
 });
 
 test('all audio and text modes share the content selection rules',()=>{
-  assert.ok(audioMinutesInstructions.includes(minutesQualityInstructions));
+  for (const audio of [true, false]) assert.ok(minutesInstructions({}, audio).includes(minutesQualityInstructions));
   for(const text of ['闲聊','不推测姓名','不重复','访谈','valueText','topicId'])assert.ok(minutesQualityInstructions.includes(text),text);
 });
 

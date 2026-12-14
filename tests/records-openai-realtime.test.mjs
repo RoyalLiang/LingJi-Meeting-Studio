@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { openRealtime, pcm24k } from '../services/records/src/openai-realtime.mjs';
-import { processRealtimeAudio, generateRealtimeMinutes, closeRealtime, reconcileRealtime } from '../services/records/src/realtime-minutes.mjs';
+import { processRealtimeAudio, createRealtimeMinutesJob, generateRealtimeMinutes, closeRealtime, reconcileRealtime } from '../services/records/src/realtime-minutes.mjs';
 import { buildMinutesManifest } from '../services/records/src/minutes-pipeline.mjs';
 import { normalizeConfig, publicConfig, saveConfig, readConfig } from '../services/records/src/config.mjs';
 import { providerStatus } from '../services/records/src/providers.mjs';
@@ -338,3 +338,57 @@ test('realtime ignores a late done event with different request metadata', async
   socket.send(JSON.stringify({type:'response.done',response:{metadata:{requestId:'stale'},status:'failed'}}));
   socket.send(JSON.stringify({type:'response.done',response:{metadata:event.response.metadata,status:'completed',output:[{content:[{type:'output_text',text:'{"ok":true}'}]}]}}));
 }));
+
+test('job-scoped history reuses one WebSocket while retaining isolated audio references and text-only synthesis', async () => fixture(async (config,state) => temporary(async root => {
+  const repo = await createRepository({root,databaseUrl:''});
+  const {record,sources} = await recorded(repo,config);
+  const task = createRealtimeMinutesJob(repo,record.id);
+  try {
+    const refs = sources.map(({id},i)=>({id:'ref-'+i,revision:1,sourceId:id,startMs:0,endMs:1000,text:'事项'}));
+    const base = {generation:record.generation,mode:'model',scope:'final',notes:''};
+    for (const ref of [refs[0], refs[1], refs[0]]) {
+      await task.generate({...base,snapshot:[ref],stage:'window'},config);
+    }
+    await task.generate({...base,snapshot:refs,stage:'synthesis'},config);
+    assert.equal(state.connections,1);
+    assert.equal(state.pcm.length,2);
+    assert.deepEqual(state.requests.map(event=>event.response.input.filter(x=>x.type==='item_reference').map(x=>x.id)),
+      [['audio-1-1'],['audio-1-2'],['audio-1-1'],[]]);
+    assert.ok(state.requests.every(event=>event.response.conversation==='none'));
+    await repo.change(record.id,r=>{r.realtimeAudioConsent=false;});
+    await assert.rejects(task.generate({...base,snapshot:refs,stage:'synthesis'},config),{code:'realtime_audio_consent_required'});
+    assert.equal(state.requests.length,4);
+  } finally {task.close();await repo.close();}
+})));
+
+test('historical sessions rotate at the audio limit, drop failed exchanges and close at the job boundary',async()=>{
+  const bytes=Buffer.alloc(240000*2), sources=[{id:'mic',epoch:'one',watermark:20}];
+  const chunks=Array.from({length:21},(_,i)=>({key:'key-'+i,object:'blob-'+i,sourceId:'mic',epoch:'one',
+    sequence:i,sampleOffset:i*240000,sampleCount:240000}));
+  const repo={get:async()=>({generation:1,realtimeAudioConsent:true,sources,chunks}),readAudio:async()=>bytes};
+  const input={OPENAI_REALTIME_URL:'wss://fixture.invalid',OPENAI_REALTIME_MODEL:'fixture',OPENAI_REALTIME_API_KEY:'fixture-key'};
+  let created=0,closed=0,fail=false;
+  const factory=()=>{
+    const id=++created;
+    return {ready:Promise.resolve(),audio:async()=>'audio-'+id,close(){closed++;},respond:async()=>{
+      if(fail)throw new Error('socket failed');
+      return {title:'整理',sections:[{heading:'议题',items:[{text:'讨论事项',evidence:[{segmentId:'s',revision:1}]}]}],actions:[]};
+    }};
+  };
+  const task=createRealtimeMinutesJob(repo,'fixture',factory);
+  const window=i=>task.generate({generation:1,stage:'window',scope:'final',snapshot:[{
+    id:'s',revision:1,sourceId:'mic',startMs:i*15000,endMs:(i+1)*15000,text:'讨论事项'
+  }]},input);
+  try {
+    for(let i=0;i<20;i++)await window(i);
+    assert.deepEqual([created,closed],[1,0]);
+    await window(20);
+    assert.deepEqual([created,closed],[2,1]);
+    fail=true;
+    await assert.rejects(window(20),/socket failed/);
+    assert.deepEqual([created,closed],[2,2]);
+    fail=false;
+    await window(20);
+  } finally {task.close();}
+  assert.deepEqual([created,closed],[3,3]);
+});

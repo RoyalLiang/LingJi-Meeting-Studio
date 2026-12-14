@@ -46,6 +46,24 @@ async function change(stores: string[], run: (tx: IDBTransaction) => void) {
     run(tx);
   });
 }
+// A direct invitation can disappear on restart, unlike a cloud inbox. Keep
+// only the recording id and exclusive end sequence until the cloud confirms.
+export async function saveSealIntent(vault: Vault, id: string, sequence?: number) {
+  const key = [vault.id, 'seal-intent', id];
+  await change(['live-cursor'], tx => {
+    const store = tx.objectStore('live-cursor');
+    if (sequence === undefined) store.delete(key);
+    else store.put({ id, sequence }, key);
+  });
+}
+
+export async function pendingSealIntents(vault: Vault) {
+  const db = await database();
+  const range = IDBKeyRange.bound([vault.id, 'seal-intent', ''], [vault.id, 'seal-intent', '\uffff']);
+  const entries = await request<{id:string; sequence:number}[]>(db.transaction('live-cursor').objectStore('live-cursor').getAll(range));
+  return entries.filter(entry => uuid.test(entry?.id) && Number.isSafeInteger(entry.sequence) && entry.sequence > 0 && entry.sequence <= 1000000);
+}
+
 const group = (vault: Vault, id: string) => [vault.id, id];
 const groups = (vault: Vault) => IDBKeyRange.bound([vault.id, ''], [vault.id, '\uffff']);
 const parts = (vault: Vault, id: string) => IDBKeyRange.bound([vault.id, id, 0], [vault.id, id, MAX_PARTS]);

@@ -121,6 +121,21 @@ test('model settings edits preserve other roles and clearing a role restores inh
   for (const invalid of ['{', 'null', '[]']) assert.deepEqual(ui.modelRoleValues(invalid), {});
 });
 
+test('worker wakeups coalesce bursts during a lane cooldown and never delay shutdown',async()=>{
+ let notify,done=false;
+ const wakeup=createWorkerWakeup({subscribeChanges(fn){notify=fn;return ()=>{};}});
+ const wait=wakeup.wait(wakeup.cursor(),30000,25).then(()=>{done=true;});
+ for(let n=0;n<500;n++)notify([]);
+ await Promise.resolve();
+ assert.equal(done,false);
+ await wait;
+ const before=wakeup.cursor();
+ notify([]);
+ const waiting=wakeup.wait(before,30000,30000);
+ wakeup.close();
+ await waiting;
+});
+
 test('worker wakeups retain changes during a cycle and close every waiting lane', async () => {
   let notify, unsubscribed = 0;
   const wakeup = createWorkerWakeup({ subscribeChanges(listener, options) { notify = listener; assert.equal(options.all, true); return () => { unsubscribed++; }; } });

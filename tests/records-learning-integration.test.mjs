@@ -1,9 +1,11 @@
 import test from "node:test";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, readFile, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, readFile, symlink, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createRepository } from "../services/records/src/repository.mjs";
 import {
   createRecord,
@@ -23,6 +25,9 @@ import {
   learningWorkspace,
   trainingWorkspace,
   purgeLearningRecord,
+  recoverLearningCleanup,
+  runLearningCycle,
+  checkLearningCleanup,
   meetingFold,
 } from "../services/records/src/learning-worker.mjs";
 import {
@@ -399,6 +404,11 @@ test("approved human training publishes a new round and later feedback is inheri
           .trim()
           .split("\n")
           .map(JSON.parse);
+        const manifest=JSON.parse(await readFile(join(opts.inputBundle,"manifest.json"),"utf8"));
+        const {learningSourceDigest}=await import("../scripts/alpha-learning/run.mjs");
+        const {records:sources}=JSON.parse(await readFile(join(opts.inputBundle,"records.json"),"utf8"));
+        assert.equal(manifest.approvedSourceCount,sources.length);
+        assert.equal(manifest.approvedSourceDigest,learningSourceDigest(sources));
         assert.equal(reviews.length, 2);
         assert.ok(reviews.every((row) => row.reviewer === "合成核对测试"));
         assert.equal(opts.prepareOnly, false);
@@ -676,7 +686,7 @@ for(const interrupted of [false,true])test("synthetic bridge blocks revoked uplo
         sent.push(args.at(-2));
         if(!revoked){revoked=true;await f.repo.change(record.id,r=>{r.deleted=true;});}
       }
-      if(command==="ssh"&&args.at(-1).includes("rm -rf -- ")){
+      if(command==="ssh"&&args.at(-1).includes("rm -f -- records.json")){
         assert.match(args.at(-1),/test -f .*\.lingji-[a-f0-9-]{36}/);
         cleanup=true;
         if(interrupted)throw Error("simulated_disconnect");
@@ -689,6 +699,20 @@ for(const interrupted of [false,true])test("synthetic bridge blocks revoked uplo
     assert.equal(await readFile(join(scratch,"records.json"),"utf8"),"unrelated");
     const receipt=JSON.parse(await readFile(join(workspace,"rounds/r001/remote-cleanup.json"),"utf8"));
     assert.equal(receipt.status,interrupted?"pending":"complete");
+    if(interrupted){
+      assert.equal(receipt.pid,null);
+      assert.match(receipt.ownershipMarker,/^\.lingji-/);
+      let attempts=0;
+      const recover=host=>recoverLearningCleanup(f.repo,{host,remoteBase:"/fixture"},async(command,args)=>{
+        assert.equal(command,"ssh");
+        assert.ok(args.at(-1).includes(receipt.ownershipMarker));
+        attempts++;
+      });
+      assert.deepEqual(await recover("wrong-host"),{completed:0,failed:0});
+      assert.deepEqual(await recover("fixture"),{completed:1,failed:0});
+      assert.deepEqual(await recover("fixture"),{completed:0,failed:0});
+      assert.equal(attempts,1);
+    }
   }finally{await f.close();}
 });
 
@@ -699,3 +723,383 @@ test("bridge timeout is bounded before any transport is configured",async()=>{
     await assert.rejects(learningBridge({workspace,round:"r001",host:"",remoteBase:"",timeoutMs:1}),{code:"learning_bridge_timeout"});
   }finally{await rm(workspace,{recursive:true,force:true});}
 });
+
+test("cleanup recovery rechecks marker, workspace and process and tolerates a lost acknowledgement", {skip:process.platform==="win32"}, async()=>{
+  const {retryLearningCleanup,learningRemoteGroup}=await import("../scripts/alpha-learning/run.mjs");
+  const f=await fixture();
+  try{
+    const record=await meeting(f.repo),workspace=learningWorkspace(f.repo,record.id);
+    const round="r003",remoteGroup=learningRemoteGroup(workspace),remoteBase=await realpath(f.root);
+    const dir=join(workspace,"rounds",round),remoteRoot=join(remoteBase,"learning",remoteGroup+"-"+round);
+    const ownershipMarker=".lingji-"+randomUUID(),host="fixture";
+    const receipt={round,remoteGroup,remoteRoot,ownershipMarker,host,status:"pending",pid:null};
+    const path=join(dir,"remote-cleanup.json");
+    const save=value=>writeFile(path,JSON.stringify(value));
+    await mkdir(dir,{recursive:true});
+    await mkdir(join(remoteRoot,"checkpoint/adapter"),{recursive:true});
+    await writeFile(join(remoteRoot,"checkpoint/adapter/weights"),"keep");
+    await writeFile(join(remoteRoot,"notes.json"),"keep");
+    for(const name of ["dataset",".intent-dataset-abcde123"]){
+      await mkdir(join(remoteRoot,name));
+      await writeFile(join(remoteRoot,name,"custom.json"),"keep");
+      await writeFile(join(remoteRoot,name,"cases.jsonl"),"forget");
+    }
+    await writeFile(join(remoteRoot,"records.json"),"forget");
+    const calls=[];
+    let loseAck=false,lockBusy=true;
+    const retry=()=>retryLearningCleanup({workspace,round,host,remoteBase,executeCommand:async(command,args)=>{
+      assert.equal(command,"ssh");
+      assert.equal(args.at(-2),"fixture");
+      assert.ok(args.at(-1).includes(remoteRoot));
+      calls.push(command);
+      // Exercise the exact generated cleanup script in a private temporary
+      // directory. No SSH connection or real model is used.
+      assert.match(args.at(-1),/flock -n 9/);
+      // macOS has no flock utility. Inject its success/busy return status
+      // while running the real ownership, symlink and delete checks.
+      const lock='flock(){ return '+(lockBusy?1:0)+'; }\n';
+      await promisify(execFile)("/bin/sh",["-c",lock+args.at(-1)],{cwd:f.root});
+      if(loseAck)throw Error("lost_acknowledgement");
+    }});
+    for(const changes of [{pid:process.pid},{remoteRoot:f.root},{remoteGroup:learningRemoteGroup("different")},{ownershipMarker:undefined}]){
+      await save({...receipt,...changes});assert.equal(await retry(),false);
+    }
+    assert.equal(calls.length,0);
+    await save(receipt);
+    await assert.rejects(retry());
+    await symlink(join(remoteRoot,"notes.json"),join(remoteRoot,ownershipMarker));
+    await assert.rejects(retry());
+    assert.equal(await readFile(join(remoteRoot,"records.json"),"utf8"),"forget");
+    await rm(join(remoteRoot,ownershipMarker));
+    await writeFile(join(remoteRoot,ownershipMarker),"");
+    await assert.rejects(retry());
+    assert.equal(await readFile(join(remoteRoot,"records.json"),"utf8"),"forget");
+    lockBusy=false;
+    loseAck=true;
+    await assert.rejects(retry(),/lost_acknowledgement/);
+    assert.equal(JSON.parse(await readFile(path,"utf8")).status,"pending");
+    await assert.rejects(readFile(join(remoteRoot,"records.json")),{code:"ENOENT"});
+    loseAck=false;
+    assert.equal(await retry(),true);
+    assert.equal(await retry(),false);
+    assert.equal(JSON.parse(await readFile(path,"utf8")).status,"complete");
+    assert.equal(await readFile(join(remoteRoot,"checkpoint/adapter/weights"),"utf8"),"keep");
+    assert.equal(await readFile(join(remoteRoot,"notes.json"),"utf8"),"keep");
+    for(const name of ["dataset",".intent-dataset-abcde123"]){
+      assert.equal(await readFile(join(remoteRoot,name,"custom.json"),"utf8"),"keep");
+      await assert.rejects(readFile(join(remoteRoot,name,"cases.jsonl")),{code:"ENOENT"});
+    }
+  } finally {await f.close();}
+});
+
+test("detached learning bridge reaps its local command after a hard parent exit",{skip:process.platform==="win32",timeout:10000},async()=>{
+  const root=await mkdtemp(join(tmpdir(),"learning-parent-exit-"));
+  const marker=join(root,"fixture-pids");
+  const module=new URL("../services/records/src/learning-worker.mjs",import.meta.url).href;
+  const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let parent;
+  try{
+    // PATH contains only this fixture. Even if the shim fails, no real
+    // ssh/scp can be launched by the detached test process.
+    await writeFile(join(root,"ssh"),'#!/bin/sh\necho "$PPID $$" > "$TEST_PIDS"\nexec /bin/sleep 8\n',{mode:0o700});
+    const script='import {learningBridge} from '+JSON.stringify(module)+';await learningBridge({workspace:process.env.PATH,round:"r010",host:"fixture",remoteBase:"/fixture"});';
+    parent=spawn(process.execPath,["--input-type=module","-e",script],{env:{PATH:root,TEST_PIDS:marker},stdio:"ignore"});
+    let ids;
+    for(let i=0;i<120&&!ids;i++){
+      await delay(25);
+      const text=await readFile(marker,"utf8").catch(()=>"");
+      if(/^\d+ \d+$/.test(text.trim()))ids=text.trim().split(" ").map(Number);
+    }
+    assert.ok(ids);
+    const alive=pid=>{try{process.kill(pid,0);return true;}catch(error){if(error.code==="ESRCH")return false;throw error;}};
+    assert.ok(ids.every(alive));
+    parent.kill("SIGKILL");
+    for(let i=0;i<100&&ids.some(alive);i++)await delay(25);
+    assert.ok(ids.every(pid=>!alive(pid)),"detached bridge and shim exited");
+  }finally{
+    if(parent&&parent.exitCode===null&&parent.signalCode===null)parent.kill("SIGKILL");
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
+test("a late shared download is scrubbed even when the round index is missing and sample ids collide",async()=>{
+  const f=await fixture();
+  try{
+    const a=await meeting(f.repo),b=await meeting(f.repo);
+    const dir=join(trainingWorkspace(f.repo,a.owner),"rounds","r010");
+    await f.repo.insert({kind:"learning-training",id:trainingStateId(a.owner),owner:a.owner,status:"failed"});
+    await mkdir(join(dir,"dataset"),{recursive:true});
+    const rows=[a,b].map(record=>({source:{recordId:record.id},sample_id:"collision",text:record.id}));
+    await writeFile(join(dir,"dataset/cases.jsonl"),rows.map(JSON.stringify).join("\n"));
+    await writeFile(join(dir,"dataset/manifest.json"),JSON.stringify({record_splits:{[a.id]:"dev",[b.id]:"test"}}));
+    const earlier={sample_id:"collision",note:"unattributed"};
+    await writeFile(join(dir,"reviews.jsonl"),[earlier,{sample_id:"collision",recordId:a.id}].map(JSON.stringify).join("\n"));
+    await f.repo.change(a.id,row=>{row.deleted=true;});
+    await purgeLearningRecord(f.repo,a);
+    await purgeLearningRecord(f.repo,a);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,"dataset/cases.jsonl"),"utf8")),rows[1]);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,"reviews.jsonl"),"utf8")),earlier);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,"dataset/manifest.json"),"utf8")).record_splits,{[b.id]:"test"});
+  }finally{await f.close();}
+});
+
+test("a blocked cleanup rotates so other pending receipts run without touching a live bridge",async()=>{
+  const {learningRemoteGroup}=await import("../scripts/alpha-learning/run.mjs");
+  const f=await fixture();
+  try{
+    const account=await meeting(f.repo),workspace=trainingWorkspace(f.repo,account.owner);
+    const target={host:"fixture",remoteBase:"/fixture"};
+    const group=learningRemoteGroup(workspace);
+    for(const round of ["r001","r002","r003"]){
+      const dir=join(workspace,"rounds",round);
+      await mkdir(dir,{recursive:true});
+      await writeFile(join(dir,"remote-cleanup.json"),JSON.stringify({round,host:target.host,
+        remoteGroup:group,remoteRoot:target.remoteBase+"/learning/"+group+"-"+round,
+        ownershipMarker:".lingji-"+randomUUID(),status:"pending",pid:round==="r003"?process.pid:null}));
+    }
+    const commands=[];
+    const recover=()=>recoverLearningCleanup(f.repo,target,async(_cmd,args)=>{
+      commands.push(args.at(-1));
+      if(commands.length===1)throw Error("offline");
+    });
+    assert.deepEqual(await recover(),{completed:0,failed:1});
+    const second=await recover();
+    assert.equal(second.completed,2);
+    assert.equal(second.busy,true);
+    assert.equal(commands.length,3);
+    assert.notEqual(commands[0],commands[1]);
+    assert.equal(commands[0],commands[2]);
+    assert.ok(commands.every(script=>!script.includes("-r003")));
+  }finally{await f.close();}
+});
+
+test("an invalid parent is rejected before any transfer or source processing",async()=>{
+  const {runLearningRound,learningRemoteGroup}=await import("../scripts/alpha-learning/run.mjs");
+  const f=await fixture();
+  try{
+    const workspace=trainingWorkspace(f.repo,"synthetic-owner"),parent="r001",host="fixture",remoteBase="/fixture";
+    const dir=join(workspace,"rounds",parent),remoteGroup=learningRemoteGroup(workspace);
+    const remoteRoot=remoteBase+"/learning/"+remoteGroup+"-"+parent;
+    const meta={remoteGroup,remoteRoot,round:parent,status:"已完成",host,remoteBase};
+    const report={roundId:parent,status:"complete",trained:true,promotionAllowed:true};
+    const cleanup={round:parent,remoteRoot,status:"complete",keepAdapter:true};
+    await mkdir(join(dir,"checkpoint"),{recursive:true});
+    await writeFile(join(dir,"checkpoint/lora-training-report.json"),JSON.stringify({adapter_sha256:"a".repeat(64)}));
+    const foreign=learningRemoteGroup(join(workspace,"foreign"));
+    let number=1,transfers=0;
+    for(const [metadata,approval,receipt] of [
+      [{host:"different"}],[{remoteBase:"/elsewhere"}],[{round:"r999"}],
+      [{remoteRoot:"/another/round"}],[{remoteGroup:foreign,remoteRoot:remoteBase+"/learning/"+foreign+"-"+parent}],
+      [{remoteGroup:"legacy"}],[{}, {promotionAllowed:false}],[{}, {roundId:"r008"}],
+      [{},{},{status:"pending"}],[{},{},{keepAdapter:false}],[{},{},{ownershipMarker:"invalid"}],
+      [{},{},{host:"different",remoteGroup}]
+    ]){
+      await writeFile(join(dir,"round.json"),JSON.stringify({...meta,...metadata}));
+      await writeFile(join(dir,"round-report.json"),JSON.stringify({...report,...approval}));
+      await writeFile(join(dir,"remote-cleanup.json"),JSON.stringify({...cleanup,...receipt}));
+      await assert.rejects(runLearningRound({workspace,parent,host,remoteBase,round:"r"+String(++number).padStart(3,"0"),
+        inputBundle:join(workspace,"never-read"),executeCommand:async()=>{transfers++;}}),/learning_parent_unverified/);
+    }
+    assert.equal(transfers,0);
+  }finally{await f.close();}
+});
+
+for(const legacy of [false,true])test("approved adapter stays pinned while a new round owns its receipt and downloads only results, legacy="+legacy,{skip:process.platform==="win32"},async()=>{
+  const {runLearningRound,learningRemoteGroup,retryLearningCleanup}=await import("../scripts/alpha-learning/run.mjs");
+  const f=await fixture();
+  try{
+    const record=await meeting(f.repo),workspace=trainingWorkspace(f.repo,record.owner);
+    const current=learningRemoteGroup(workspace),host="fixture",remoteBase=await realpath(f.root);
+    const parent="r001",round="r002",remoteGroup=current.replace(/^alpha-\d{8}/,"alpha-20010101");
+    const previous=join(workspace,"rounds",parent),dir=join(workspace,"rounds",round);
+    const remoteRoot=join(remoteBase,"learning",remoteGroup+"-"+parent);
+    const ownershipMarker=".lingji-"+randomUUID(),adapter=join(remoteRoot,"checkpoint","adapter");
+    const inputBundle=join(workspace,"inputs",round+"-"+randomUUID());
+    const save=(path,value)=>writeFile(path,JSON.stringify(value));
+    for(const path of [join(previous,"checkpoint"),adapter,inputBundle])await mkdir(path,{recursive:true});
+    const savedBase=legacy?remoteBase+"/":remoteBase;
+    const savedRoot=savedBase+"/learning/"+remoteGroup+"-"+parent;
+    await save(join(previous,"round.json"),{round:parent,host,remoteBase:savedBase,remoteRoot:savedRoot,remoteGroup,status:"已完成"});
+    await save(join(previous,"round-report.json"),{roundId:parent,status:"complete",trained:true,promotionAllowed:true});
+    await save(join(previous,"remote-cleanup.json"),{round:parent,remoteRoot:savedRoot,status:"complete",keepAdapter:true,
+      ...(!legacy?{host,remoteGroup,ownershipMarker}:{})});
+    await save(join(previous,"checkpoint/lora-training-report.json"),{adapter_sha256:createHash("sha256").update("approved").digest("hex")});
+    if(!legacy)await writeFile(join(remoteRoot,ownershipMarker),"");
+    await save(join(adapter,"adapter_config.json"),{});
+    await writeFile(join(adapter,"adapter_model.safetensors"),"approved");
+    await save(join(inputBundle,"records.json"),{records:[record]});
+    await save(join(inputBundle,"registry.json"),{[record.id]:{root:f.root}});
+    for(const name of ["asr-candidates.jsonl","reviews.jsonl"])await writeFile(join(inputBundle,name),"");
+    await save(join(inputBundle,"split-map.json"),{[record.id]:"train"});
+    const receipt=join(dir,"remote-cleanup.json");
+    let verified=false,downloaded=false;
+    const executeCommand=async(command,args)=>{
+      if(command==="ssh"){
+        const script=args.at(-1);
+        if(script.includes(".learning-gpu.lock")){
+          assert.ok(script.includes(adapter));
+          const check=script.replaceAll("'\\''","'").match(/\(\nset -e\ncd -P [^\n]+\n[\s\S]+?\n\)/)?.[0];
+          assert.ok(check?.includes("sha256sum"));
+          // Run just the generated read-only adapter verification against the
+          // synthetic directory. Never execute a remote command or model.
+          await promisify(execFile)("/bin/sh",["-c",check],{cwd:f.root});
+          await writeFile(join(adapter,"adapter_model.safetensors"),"replaced");
+          await assert.rejects(promisify(execFile)("/bin/sh",["-c",check],{cwd:f.root}));
+          verified=true;
+        }
+        if(script.includes("rm -f -- records.json")){
+          assert.ok(script.includes(current+"-"+round));
+          // Simulate a damaged receipt followed by transport loss. Recovery
+          // must not rely on rereading a JSON file that is already corrupt.
+          await writeFile(receipt,"{");
+          throw Error("lost_cleanup_reply");
+        }
+        return;
+      }
+      assert.equal(command,"scp");
+      const destination=args.at(-1);
+      if(destination===join(dir,"prelabel"))await writeFile(join(destination,"cases.jsonl"),"");
+      if(destination===join(dir,"dataset"))await writeFile(join(destination,"train.jsonl"),'{"family":"asr"}\n{"family":"intent"}\n');
+      if(destination===dir||destination===join(dir,"checkpoint")){
+        const sources=args.filter(arg=>arg.startsWith(host+":"));
+        assert.ok(sources.length>=2);
+        assert.ok(sources.every(source=>!source.includes("*")&&!/\/(remote-cleanup|round|records)\.json$/.test(source)));
+        if(destination===dir){
+          assert.ok(sources.some(source=>source.endsWith("/round-report.json")));
+          await save(join(dir,"round-report.json"),{roundId:round,status:"complete",trained:true,promotionAllowed:true});
+          downloaded=true;
+        }
+      }
+    };
+    await assert.rejects(runLearningRound({workspace,inputBundle,round,parent,host,remoteBase:savedBase,executeCommand}),/lost_cleanup_reply/);
+    assert.ok(verified&&downloaded);
+    const pending=JSON.parse(await readFile(receipt,"utf8"));
+    assert.equal(pending.status,"pending");assert.equal(pending.pid,null);
+    assert.equal(pending.remoteGroup,current);assert.notEqual(pending.ownershipMarker,ownershipMarker);
+    assert.equal(await retryLearningCleanup({workspace,round,host,remoteBase,executeCommand:async(_,args)=>{
+      assert.ok(args.at(-1).includes(pending.ownershipMarker));
+      assert.ok(!args.at(-1).includes(ownershipMarker));
+    }}),true);
+    assert.equal(JSON.parse(await readFile(receipt,"utf8")).status,"complete");
+  }finally{await f.close();}
+});
+
+test("a linked workspace cannot create an output round outside the selected directory",{skip:process.platform==="win32"},async()=>{
+  const {runLearningRound}=await import("../scripts/alpha-learning/run.mjs");
+  const f=await fixture();
+  try{
+    const outside=join(f.root,"unrelated"),workspace=join(f.root,"linked");
+    await mkdir(outside);
+    await symlink(outside,workspace,"dir");
+    await assert.rejects(runLearningRound({workspace,round:"r001",host:"fixture",remoteBase:"/fixture",
+      executeCommand:()=>assert.fail("no transport should run")}),/learning_unsafe_workspace/);
+    await assert.rejects(realpath(join(outside,"rounds")),{code:"ENOENT"});
+  }finally{await f.close();}
+});
+
+test("restoring a cleanup target invalidates idle and backoff schedules without a restart",async()=>{
+  const {learningServiceFor}=await import("../services/records/src/learning-service.mjs");
+  const {learningRemoteGroup}=await import("../scripts/alpha-learning/run.mjs");
+  const f=await fixture();
+  try{
+    const workspace=trainingWorkspace(f.repo,"fixture-owner"),round="r001",dir=join(workspace,"rounds",round);
+    const remoteGroup=learningRemoteGroup(workspace),host="fixture",remoteBase="/fixture";
+    const selected={LEARNING_SSH_HOST:host,LEARNING_REMOTE_BASE:remoteBase};
+    const other={...selected,LEARNING_REMOTE_BASE:"/another"};
+    const receipt=join(dir,"remote-cleanup.json");
+    await mkdir(dir,{recursive:true});
+    await writeFile(receipt,JSON.stringify({host,round,remoteGroup,remoteRoot:remoteBase+"/learning/"+remoteGroup+"-"+round,
+      ownershipMarker:".lingji-"+randomUUID(),pid:null,status:"pending"}));
+    let calls=0,probes=0;
+    learningServiceFor(f.repo,async()=>{probes++;return false;});
+    const cycle=config=>runLearningCycle(f.repo,{learningCleanupCommand:async(command,args)=>{
+      assert.equal(command,"ssh");
+      assert.equal(args.at(-2),host);
+      calls++;
+      if(calls===1)throw Error("offline");
+    }},config);
+    const check=config=>checkLearningCleanup(f.repo,config);
+    assert.equal(check({}),true);
+    await cycle({});
+    assert.equal(check({}),false);
+    assert.equal(check(other),true);
+    await cycle(other);
+    assert.equal(calls,0);
+    for(let i=0;i<50;i++)assert.equal(check(other),false);
+    assert.equal(probes,2);
+    assert.equal(check(selected),true);
+    await cycle(selected);
+    assert.equal(calls,1);assert.equal(check(selected),false);
+    assert.equal(check({}),true);
+    await cycle({});
+    assert.equal(calls,1);
+    assert.equal(check(selected),true);
+    await cycle(selected);
+    assert.equal(calls,2);
+    assert.equal(check({...selected,LEARNING_REMOTE_BASE:"/fixture/"}),false);
+    assert.equal(JSON.parse(await readFile(receipt,"utf8")).status,"complete");
+  }finally{await f.close();}
+});
+
+test("concurrent source withdrawals cannot resurrect records in the same interrupted bundle",async()=>{
+  const {forgetLearningScratch}=await import("../scripts/alpha-learning/review-store.mjs");
+  const root=await mkdtemp(join(tmpdir(),"learning-withdraw-"));
+  try{
+    const dir=join(root,"inputs","r001-"+randomUUID()),ids=Array.from({length:9},()=>randomUUID());
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,"records.json"),JSON.stringify({records:ids.map(id=>({id}))}));
+    await writeFile(join(dir,"registry.json"),JSON.stringify(Object.fromEntries(ids.map(id=>[id,{}]))));
+    const feedback=ids.map(recordId=>({recordId}));
+    await writeFile(join(dir,"reviews.jsonl"),feedback.map(JSON.stringify).join("\n"));
+    await Promise.all(ids.slice(0,-1).map(id=>forgetLearningScratch(root,id)));
+    assert.deepEqual(JSON.parse(await readFile(join(dir,"records.json"),"utf8")).records,[{id:ids.at(-1)}]);
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(join(dir,"registry.json"),"utf8"))),[ids.at(-1)]);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,"reviews.jsonl"),"utf8")),feedback.at(-1));
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+for(const point of ["before-bridge","changed-source","before-review","during-preparation","before-download"]){
+  test("withdrawal fences the next transfer at "+point,async()=>{
+    const {runLearningRound}=await import("../scripts/alpha-learning/run.mjs");
+    const f=await fixture();
+    try{
+      const record=await meeting(f.repo),workspace=trainingWorkspace(f.repo,record.owner),round="r001";
+      const inputBundle=join(workspace,"inputs",round+"-"+randomUUID());
+      const dir=join(workspace,"rounds",round);
+      await mkdir(inputBundle,{recursive:true});
+      await writeFile(join(inputBundle,"records.json"),JSON.stringify({records:[record]}));
+      await writeFile(join(inputBundle,"registry.json"),JSON.stringify({[record.id]:{root:f.root}}));
+      await writeFile(join(inputBundle,"asr-candidates.jsonl"),"");
+      await writeFile(join(inputBundle,"reviews.jsonl"),JSON.stringify({recordId:record.id,note:"private"}));
+      const changed=["before-bridge","changed-source"].includes(point);
+      if(changed)await writeFile(join(inputBundle,"manifest.json"),JSON.stringify({
+        schema:"alpha-human-approved-v1",approvedSourceCount:point==="before-bridge"?2:1,
+        approvedSourceDigest:"a".repeat(64),planHash:"fixture"}));
+      const sent=[];
+      let revoked=changed;
+      const revoke=async()=>{revoked=true;await f.repo.change(record.id,row=>{row.deleted=true;});};
+      const executeCommand=async(command,args)=>{
+        const destination=args.at(-1);
+        if(command==="ssh"){
+          if(point==="before-download"&&destination.includes(".learning-gpu.lock"))await revoke();
+          return;
+        }
+        if(revoked)sent.push(destination);
+        if(point==="before-review"&&destination.endsWith("/teacher.jsonl"))await revoke();
+        if(destination===join(dir,"prelabel")){
+          await writeFile(join(destination,"cases.jsonl"),"");
+          await writeFile(join(destination,"manifest.json"),"{}");
+          if(point==="during-preparation")await revoke();
+        }
+        if(destination===join(dir,"dataset"))await writeFile(join(destination,"train.jsonl"),"");
+        if(destination===dir)await writeFile(join(destination,"round-report.json"),"{}");
+      };
+      await assert.rejects(runLearningRound({workspace,inputBundle,round,host:"fixture",remoteBase:"/fixture",
+        prepareOnly:point==="during-preparation",executeCommand}),/learning_approval_changed/);
+      assert.ok(revoked);
+      assert.deepEqual(sent,[]);
+      if(!changed)
+        assert.equal(JSON.parse(await readFile(join(dir,"remote-cleanup.json"),"utf8")).status,"complete");
+    }finally{await f.close();}
+  });
+}

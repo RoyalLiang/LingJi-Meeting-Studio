@@ -95,7 +95,7 @@ export function startupDiagnostic(error) {
   return {code:safe(error?.code)||safe(error?.name)||'startup_failed',stage:safe(error?.startupStage),...(error?.code==='ERR_SQLITE_ERROR'?{sqlite:{errcode:Number.isSafeInteger(error.errcode)?error.errcode:undefined,errstr:safe(error.errstr),category:/database is locked|database is busy|unable to open database file|disk I\/O error|no such table|no such column|syntax error|database disk image is malformed/i.exec(error.message||'')?.[0]}}:{}),frames:String(error?.stack||'').split('\n').slice(1).flatMap(line=>{const match=line.match(/([A-Za-z0-9_.-]+\.(?:mjs|js):\d+:\d+)\)?$/);return match?[match[1]]:[];}).slice(0,5)};
 }
 
-export async function startDesktopBackend({ root, port = 0, workers = true } = {}) {
+export async function startDesktopBackend({ root, port = 0, workers = true, nativeInstance } = {}) {
   let stage='filesystem', network, closeDirectories;
   try {
   if (!root) throw new Error('client_data_root_required');
@@ -124,9 +124,9 @@ export async function startDesktopBackend({ root, port = 0, workers = true } = {
   stage='work_recovery';
   await recoverLocalWork(repo);
   stage='record_server';
-  const app = await createRecordServer({ repo, port, host: '127.0.0.1', seedDevelopment: false, localAccount: true, nativeInstance: process.env.LINGJI_NATIVE_INSTANCE });
+  const app = await createRecordServer({ repo, port, host: '127.0.0.1', seedDevelopment: false, localAccount: true, nativeInstance });
   stage='listen';
-  const detachTunnel = process.env.LINGJI_NATIVE_INSTANCE ? network.attachNativeTunnel(app.server, process.env.LINGJI_NATIVE_INSTANCE) : () => {};
+  const detachTunnel = nativeInstance ? network.attachNativeTunnel(app.server, nativeInstance) : () => {};
   const address = await app.start();
   stage='local_session';
   const session = await app.localSession();
@@ -157,8 +157,14 @@ if (process.argv[1] && await realpath(process.argv[1]).catch(() => null) === fil
   let backend;
   try {
     if (!process.argv[2]) throw new Error('client_data_root_required');
-    if (process.env.LINGJI_DESKTOP_KEY_INPUT === '1') {
-      const key = await new Promise((resolveKey,reject) => {
+    const nativeInput = process.env.LINGJI_NATIVE_INPUT === '1';
+    const keyInput = process.env.LINGJI_DESKTOP_KEY_INPUT === '1';
+    // Older signed shells supply the native identifier in the environment.
+    let nativeInstance = process.env.LINGJI_NATIVE_INSTANCE;
+    delete process.env.LINGJI_NATIVE_INSTANCE;
+    if (nativeInput || keyInput) {
+      const size = (nativeInput ? 16 : 0) + (keyInput ? 32 : 0);
+      const payload = await new Promise((resolveKey,reject) => {
         const input = process.stdin;
         function cleanup() {
           clearTimeout(timeout);
@@ -166,16 +172,19 @@ if (process.argv[1] && await realpath(process.argv[1]).catch(() => null) === fil
         }
         function ended() { cleanup(); reject(new Error('integrations_key_unavailable')); }
         function read() {
-          const bytes=input.read(32);
-          if (bytes) { cleanup(); resolveKey(bytes); }
+          const bytes=input.read(size);
+          if (bytes && bytes.length===size) { cleanup(); resolveKey(bytes); }
         }
         const timeout=setTimeout(ended,5000);
         input.on('readable',read); input.once('end',ended); input.once('error',ended);
         read();
       });
-      useDesktopIntegrationKey(process.argv[2], key);
+      try {
+        if (nativeInput) nativeInstance = payload.toString('hex', 0, 16);
+        if (keyInput) useDesktopIntegrationKey(process.argv[2], Buffer.from(payload.subarray(nativeInput ? 16 : 0)));
+      } finally { payload.fill(0); }
     }
-    backend = await startDesktopBackend({ root: resolve(process.argv[2]), workers: true });
+    backend = await startDesktopBackend({ root: resolve(process.argv[2]), workers: true, nativeInstance });
     console.log(JSON.stringify({ protocol: 1, url: backend.url, cookie: backend.session, sqlite: backend.sqlite, nonce: randomBytes(8).toString('hex') }));
   } catch (error) { console.error('[client-backend]', JSON.stringify(startupDiagnostic(error))); process.exit(1); }
   openLocalAsr();

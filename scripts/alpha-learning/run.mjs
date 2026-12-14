@@ -1,7 +1,9 @@
-import { spawn } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { flushAudioObject } from "../../services/records/src/audio-storage-sync.mjs";
+import { spawn, execFile } from "node:child_process";
 import { openSync, closeSync } from "node:fs";
-import { readFile, writeFile, mkdir, stat, cp } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, writeFile, mkdir, stat, cp, lstat, rename, rm } from "node:fs/promises";
+import { join, resolve, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
@@ -37,7 +39,170 @@ const writeLines = async (path, values) =>
     { mode: 0o600 },
   );
 
+const tools = [
+  "learning_data.py",
+  "build_learning_round.py",
+  "predict_learning.py",
+  "score_learning.py",
+  "finalize_learning_round.py",
+  "train_lora.py",
+  "intent_inputs.py",
+  "build_dataset.py",
+  "intent_policy.json",
+  "quantized_runtime.py",
+  "train_head.py",
+];
+const sshOptions=["-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UpdateHostKeys=no","-o","ConnectTimeout=10"];
 const activeCommands=new Set();
+export const learningSourceDigest=records=>createHash("sha256")
+  .update(JSON.stringify(records.map(row=>[row.id,row.generation,row.transcriptRevision])))
+  .digest("hex");
+
+// Recheck only the relevant row headers at every network boundary. Older
+// SQLite stores may predate the projection and need the snapshot reader.
+function sourceHeaders(root,ids){
+  const db=new DatabaseSync(join(resolve(root),"records.sqlite"),{readOnly:true});
+  try{
+    if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_feed_meta'").get()){
+      db.exec("BEGIN");
+      const lookup=db.prepare("SELECT json_extract(data,'$.analysisInput') AS value FROM record_feed_meta WHERE id=?");
+      const headers=[...ids].map(id=>lookup.get(id)?.value);
+      if(headers.every(Boolean))return headers.map(JSON.parse).filter(row=>row.kind==="record"&&!row.deleted&&Date.parse(row.deleteAt)>Date.now());
+    }
+  }finally{db.close();}
+  return readSnapshot(root,Date.now(),ids);
+}
+const validMarker=value=>typeof value==="string"&&/^\.lingji-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+function ownsRound(item,workspace,round,host,remoteBase){
+  return item?.host===host&&item.round===round&&typeof item.remoteGroup==="string"&&
+    /^alpha-\d{8}-[a-f0-9]{16}$/.test(item.remoteGroup)&&
+    item.remoteGroup.endsWith("-"+learningRemoteGroup(workspace).slice(-16))&&
+    item.remoteRoot===remoteBase+"/learning/"+item.remoteGroup+"-"+round&&
+    posix.normalize(item.remoteRoot)===item.remoteRoot;
+}
+
+async function parentAdapter(workspace,dir,previous,parent,host,remoteBase,required){
+  // Local labels from a non-training round may still be used by the CLI.
+  // A worker-approved parent, however, must never silently revert to base.
+  const unverified=()=>{throw Error("learning_parent_unverified");};
+  if(!required&&!await exists(join(dir,"checkpoint/lora-training-report.json")))return null;
+  // Previously a trailing slash in the configured base produced a doubled
+  // separator. Accept only that exact spelling for lookup, never expand
+  // cleanup permissions or normalize arbitrary historical paths.
+  const originalRoot=previous?.remoteRoot;
+  if(typeof previous?.remoteBase==="string"&&previous.remoteBase.endsWith("/")&&
+    previous.remoteBase.replace(/\/+$/,"")===remoteBase&&
+    originalRoot===previous.remoteBase+"/learning/"+previous.remoteGroup+"-"+parent)
+    previous={...previous,remoteBase,remoteRoot:remoteBase+"/learning/"+previous.remoteGroup+"-"+parent};
+  if(!ownsRound(previous,workspace,parent,host,remoteBase)||previous.remoteBase!==remoteBase||
+    previous.status!=="已完成")unverified();
+  const read=async name=>{
+    const path=join(dir,name);
+    if(!(await lstat(path)).isFile())unverified();
+    return json(path);
+  };
+  const report=await read("round-report.json");
+  if(!required&&report.promotionAllowed!==true)return null;
+  const cleanup=await read("remote-cleanup.json");
+  if(report.roundId!==parent||report.status!=="complete"||report.trained!==true||
+    report.promotionAllowed!==true||cleanup.status!=="complete"||cleanup.keepAdapter!==true||
+    cleanup.round!==parent||cleanup.remoteRoot!==originalRoot||
+    !(await lstat(join(dir,"checkpoint"))).isDirectory())unverified();
+  const training=await read("checkpoint/lora-training-report.json");
+  if(typeof training.adapter_sha256!=="string"||!/^[a-f0-9]{64}$/.test(training.adapter_sha256))unverified();
+  // Old completed receipts omitted their random marker. Their adapter bytes
+  // must still match the independently downloaded training report.
+  const marker=cleanup.ownershipMarker;
+  const legacy=marker===undefined&&cleanup.host===undefined&&cleanup.remoteGroup===undefined;
+  if(!legacy&&(!validMarker(marker)||!ownsRound(cleanup,workspace,parent,host,remoteBase)))unverified();
+  const path=previous.remoteRoot+"/checkpoint/adapter";
+  const checks=[
+    "set -e",
+    "cd -P "+shellQuote(path),
+    'test "$(pwd -P)" = '+shellQuote(path),
+    "test ! -L adapter_config.json && test -f adapter_config.json || exit 1",
+    "test ! -L adapter_model.safetensors && test -f adapter_model.safetensors || exit 1",
+    ...(marker?["test -f "+shellQuote("../../"+marker)+" && test ! -L "+shellQuote("../../"+marker)+" || exit 1"]:[]),
+    "printf '%s  adapter_model.safetensors\\n' "+training.adapter_sha256+" | sha256sum -c -",
+  ];
+  return {path,checks:"(\n"+checks.join("\n")+"\n)"};
+}
+
+// Persist authority before creating any remote plaintext. A path alone,
+// including a legacy receipt, cannot authorize deletion.
+async function receipt(dir, value) {
+  const path=join(dir,"remote-cleanup.json");
+  const temp=path+"."+randomUUID()+".tmp";
+  try {
+    await writeFile(temp,JSON.stringify(value)+"\n",{flag:"wx",mode:0o600,flush:true});
+    await rename(temp,path);
+    await flushAudioObject(path,dir);
+  } finally { await rm(temp,{force:true}); }
+}
+
+async function cleanupRound(dir, pending, remote) {
+  const root=shellQuote(pending.remoteRoot);
+  const marker=shellQuote(pending.ownershipMarker);
+  // Restrict cleanup to known outputs. Keep the marker for idempotence if
+  // the connection drops after deletion but before acknowledgement. A
+  // checkpoint adapter or unknown files must never be swept by a retry.
+  await remote([
+    "set -e",
+    "test ! -L "+root,
+    "cd -P "+root,
+    'test "$(pwd -P)" = '+root,
+    "test -f "+marker+" && test ! -L "+marker+" || exit 1",
+    "exec 9<"+marker,
+    "flock -n 9",
+    "test ! -L checkpoint",
+    "rm -f -- records.json asr-candidates.jsonl splits.json reviews-input.jsonl teacher.jsonl annotation-results.jsonl runtime-manifest.json round-report.json base-predictions.jsonl adapter-predictions.jsonl base-predictions.report.json adapter-predictions.report.json base-scores.json adapter-scores.json checkpoint/lora-training-report.json checkpoint/lora-reload-report.json",
+    // Discard only this live invocation's unpromoted adapter, never
+    // historical weights encountered during startup recovery.
+    ...(pending.pid===process.pid && pending.keepAdapter===false?[
+      "test ! -L checkpoint/adapter",
+      "rm -f -- checkpoint/adapter/adapter_model.safetensors checkpoint/adapter/adapter_config.json checkpoint/adapter/README.md",
+    ]:[]),
+    "test ! -L runtime",
+    "rm -f -- "+tools.map(tool=>shellQuote("runtime/"+tool)).join(" "),
+    "for dir in prelabel dataset .intent-dataset-????????; do",
+    '  test ! -L "$dir"',
+    '  if test -d "$dir"; then',
+    '    for file in cases.jsonl train.jsonl dev.jsonl test.jsonl weak-test.jsonl review.jsonl label-audit.jsonl asr-candidates.jsonl effective-reviews.jsonl asr-supervision.jsonl split-map.json manifest.json; do',
+    '      rm -f -- "$dir/$file"',
+    "    done",
+    "  fi",
+    "done",
+  ].join("\n"));
+  await receipt(dir,{...pending,pid:null,status:"complete"});
+}
+
+const retryCommand=(command,args)=>new Promise((resolve,reject)=>{
+  const child=execFile(command,args,{timeout:15000,killSignal:"SIGKILL",maxBuffer:16384,windowsHide:true},error=>error?reject(error):resolve());
+  activeCommands.add(child);
+  child.once("close",()=>activeCommands.delete(child));
+});
+
+export async function retryLearningCleanup({workspace,round,host,remoteBase,executeCommand=retryCommand,onBusy}) {
+  if(!validLearningServiceTarget({host,remoteBase}) || !/^r\d{3,6}$/.test(round))return false;
+  const dir=join(workspace,"rounds",round),path=join(dir,"remote-cleanup.json");
+  let pending;
+  try {
+    for(const folder of [workspace,join(workspace,"rounds"),dir])if(!(await lstat(folder)).isDirectory())return false;
+    const info=await lstat(path);
+    if(!info.isFile()||info.size>4096)return false;
+    pending=await json(path);
+  } catch(error){if(error.code==="ENOENT")return false;throw error;}
+  if(pending?.status!=="pending"||!ownsRound(pending,workspace,round,host,remoteBase)||
+    !validMarker(pending.ownershipMarker))return false;
+  if(pending.pid!==null){
+    if(!Number.isSafeInteger(pending.pid)||pending.pid<=0)return false;
+    try {process.kill(pending.pid,0);onBusy?.();return false;}
+    catch(error){if(error.code!=="ESRCH")return false;}
+  }
+  await cleanupRound(dir,pending,script=>executeCommand("ssh",[...sshOptions,host,script]));
+  return true;
+}
+
 async function execute(command, args, log) {
   const fd = openSync(log, "a", 0o600);
   return new Promise((resolve, reject) => {
@@ -93,6 +258,7 @@ export async function runLearningRound({
   executeCommand = execute,
 } = {}) {
   workspace = resolve(workspace);
+  if(typeof remoteBase==="string")remoteBase=remoteBase.replace(/\/+$/,"");
   if (
     !/^r\d{3,6}$/.test(round || "") ||
     (parent && !/^r\d{3,6}$/.test(parent)) ||
@@ -108,13 +274,17 @@ export async function runLearningRound({
     !validLearningServiceTarget({host,remoteBase})
   )
     throw Error("invalid_learning_parameters");
+  await mkdir(workspace,{recursive:true,mode:0o700});
+  if(!(await lstat(workspace)).isDirectory())throw Error("learning_unsafe_workspace");
   await mkdir(join(workspace, "rounds"), { recursive: true, mode: 0o700 });
+  if(!(await lstat(join(workspace,"rounds"))).isDirectory())
+    throw Error("learning_unsafe_workspace");
   const dir = join(workspace, "rounds", round);
   await mkdir(dir, { recursive: false, mode: 0o700 });
   const log = join(dir, "bridge.log");
   let meta, createdRemote = false, keepAdapter = false;
   const ownershipMarker=".lingji-"+randomUUID();
-  const sshOptions=["-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=10"];
+  let pending;
   const remote = (script) =>
     executeCommand(
       "ssh",
@@ -123,14 +293,17 @@ export async function runLearningRound({
     );
   const upload = (source, destination) =>
     executeCommand("scp", [...sshOptions,source, host + ":" + destination], log);
-  const download = (source, destination) =>
-    executeCommand("scp", [...sshOptions,host + ":" + source, destination], log);
+  const download = (sources, destination) =>
+    executeCommand("scp", [...sshOptions,...[sources].flat().map(source=>host+":"+source), destination], log);
   try {
-    const previous = parent
-      ? await json(join(workspace, "rounds", parent, "round.json"))
-      : null;
-    const group = previous?.remoteGroup || learningRemoteGroup(workspace);
-    if (!/^[a-zA-Z0-9_-]+$/.test(group)) throw Error("invalid_remote_group");
+    const parentDir=parent?join(workspace,"rounds",parent):null;
+    if(parentDir&&(!(await lstat(parentDir)).isDirectory()||
+      !(await lstat(join(parentDir,"round.json"))).isFile()))throw Error("learning_unsafe_workspace");
+    const previous=parentDir?await json(join(parentDir,"round.json")):null;
+    const adapter=parentDir?await parentAdapter(workspace,parentDir,previous,parent,host,remoteBase,Boolean(inputBundle)):null;
+    // A new round always belongs to this workspace, including after a
+    // migration. No inherited group can invalidate its recovery receipt.
+    const group=learningRemoteGroup(workspace);
     const remoteRoot = remoteBase + "/learning/" + group + "-" + round;
     const intake =
       inputBundle || refresh || !previous ? "intake-" + round : previous.intake;
@@ -184,11 +357,22 @@ export async function runLearningRound({
     const sourceDir=inputBundle||join(workspace,intake);
     const original = (await json(join(sourceDir, "records.json"))).records;
     const registry = await json(join(sourceDir, "registry.json"));
-    const currentSources=()=>{
+    if(inputBundle){
+      const manifest=await json(join(inputBundle,"manifest.json")).catch(error=>{
+        if(error.code!=="ENOENT")throw error;
+        return null;
+      });
+      // Legacy bundles predate these fields. A new bundle must still match
+      // the exact approved sources if cleanup won the race before startup.
+      if(manifest&&(Object.hasOwn(manifest,"approvedSourceCount")||Object.hasOwn(manifest,"approvedSourceDigest"))&&
+        (manifest.approvedSourceCount!==original.length||manifest.approvedSourceDigest!==learningSourceDigest(original)))
+        throw Error("learning_approval_changed");
+    }
+    const currentSources=(headersOnly=false)=>{
       const live=new Map();
       for(const root of new Set(Object.values(registry).map(value=>value.root))){
         const selected=new Set(original.filter(row=>registry[row.id]?.root===root).map(row=>row.id));
-        for(const value of readSnapshot(root,Date.now(),selected))live.set(value.id,value);
+        for(const value of headersOnly?sourceHeaders(root,selected):readSnapshot(root,Date.now(),selected))live.set(value.id,value);
       }
       return original.filter(value=>{
         const current=live.get(value.id);
@@ -196,15 +380,14 @@ export async function runLearningRound({
       });
     };
     const records = currentSources();
-    const assertCurrent=()=>{
-      const current=new Set(currentSources().map(row=>row.id));
+    const assertCurrent=(full=false)=>{
+      const current=new Set(currentSources(!full).map(row=>row.id));
       if(!records.length || records.some(row=>!current.has(row.id)) || (inputBundle && records.length!==original.length))
         throw Error("learning_approval_changed");
     };
     assertCurrent();
     const valid = new Set(records.map((value) => value.id));
     await store(join(dir, "records.json"), { records });
-    const parentDir = parent ? join(workspace, "rounds", parent) : null;
     const asrSource = inputBundle
       ? join(inputBundle, "asr-candidates.jsonl")
       : parentDir &&
@@ -215,28 +398,23 @@ export async function runLearningRound({
       join(dir, "asr-candidates.jsonl"),
       (await lines(asrSource)).filter((value) => valid.has(value.recordId)),
     );
+    pending={round,host,remoteGroup:group,remoteRoot,ownershipMarker,status:"pending",pid:process.pid};
+    await receipt(dir,pending);
     await remote(
       "set -e\numask 077\nmkdir -p " +
         shellQuote(remoteBase + "/learning") +
+        '\ntest "$(cd -P '+shellQuote(remoteBase+"/learning")+' && pwd -P)" = '+shellQuote(remoteBase+"/learning")+
         "\nmkdir " +
         shellQuote(remoteRoot) + "\n: > " + shellQuote(remoteRoot+"/"+ownershipMarker),
     );
     createdRemote=true;
-    await store(join(dir,"remote-cleanup.json"),{round,remoteRoot,status:"pending"});
+    // If SSH drops while remote Python is writing, cleanup must wait for
+    // that command to release this round's marker, including on a retry.
+    const runRemote=script=>{
+      assertCurrent();
+      return remote("set -e\nexec 9<"+shellQuote(remoteRoot+"/"+ownershipMarker)+"\nflock -n 9\n"+script);
+    };
     await remote("mkdir " + shellQuote(remoteRoot + "/runtime"));
-    const tools = [
-      "learning_data.py",
-      "build_learning_round.py",
-      "predict_learning.py",
-      "score_learning.py",
-      "finalize_learning_round.py",
-      "train_lora.py",
-      "intent_inputs.py",
-      "build_dataset.py",
-      "intent_policy.json",
-      "quantized_runtime.py",
-      "train_head.py",
-    ];
     const runtimeHashes = {};
     for (const tool of tools) {
       runtimeHashes[tool] = createHash("sha256")
@@ -267,6 +445,7 @@ export async function runLearningRound({
           ((await exists(join(parentDir, "dataset/split-map.json")))
             ? join(parentDir, "dataset/split-map.json")
             : join(parentDir, "prelabel/split-map.json"));
+      assertCurrent();
       await upload(path, remoteRoot + "/splits.json");
       splits = " --splits " + shellQuote(remoteRoot + "/splits.json");
     }
@@ -280,7 +459,7 @@ export async function runLearningRound({
       splits +
       " --train-limit 2048 --per-record " +
       perRecord;
-    await remote(
+    await runRemote(
       "set -e\ncd " +
         shellQuote(remoteBase) +
         "\n.venv/bin/python -u " +
@@ -291,7 +470,9 @@ export async function runLearningRound({
         shellQuote(remoteRoot + "/prelabel"),
     );
     await mkdir(join(dir, "prelabel"), { mode: 0o700 });
+    assertCurrent();
     await download(remoteRoot + "/prelabel/*", join(dir, "prelabel"));
+    assertCurrent();
     if (prepareOnly) return await finishPreparation(dir, round, meta);
     const cases = await lines(join(dir, "prelabel/cases.jsonl")),
       lookup = new Map(cases.map((value) => [value.sample_id, value]));
@@ -331,6 +512,7 @@ export async function runLearningRound({
     await writeLines(join(dir, "reviews-input.jsonl"), reviews);
     assertCurrent();
     await upload(join(dir, "teacher.jsonl"), remoteRoot + "/teacher.jsonl");
+    assertCurrent();
     await upload(
       join(dir, "reviews-input.jsonl"),
       remoteRoot + "/reviews-input.jsonl",
@@ -347,23 +529,21 @@ export async function runLearningRound({
       (acceptSilver ? " --accept-silver" : "") +
       " --output " +
       shellQuote(remoteRoot + "/dataset");
-    await remote("set -e\ncd " + shellQuote(remoteBase) + "\n" + build);
+    await runRemote("set -e\ncd " + shellQuote(remoteBase) + "\n" + build);
     await mkdir(join(dir, "dataset"), { mode: 0o700 });
+    assertCurrent();
     await download(remoteRoot + "/dataset/*", join(dir, "dataset"));
     const train = await lines(join(dir, "dataset/train.jsonl"));
     const both =
       !prepareOnly && new Set(train.map((row) => row.family)).size === 2;
-    const parentCheckpoint =
-      previous &&
-      (await exists(join(parentDir, "checkpoint/lora-training-report.json")))
-        ? previous.remoteRoot + "/checkpoint/adapter"
-        : null;
+    const parentCheckpoint=adapter?.path;
     const baseline = parentCheckpoint
       ? " --adapter " + shellQuote(parentCheckpoint)
       : "";
     const commands = [
       "set -e",
       "cd " + shellQuote(remoteBase),
+      ...(adapter?[adapter.checks]:[]),
       ".venv/bin/python -u " +
         shellQuote(remoteRoot + "/runtime/predict_learning.py") +
         " --model-dir " +
@@ -399,19 +579,10 @@ export async function runLearningRound({
           shellQuote(remoteRoot + "/dataset/train.jsonl") +
           " --output-dir " +
           shellQuote(remoteRoot + "/checkpoint") +
-          " --max-examples 2048 --verify-only",
-      );
-      commands.push(
-        ".venv/bin/python -u " +
-          shellQuote(remoteRoot + "/runtime/predict_learning.py") +
-          " --model-dir " +
-          shellQuote(remoteBase + "/model") +
-          " --cases " +
+          " --max-examples 2048 --verify-only --predict-cases " +
           shellQuote(remoteRoot + "/dataset/cases.jsonl") +
-          " --output " +
-          shellQuote(remoteRoot + "/adapter-predictions.jsonl") +
-          " --adapter " +
-          shellQuote(remoteRoot + "/checkpoint/adapter"),
+          " --prediction-output " +
+          shellQuote(remoteRoot + "/adapter-predictions.jsonl"),
       );
     }
     commands.push(
@@ -447,23 +618,30 @@ export async function runLearningRound({
         " --round-id " +
         shellQuote(round),
     );
-    assertCurrent();
-    await remote(
+    assertCurrent(true);
+    await runRemote(
       "cd " +
         shellQuote(remoteBase) +
         "\nflock -n .learning-gpu.lock sh -c " +
         shellQuote(commands.join("\n")),
     );
-    await download(remoteRoot + "/*.json*", dir);
+    // Remote outputs cannot overwrite local-only round metadata, pending
+    // cleanup authority or source snapshots that were scrubbed in flight.
+    const outputs=["annotation-results.jsonl","round-report.json",
+      "base-scores.json","base-predictions.jsonl","base-predictions.report.json"];
+    if(both)outputs.push("adapter-scores.json","adapter-predictions.jsonl","adapter-predictions.report.json");
+    assertCurrent();
+    await download(outputs.map(name=>remoteRoot+"/"+name),dir);
     if (both) {
       await mkdir(join(dir, "checkpoint"), { mode: 0o700 });
-      await download(
-        remoteRoot + "/checkpoint/*.json",
-        join(dir, "checkpoint"),
-      );
+      assertCurrent();
+      await download(["lora-training-report.json","lora-reload-report.json"].map(
+        name=>remoteRoot+"/checkpoint/"+name),join(dir,"checkpoint"));
     }
     const report = await json(join(dir, "round-report.json"));
-    assertCurrent();
+    assertCurrent(true);
+    if(report.roundId!==round||report.status!=="complete"||report.trained!==both)
+      throw Error("invalid_learning_report");
     keepAdapter = report.trained === true && report.promotionAllowed === true;
     meta.status = "已完成";
     meta.completedAt = new Date().toISOString();
@@ -489,16 +667,19 @@ export async function runLearningRound({
       });
     throw error;
   } finally {
-    if(createdRemote){
-      // Only this invocation's newly created round is eligible. Keep an
-      // approved checkpoint for the next round, never the uploaded sources.
-      const root=shellQuote(meta.remoteRoot);
-      const cleanup=keepAdapter
-        ? "set -e\ncd "+root+"\nfind . -mindepth 1 -maxdepth 1 ! -name checkpoint -exec rm -rf -- {} +\nfind checkpoint -mindepth 1 -maxdepth 1 ! -name adapter -exec rm -rf -- {} +"
-        : "rm -rf -- "+root;
-      // A path alone is not authority to delete a previous or replaced round.
-      await remote("set -e\ntest ! -L "+root+"\ntest -f "+shellQuote(meta.remoteRoot+"/"+ownershipMarker)+"\n"+cleanup);
-      await store(join(dir,"remote-cleanup.json"),{round,remoteRoot:meta.remoteRoot,status:"complete",keepAdapter});
+    if(pending){
+      pending.keepAdapter=keepAdapter;
+      let cleanupConfirmed=false;
+      try {
+        if(createdRemote){
+          await cleanupRound(dir,pending,remote);
+          cleanupConfirmed=true;
+        }
+      } finally {
+        // A live bridge is never eligible for background reclamation.
+        if(!cleanupConfirmed)
+          await receipt(dir,{...pending,pid:null});
+      }
     }
   }
 }

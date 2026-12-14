@@ -11,9 +11,9 @@ import { currentMinutesJob, speakerLabels } from '../minutes-views';
 import { MinutesUsage } from './MinutesUsage';
 import { TopicMap } from './TopicMap';
 import { MinutesTree, SpeakerMinutes, DecisionMinutes, MinuteSpeakers } from './MinutesViews';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowClockwise, Check, Sparkle, PencilSimple, ArrowsOutSimple, ArrowsInSimple } from '@phosphor-icons/react';
-import type { Evidence, Minutes as MinutesModel, RecordDetail, Segment } from '../model';
+import type { Evidence, MeetingScreenshot, Minutes as MinutesModel, RecordDetail, Segment } from '../model';
 import { api, ApiError, messageOf } from '../api';
 import { Select } from './Select';
 import { Button, CloseButton, Empty, Status, Modal } from './ui';
@@ -32,10 +32,10 @@ function readingDocument(minutes: MinutesModel) {
   const content=manualMinutesContent(minutes,(section,index)=>positions.push({section,index}));
   return {content,positions};
 }
-const MinutesDocumentSection=memo(function MinutesDocumentSection({section,sectionIndex,editable,speakers,cite,change,children}:{children:ReactNode;section:MinutesModel['sections'][number];sectionIndex:number;editable:boolean;speakers:Map<string,string>;cite:(ref:Evidence)=>void;change:(sectionIndex:number,itemIndex:number,text:string)=>void}){
+const MinutesDocumentSection=memo(function MinutesDocumentSection({section,sectionIndex,editable,speakers,cite,change,frames}:{frames?:readonly MeetingScreenshot[];section:MinutesModel['sections'][number];sectionIndex:number;editable:boolean;speakers:Map<string,string>;cite:(ref:Evidence)=>void;change:(sectionIndex:number,itemIndex:number,text:string)=>void}){
   return <section className="minutes-section"><h4>{section.heading}</h4>{section.items.map((item,itemIndex)=><div className="minute-item" key={itemIndex}>
     <MinuteSpeakers evidence={item.evidence} speakers={speakers}/>{editable ? <textarea aria-label={`${section.heading}第 ${itemIndex + 1} 项`} value={item.text} onChange={event=>change(sectionIndex,itemIndex,event.target.value)}/> : <p>{item.text}</p>}
-  </div>)}{children}</section>;
+  </div>)}{frames?.length ? <MinutesScreenshots frames={frames}/> : null}</section>;
 });
 
 const minutesViews = [{id:'ai',label:'树视图'},{id:'tables',label:'表格与图表'},{id:'speakers',label:'发言人总结'},{id:'decisions',label:'关键决策'},{id:'document',label:'正文'}];
@@ -105,7 +105,7 @@ export function MinutesPanel({ contextVisible = false, viewTarget, openTranscrip
   const citeMinutes=useCallback((ref:Evidence)=>cite(ref,snapshot,revision),[cite,snapshot,revision]);
   const documentSnapshot=draft?.evidenceSnapshot ?? snapshot,documentRevision=draft?.transcriptRevision ?? revision;
   const citeDocument=useCallback((ref:Evidence)=>cite(ref,documentSnapshot,documentRevision),[cite,documentSnapshot,documentRevision]);
-  const speakers=useMemo(()=>speakerLabels(minutes?.evidenceSnapshot || [], record.speakers, record.segments),[minutes,record.speakers,record.segments]);
+  const speakers=useMemo(()=>minutes ? speakerLabels(minutes.evidenceSnapshot || [], record.speakers, record.segments) : new Map<string,string>(),[minutes,record.speakers,record.segments]);
   const documentSpeakers=draft && draftSpeakers ? draftSpeakers : speakers;
   const showPreview = previewOpen && running && !minutes && !historical && !draft && !record.minutes?.edited && view === 'ai';
   const formal = minutes === record.minutes && Boolean(minutes); const runtime = running ? job?.runtime : minutes?.runtime;
@@ -116,12 +116,13 @@ export function MinutesPanel({ contextVisible = false, viewTarget, openTranscrip
   const {frames,unavailable}=useMinutesScreenshots(record.id,wantsImages?minutes?.visualRevision:undefined);
   const documentContent=readDocument?.content;
   const documentMinutes=draft||documentContent||minutes;
+  // Editing prose does not move its frozen citations or screenshot anchors.
+  const positions = draft ? draftPositions.current : readDocument?.positions;
   const documentImages=useMemo(()=>{
-    if(!minutes||view!=='document'||!frames.length)return null;
-    const positions=draft?draftPositions.current:readDocument?.positions||[];
-    const {placed,other}=placeMeetingImages(draft||minutes,positions.map(value=>value.section),frames);
+    if(!positions || view!=='document' || !frames.length)return null;
+    const {placed,other}=placeMeetingImages({evidenceSnapshot:documentSnapshot},positions.map(value=>value.section),frames);
     return {bySection:new Map(positions.map(({index},position)=>[index,placed[position]])),other};
-  },[draft,minutes,readDocument,frames,view]);
+  },[documentSnapshot,positions,frames,view]);
   const displayedActions=(draft||documentContent||minutes)?.actions||[];
   const Container = inline ? 'section' : 'aside';
   const highlightsVisible = visible && focusOpen && !focusSuspended;
@@ -148,7 +149,7 @@ export function MinutesPanel({ contextVisible = false, viewTarget, openTranscrip
           {view==='speakers' && <SpeakerMinutes minutes={minutes} speakerMap={speakers} cite={citeMinutes}/>}
           {view==='decisions' && <DecisionMinutes speakerMap={speakers} minutes={minutes} cite={citeMinutes}/>}
           {view==='topics' && <TopicMap minutes={minutes}/>}
-          {view==='document' && documentMinutes?.sections.map((section,sectionIndex)=><MinutesDocumentSection key={sectionIndex} section={section} sectionIndex={sectionIndex} editable={Boolean(draft)} speakers={documentSpeakers} cite={citeDocument} change={changeDraftItem}><MinutesScreenshots frames={documentImages?.bySection.get(sectionIndex)||[]}/></MinutesDocumentSection>)}
+          {view==='document' && documentMinutes?.sections.map((section,sectionIndex)=><MinutesDocumentSection key={sectionIndex} section={section} sectionIndex={sectionIndex} editable={Boolean(draft)} speakers={documentSpeakers} cite={citeDocument} change={changeDraftItem} frames={documentImages?.bySection.get(sectionIndex)}/>)}
           {view==='document'&&Boolean(documentImages?.other.length)&&<section className="minutes-section"><h4>{otherMeetingImages}</h4><MinutesScreenshots frames={documentImages!.other}/></section>}
           {wantsImages&&unavailable&&<p className="muted" role="status">会议截图暂不可用</p>}
           {draft && <div className="actions"><Button variant="primary" disabled={busy} onClick={async () => { if (await edit(draft)) setDraft(null); }}><Check size={16}/>保存修订</Button><Button disabled={busy} onClick={() => setDraft(null)}>取消</Button></div>}

@@ -29,12 +29,18 @@ def main():
     parser.add_argument('--adapter', type=pathlib.Path)
     args = parser.parse_args()
     os.umask(0o077)
+    predict_cases(args)
+
+
+def predict_cases(args, engine=None):
+    """Pass the verified engine only after independent reload checks pass."""
     if args.output.exists():
         raise ValueError('Prediction output already exists; use a new round artifact')
     if not args.cases.stat().st_size:
         raise ValueError('Empty prediction round')
-    from quantized_runtime import QuantizedDecisionEngine
-    engine = QuantizedDecisionEngine(args.model_dir, lora_adapter=args.adapter)
+    if engine is None:
+        from quantized_runtime import QuantizedDecisionEngine
+        engine = QuantizedDecisionEngine(args.model_dir, lora_adapter=args.adapter)
     count = calls = failures = 0
     started = time.monotonic()
     args.output.parent.mkdir(parents=True,exist_ok=True)

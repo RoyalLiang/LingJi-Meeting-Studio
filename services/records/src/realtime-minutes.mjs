@@ -1,16 +1,15 @@
 import { withMinutesVocabulary } from './minutes-vocabulary.mjs';
-import { groundSpeakerSummaries, orderMinutesTimelines } from '../../../packages/records/src/minutes-quality.mjs';
+import { MAX_AUDIO_SAMPLES, referencedChunks, validateAudioMinutes } from './audio-minutes.mjs';
 import { minutesTimeoutMs } from './minutes-deadline.mjs';
-import { minutesInstructions, normalizeMinutesOutput } from './minutes-prompts.mjs';
+import { minutesInstructions } from './minutes-prompts.mjs';
 import { createHash } from 'node:crypto';
 import { openRealtime } from './openai-realtime.mjs';
 import { configured, normalizeConfig } from './config.mjs';
-import { emit, requireThat, validateMinutes } from '../../../packages/records/src/record.mjs';
+import { emit, requireThat } from '../../../packages/records/src/record.mjs';
 
 const owners = new WeakMap();
 const entries = repo => { if (!owners.has(repo)) owners.set(repo, new Map()); return owners.get(repo); };
 const fingerprint = config => createHash('sha256').update(JSON.stringify([config.OPENAI_REALTIME_URL, config.OPENAI_REALTIME_MODEL, config.OPENAI_REALTIME_API_KEY])).digest('hex');
-const MAX_AUDIO_SAMPLES = 16000 * 300;
 const MAX_AGE_MS = 5 * 60 * 1000;
 const sourceTime = (record, chunk) => (record.sources.find(source => source.id === chunk.sourceId)?.timelineOffsetMs || 0) + chunk.sampleOffset / 16;
 export const realtimeEnabled = config => config.MINUTES_MODE === 'openai-realtime';
@@ -106,21 +105,48 @@ export async function processRealtimeAudio(repo, record, config, factory = openR
   }
 }
 
+// A job can run several windows concurrently. Each socket handles one response at
+// a time, and only the input items referenced by that window enter the response.
+export function createRealtimeMinutesJob(repo, recordId, factory = openRealtime) {
+  const sessions = new Set();
+  return {
+    generate: (job, config, options) => generateRealtimeMinutes(repo, recordId, job, config, options, factory, sessions),
+    close() {
+      for (const entry of sessions) entry.client.close();
+      sessions.clear();
+    },
+  };
+}
 
+function historicalSession(sessions, record, config, factory, chunks) {
+  const key = fingerprint(config);
+  for (const entry of sessions) {
+    if (entry.pending) continue;
+    const added = chunks.reduce((sum, chunk) => sum + (entry.audio.has(chunk.key) ? 0 : chunk.sampleCount), 0);
+    if (entry.generation === record.generation && entry.fingerprint === key &&
+        Date.now() - entry.createdAt < MAX_AGE_MS && entry.samples + added <= MAX_AUDIO_SAMPLES) return entry;
+    entry.client.close();
+    sessions.delete(entry);
+  }
+  const entry = newEntry(record, config, factory);
+  sessions.add(entry);
+  return entry;
+}
 
-export async function generateRealtimeMinutes(repo, recordId, job, input, options = {}, factory = openRealtime) {
+export async function generateRealtimeMinutes(repo, recordId, job, input, options = {}, factory = openRealtime, sessions) {
   const config = normalizeConfig(input);
   requireThat(realtimeConfigured(config), 'realtime_not_configured', 503);
   const record = await repo.get(recordId);
   requireThat(record && !record.deleted && record.generation === job.generation, 'stale_job', 410);
   requireThat(record.realtimeAudioConsent, 'realtime_audio_consent_required', 403);
   const refs = job.snapshot || [];
-  const chunks = job.stage === 'synthesis' ? [] : record.chunks.filter(chunk => !chunk.expired && refs.some(segment => segment.sourceId === chunk.sourceId && segment.startMs < sourceTime(record,chunk) + chunk.sampleCount / 16 && segment.endMs > sourceTime(record,chunk)));
+  const chunks = job.stage === 'synthesis' ? [] : referencedChunks(record, refs, 'realtime_audio_window_limit');
   requireThat(job.stage === 'synthesis' || chunks.length > 0, 'realtime_audio_unavailable', 409);
   requireThat(chunks.reduce((sum, chunk) => sum + chunk.sampleCount, 0) <= MAX_AUDIO_SAMPLES, 'realtime_audio_window_limit', 422);
   let entry = entries(repo).get(recordId);
   const shared = entry && !entry.closed && entry.generation === record.generation && entry.fingerprint === fingerprint(config) && Date.now() - entry.createdAt < MAX_AGE_MS && chunks.every(chunk => entry.audio.has(chunk.key));
-  if (!shared) entry = newEntry(record, config, factory);
+  options.signal?.throwIfAborted();
+  if (!shared) entry = sessions ? historicalSession(sessions, record, config, factory, chunks) : newEntry(record, config, factory);
   try {
     return await serial(entry, async () => {
       await entry.client.ready;
@@ -130,19 +156,16 @@ export async function generateRealtimeMinutes(repo, recordId, job, input, option
       const inputItems = [...new Set(audio.map(item => item.itemId))].map(id => ({ type: 'item_reference', id }));
       inputItems.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text: JSON.stringify(data) }] });
       const result = await entry.client.respond(inputItems, minutesInstructions(job,true), { ...options, timeoutMs: minutesTimeoutMs(job) });
-      const validationSnapshot=job.validationSnapshot || refs;
-      normalizeMinutesOutput(result);
-      groundSpeakerSummaries(result,validationSnapshot);
-      orderMinutesTimelines(result,validationSnapshot);
-      validateMinutes(result,validationSnapshot,job.liveContext,{newEvidenceOnly:true});
+      validateAudioMinutes(result, job);
       // Preserve the provider/item ↔ durable audio ↔ frozen transcript chain.
       result.audioEvidence = audio.map(({ itemId, sourceId, epoch, sequence, startMs, endMs, chunkKey }) => ({ itemId, sourceId, epoch, sequence, startMs, endMs, chunkKey }));
       return result;
     });
   } catch (error) {
     if (shared && entries(repo).get(recordId) === entry) closeRealtime(repo, recordId);
+    if (!shared && sessions?.delete(entry)) entry.client.close();
     throw error;
-  } finally { if (!shared) entry.client.close(); }
+  } finally { if (!shared && !sessions) entry.client.close(); }
 }
 
 export async function testRealtime(config) {

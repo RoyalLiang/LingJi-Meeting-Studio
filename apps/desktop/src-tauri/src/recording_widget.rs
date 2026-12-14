@@ -9,13 +9,15 @@ pub fn native_heartbeat(app: &AppHandle) {
     let Some(status) = client.captures.native_status() else { return; };
     let report = Report { recording:status.recording,microphone_on:status.microphone_on,paused:status.paused,can_resume:status.can_resume,busy:false,suppress_auto_minimize:false,duration_ms:status.duration_ms,rms:status.rms };
     let widget = app.state::<RecordingWidget>();
+    let mut notify = true;
     let hide = widget.0.lock().is_ok_and(|mut widget| {
+        notify = widget.needs_report(&report);
         let hide = widget.active() && !report.recording && !report.paused;
         widget.update(report.clone());
         hide
     });
     if hide { hide_floating(app); }
-    let _ = app.emit_to("recording-widget", "recording-widget-state", report);
+    if notify { let _ = app.emit_to("recording-widget", "recording-widget-state", report); }
     client.menu_bar.report(crate::menu_status::Report { authenticated:true,record_title:"当前会议".into(),capture:if status.recording {"recording"} else if status.paused {"paused"} else {"sealed"}.into(),recording:status.recording,busy:false,pending_count:status.pending_count,connection:"local".into() });
 }
 
@@ -45,7 +47,7 @@ fn dock(reference: &WebviewWindow, floating: &WebviewWindow) -> Result<(), Strin
     Ok(())
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Report {
     pub recording: bool,
@@ -69,6 +71,9 @@ struct Widget {
 }
 impl Widget {
     fn active(&self) -> bool { self.report.recording || self.report.paused || self.report.busy }
+    fn needs_report(&self, next: &Report) -> bool {
+        next.recording || next.busy || self.pending_start || &self.report != next
+    }
     fn update(&mut self, report: Report) -> bool {
         if report.recording && !self.report.recording && !report.suppress_auto_minimize {
             self.pending_start = true;
@@ -144,6 +149,7 @@ pub async fn recording_widget_update(
     }
     let (open, was_active) = {
         let mut current = widget.0.lock().map_err(|_| "recording status unavailable")?;
+        if !current.needs_report(&report) { return Ok(()); }
         let active = current.active();
         (current.update(report.clone()), active)
     };
@@ -512,6 +518,18 @@ mod tests {
             ..Report::default()
         }));
         assert!(!widget.update(Report::default()));
+    }
+    #[test]
+    fn duplicate_idle_and_paused_reports_skip_ipc_without_losing_transitions() {
+        let mut widget = Widget::default();
+        assert!(!widget.needs_report(&Report::default()));
+        let mut report = Report { paused:true, ..Report::default() };
+        assert!(widget.needs_report(&report));
+        widget.update(report.clone());
+        assert!(!widget.needs_report(&report));
+        report.can_resume = true;
+        assert!(widget.needs_report(&report));
+        assert!(widget.needs_report(&Report::default()));
     }
     #[test]
     fn suppress_auto_minimize_keeps_main_visible_for_partial_capture_errors() {

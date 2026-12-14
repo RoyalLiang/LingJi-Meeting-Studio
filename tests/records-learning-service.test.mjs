@@ -17,6 +17,8 @@ test('learning has no default remote target and settings persist, validate and c
     assert.deepEqual(learningServiceTarget(await readConfig(root,{})),{host:'learning-host',remoteBase:'/opt/learning'});
     await assert.rejects(saveConfig(root,{LEARNING_SSH_HOST:'-oProxyCommand=evil'},{}),{code:'invalid_learning_service_config'});
     await assert.rejects(saveConfig(root,{LEARNING_REMOTE_BASE:'relative/path'},{}),{code:'invalid_learning_service_config'});
+    await assert.rejects(saveConfig(root,{LEARNING_REMOTE_BASE:'/opt/../other'},{}),{code:'invalid_learning_service_config'});
+    assert.equal(learningServiceTarget({LEARNING_REMOTE_BASE:'/opt/learning/'}).remoteBase,'/opt/learning');
     await assert.rejects(saveConfig(root,{LEARNING_SSH_HOST:''},{}),{code:'invalid_learning_service_config'});
     await saveConfig(root,{LEARNING_SSH_HOST:'',LEARNING_REMOTE_BASE:''},{});
     assert.deepEqual(learningServiceTarget(await readConfig(root,{})),{host:'',remoteBase:''});

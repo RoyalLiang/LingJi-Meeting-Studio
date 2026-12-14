@@ -100,6 +100,7 @@ def verify(args, samples, digest):
               "runtime": engine.runtime_info(), "quality_benchmark": False}
     (args.output_dir / "lora-reload-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(report, ensure_ascii=False), flush=True)
+    return engine
 
 
 def train(args, samples, digest):
@@ -207,6 +208,8 @@ def main():
     parser.add_argument("--rank", type=int, default=4)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--verify-only", action="store_true", help="Reload a saved adapter in a separate process")
+    parser.add_argument("--predict-cases", type=pathlib.Path)
+    parser.add_argument("--prediction-output", type=pathlib.Path)
     parser.add_argument("--max-examples", type=int, default=64, help="Explicit learning-round cap; legacy default remains 64")
     parser.add_argument("--balance-families", action="store_true", help="Alternate task families with a deterministic shuffled schedule")
     parser.add_argument("--resume-adapter", type=pathlib.Path)
@@ -214,12 +217,18 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.steps <= 2000 or not 1 <= args.rank <= 8 or not 0 < args.learning_rate <= 1e-3 or not 1 <= args.max_examples <= 2048:
         raise ValueError("Bounded run: steps 1–2000, examples 1–2048, rank 1–8, learning rate (0, 0.001]")
+    if (args.predict_cases or args.prediction_output) and not (args.verify_only and args.predict_cases and args.prediction_output):
+        parser.error("Prediction requires --verify-only, --predict-cases and --prediction-output")
     if not args.verify_only and args.output_dir.exists() and any(args.output_dir.iterdir()):
         raise ValueError('Training output is not empty; select a new round checkpoint directory')
     args.output_dir.mkdir(parents=True, exist_ok=True)
     samples, digest = examples(args.dataset, args.max_examples)
     if args.verify_only:
-        verify(args, samples, digest)
+        engine = verify(args, samples, digest)
+        if args.predict_cases:
+            from predict_learning import predict_cases
+            predict_cases(argparse.Namespace(cases=args.predict_cases, output=args.prediction_output,
+                                             adapter=args.output_dir / "adapter"), engine)
     else:
         train(args, samples, digest)
 

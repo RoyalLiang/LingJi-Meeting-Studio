@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { encryptShare, decryptShare, normalizeEncryptedEnvelope, shareFingerprint } from '../packages/records/src/encrypted-share.mjs';
 import { encryptedShareRoute, retentionQueries } from '../apps/site/src/encrypted-shares.mjs';
+import { createSiteWorker } from '../apps/site/src/worker.mjs';
 import { createPublishedContent } from '../packages/records/src/published-content.mjs';
 import { exampleContent } from '../apps/site/src/example.mjs';
 import { createEncryptedSharing } from '../services/records/src/encrypted-sharing.mjs';
@@ -25,7 +26,7 @@ async function relay(t, env = {}, seed) {
   let loseResponse = false;
   const db = { withSession() { return this; }, prepare(sql) { return { bind(...args) { return { async first() { return sqlite.prepare(sql).get(...args); }, async run() { const result = sqlite.prepare(sql).run(...args); if (loseResponse && sql.startsWith('INSERT')) { loseResponse = false; throw Error('response lost'); } return { meta: { changes: Number(result.changes) } }; } }; } }; } };
   const call = (path, method = 'GET', value, ip = '192.0.2.1') => encryptedShareRoute(new Request('https://fixture.invalid' + path, { method, headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': ip }, ...(value ? { body: JSON.stringify(value) } : {}) }), { ...env, DB: db, ASSETS: { fetch: async () => new Response(await readFile(new URL('../apps/site/public/encrypted.html', import.meta.url), 'utf8')) } });
-  return { sqlite, call, loseNextCommit() { loseResponse = true; } };
+  return { sqlite, call, db, loseNextCommit() { loseResponse = true; } };
 }
 const wire = encrypted => ({ requestId: crypto.randomUUID(), token: encrypted.token, revokeToken: encrypted.revokeToken, envelope: encrypted.envelope });
 
@@ -320,7 +321,8 @@ test('0004 preserves existing ciphertext, replay fences and the rolling quota ac
   assert.equal((await remote.call(base, 'POST', next, ip)).status, 201);
   assert.notEqual(db.prepare('SELECT creator_hash FROM encrypted_shares WHERE request_id=?').get(next.requestId).creator_hash, sha(ip));
   const blocked = wire(await encryptShare(exampleContent));
-  await assert.rejects(remote.call(base, 'POST', blocked, ip), {status:429});
+  await assert.rejects(remote.call(base, 'POST', blocked, ip), error =>
+    error.status === 429 && error.retryAfter > 3500 && error.retryAfter <= 3600);
   await assert.rejects(remote.call(base+'/'+blocked.token, 'DELETE', blocked, ip), {status:429});
   assert.equal((await remote.call(path, 'DELETE', old, ip)).status, 200);
   await assert.rejects(remote.call(base, 'POST', old, ip), {status:410});
@@ -336,6 +338,19 @@ test('global rolling quota counts tombstones but never blocks existing revocatio
   const insert = db.prepare('INSERT INTO encrypted_shares VALUES(?,?,?,?,?,?,?,?,?,?)');
   for (let i = 0; i < 1999; i++) insert.run('id'+i, 'request'+i, 'token'+i, 'hash', '', null, '', now, now+86400000, now);
   assert.equal((await remote.call(base, 'POST', active)).status, 201);
+  // A sustained quota denial may opportunistically clear a single batch only.
+  for (let i=0;i<70;i++) insert.run('expired'+i,'expired'+i,'expired'+i,'hash','creator','ciphertext','hash',1,2,null);
+  const worker = createSiteWorker();
+  for (let i=0;i<3;i++) {
+    const denied = await worker.fetch(new Request('https://fixture.invalid'+base, {
+      method:'POST',headers:{'Content-Type':'application/json','cf-connecting-ip':'192.0.2.206'},body:JSON.stringify(pending)
+    }), {DB:remote.db});
+    assert.equal(denied.status,429);
+    assert.equal((await denied.json()).error,'share_upload_limit');
+    const seconds = Number(denied.headers.get('Retry-After'));
+    assert.ok(seconds > 86300 && seconds <= 86400);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM encrypted_shares WHERE expires_at=2 AND payload IS NOT NULL').get().n,6);
   await assert.rejects(remote.call(base, 'POST', pending), {status:429});
   await assert.rejects(remote.call(base+'/'+pending.token, 'DELETE', pending), {status:429});
   assert.equal((await remote.call(base, 'POST', active)).status, 200);
@@ -396,3 +411,77 @@ test('scheduled cleanup uses partial indexes and bounded batches, keeps active d
   assert.deepEqual(calls, [[0],[0],[0]]);
   for (failure of [[], [{success:false}], [{success:true,meta:{}}]]) await assert.rejects(run(), /cleanup failed/);
 });
+
+for (const challenge of [false, true]) {
+  test('full relay keeps pre-revocation retryable across the upload deadline and restart' + (challenge ? ' after verification' : ''), async t => {
+    const env = challenge ? { SHARE_TURNSTILE_SITE_KEY:'fixture-public', SHARE_TURNSTILE_SECRET_KEY:'fixture-secret' } : {};
+    const remote = await relay(t, env), db = remote.sqlite, worker = createSiteWorker();
+    const root = await mkdtemp(join(tmpdir(), 'lingji-full-relay-'));
+    let repo = await createRepository({root, databaseUrl:''});
+    t.after(async () => { await repo.close(); await rm(root, {recursive:true, force:true}); });
+    const source = record(), requestId = crypto.randomUUID(), id = 'encrypted-share:' + requestId;
+    const input = {requestId, scope:'minutes', confirmed:true, fingerprint:await shareFingerprint(createPublishedContent(source, 'minutes'))};
+    const origin = 'https://fixture.invalid', base = '/api/encrypted-shares';
+    let upload, retryAfter;
+    const fetcher = async (url, init) => {
+      if (init.method === 'POST') {
+        upload = JSON.parse(init.body);
+        if (!challenge) throw Error('original request delayed');
+      }
+      const response = await worker.fetch(new Request(url, init), {...env, DB:remote.db});
+      if (init.method === 'DELETE' && response.status === 429) retryAfter = Number(response.headers.get('Retry-After'));
+      return response;
+    };
+    const sharing = createEncryptedSharing(repo, {origin, fetcher});
+    await assert.rejects(sharing.create('owner-a', source, input), {
+      code:challenge ? 'encrypted_share_check_required' : 'encrypted_share_unavailable'
+    });
+    const grant = () => db.prepare('INSERT OR REPLACE INTO encrypted_share_checks VALUES(?,?)').run(
+      createHash('sha256').update(requestId + ':' + upload.token).digest('hex'), Date.now()+300000);
+    if (challenge) grant();
+    const now = Date.now(), insert = db.prepare('INSERT INTO encrypted_shares VALUES(?,?,?,?,?,?,?,?,?,?)');
+    for (let i=0;i<2000;i++) insert.run('id'+i,'req'+i,'token'+i,'hash','',null,'',now,now+86400000,now);
+    await assert.rejects(sharing.revoke('owner-a',source.id,id), {code:'encrypted_share_limit', status:429});
+    assert.ok(retryAfter > 86300 && retryAfter <= 86400);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM encrypted_shares').get().n,2000);
+    const state = await repo.get(id);
+    assert.equal(state.cancellationPending,true);
+    assert.equal(state.revoked,false);
+    assert.equal(state.envelope,undefined);
+    assert.ok(state.sealedKeys);
+    await assert.rejects(sharing.create('owner-a',source,input), {status:410});
+    // The suggested retry may fall after the last upload's 24h + 1min deadline.
+    await repo.change(id, row => { row.createdAt = row.lastAttemptAt = now - 86520000; });
+    await repo.close();
+    repo = await createRepository({root, databaseUrl:''});
+    const resumed = createEncryptedSharing(repo, {origin, fetcher});
+    const [link] = await resumed.list('owner-a',source.id);
+    assert.equal(link.pending,true);
+    assert.equal(link.cancellationPending,true);
+    assert.equal(link.revoked,false);
+    assert.equal(link.url,undefined);
+    await assert.rejects(resumed.create('owner-a',source,input), {status:410});
+    const unconfirmed = createEncryptedSharing(repo, {origin, fetcher:async () => Response.json({})});
+    await assert.rejects(unconfirmed.revoke('owner-a',source.id,id), {code:'encrypted_share_unavailable'});
+    assert.ok((await repo.get(id)).sealedKeys);
+    assert.equal((await resumed.list('owner-a',source.id))[0].revoked,false);
+    db.prepare("UPDATE encrypted_shares SET created_at=? WHERE id='id0'").run(now-86400000);
+    if (challenge) {
+      db.exec('DELETE FROM encrypted_share_checks');
+      await assert.rejects(resumed.revoke('owner-a',source.id,id), {status:428});
+      assert.ok((await resumed.list('owner-a',source.id))[0].verificationUrl);
+      grant();
+    } else {
+      // A delayed upload may have consumed the only free slot before cancellation arrived.
+      assert.equal((await remote.call(base, 'POST', upload)).status,201);
+    }
+    assert.deepEqual(await resumed.revoke('owner-a',source.id,id), {revoked:true});
+    assert.equal((await repo.get(id)).sealedKeys,undefined);
+    const [done] = await resumed.list('owner-a',source.id);
+    assert.equal(done.pending,false);
+    assert.equal(done.revoked,true);
+    assert.equal(done.cancellationPending,false);
+    await assert.rejects(remote.call(base, 'POST', upload), {status:410});
+    await assert.rejects(remote.call(base+'/'+upload.token), {status:404});
+  });
+}

@@ -1,7 +1,7 @@
 use super::{Application,Applications,Target};
 use super::super::{InputBlock, InputSender};
 use std::{collections::BTreeMap,mem::{size_of,ManuallyDrop},sync::{mpsc::{self,Receiver,SyncSender},Arc,Mutex,atomic::{AtomicBool,Ordering}},thread::JoinHandle,time::{Duration,Instant}};
-use windows::{core::{implement,Interface,Ref,HRESULT,BOOL},Win32::{Foundation::{CloseHandle,FILETIME,HANDLE,HWND,LPARAM,WAIT_TIMEOUT},Media::Audio::*,System::{Com::{CoInitializeEx,CoUninitialize,COINIT_MULTITHREADED,BLOB,StructuredStorage::{PROPVARIANT,PROPVARIANT_0,PROPVARIANT_0_0,PROPVARIANT_0_0_0}},Threading::{OpenProcess,GetProcessTimes,WaitForSingleObject,PROCESS_ACCESS_RIGHTS,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION,PROCESS_NAME_WIN32},Variant::VT_BLOB,SystemInformation::OSVERSIONINFOW},UI::WindowsAndMessaging::{EnumWindows,IsWindowVisible,GetWindowThreadProcessId}}};
+use windows::{core::{implement,Interface,Ref,HRESULT,BOOL},Win32::{Foundation::{CloseHandle,FILETIME,HANDLE,HWND,LPARAM,WAIT_TIMEOUT},Media::Audio::*,System::{Com::{CoInitializeEx,CoUninitialize,COINIT_MULTITHREADED,BLOB,StructuredStorage::{PROPVARIANT,PROPVARIANT_0,PROPVARIANT_0_0,PROPVARIANT_0_0_0}},Threading::{CreateEventW,OpenProcess,GetProcessTimes,WaitForSingleObject,PROCESS_ACCESS_RIGHTS,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION,PROCESS_NAME_WIN32},Variant::VT_BLOB,SystemInformation::OSVERSIONINFOW},UI::WindowsAndMessaging::{EnumWindows,IsWindowVisible,GetWindowThreadProcessId}}};
 #[link(name="ntdll")]
 unsafe extern "system" {fn RtlGetVersion(info:*mut OSVERSIONINFOW)->i32;}
 fn supported()->Result<bool,String>{let mut version=OSVERSIONINFOW{dwOSVersionInfoSize:size_of::<OSVERSIONINFOW>() as u32,..Default::default()};if unsafe{RtlGetVersion(&mut version)}<0{return Err("无法确认 Windows 版本，请重试。".into());}Ok(version.dwBuildNumber>=20348)}
@@ -47,6 +47,8 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Completion_Impl {
 struct Com;
 impl Com {fn open()->Result<Self,String>{unsafe{CoInitializeEx(None,COINIT_MULTITHREADED)}.ok().map_err(|_|"无法初始化应用音频，请重试。")?;Ok(Self)}}
 impl Drop for Com{fn drop(&mut self){unsafe{CoUninitialize()};}}
+struct AudioEvent(HANDLE);
+impl Drop for AudioEvent {fn drop(&mut self){let _=unsafe{CloseHandle(self.0)};}}
 struct Client(IAudioClient);
 impl Drop for Client{fn drop(&mut self){let _=unsafe{self.0.Stop()};}}
 fn activation(selected:&Target)->Result<IAudioClient,String>{
@@ -66,10 +68,28 @@ fn activation(selected:&Target)->Result<IAudioClient,String>{
 fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:Arc<AtomicBool>,armed:Arc<AtomicBool>,rebuild:&AtomicBool,cancel:&AtomicBool,ready:SyncSender<Result<String,String>>)->Result<(),String>{
  let _com=Com::open()?;let process=Process::open(selected.pid)?;
  if process.target(selected.pid)?!=selected||!process.active(){return Err("所选应用已退出或重新启动，请重新选择应用。".into());}
- let label=process.label().ok_or("无法确认所选应用，请重新选择。")?;if !selectable(&label){return Err("此进程承载多个应用，请选择具体会议应用或明确选择系统所有应用。".into());}let client=Client(activation(&selected)?);
+ let label=process.label().ok_or("无法确认所选应用，请重新选择。")?;if !selectable(&label){return Err("此进程承载多个应用，请选择具体会议应用或明确选择系统所有应用。".into());}
+ // The event must outlive the audio client, including on early returns.
+ let mut wake=unsafe{CreateEventW(None,false,false,windows::core::PCWSTR::null())}.ok().map(AudioEvent);
+ let mut client=Client(activation(&selected)?);
  if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) { return Err("应用音频接入已取消。".into()); }
  let format=WAVEFORMATEX{wFormatTag:WAVE_FORMAT_PCM as u16,nChannels:2,nSamplesPerSec:48_000,nAvgBytesPerSec:192_000,nBlockAlign:4,wBitsPerSample:16,cbSize:0};
- unsafe{client.0.Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,1_000_000,0,&format,None)}.map_err(|_|"无法打开所选应用音源，请播放应用声音后重试。")?;
+ let flags=AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+ if let Some(event)=wake.as_ref(){
+  let setup=unsafe{client.0.Initialize(AUDCLNT_SHAREMODE_SHARED,flags|AUDCLNT_STREAMFLAGS_EVENTCALLBACK,0,0,&format,None)
+    .and_then(|_| client.0.SetEventHandle(event.0))};
+  if setup.is_err() {
+   // Some virtual drivers only support polling. Re-activate once instead
+   // of attempting a second Initialize on an already configured client.
+   if cancel.load(Ordering::Acquire)||stop.load(Ordering::Acquire)||!process.active(){return Err("应用音频接入已取消。".into());}
+   client=Client(activation(&selected)?);
+   wake=None;
+  }
+ }
+ if wake.is_none(){
+  unsafe{client.0.Initialize(AUDCLNT_SHAREMODE_SHARED,flags,1_000_000,0,&format,None)}.map_err(|_|"无法打开所选应用音源，请播放应用声音后重试。")?;
+ }
+ if cancel.load(Ordering::Acquire)||stop.load(Ordering::Acquire){return Err("应用音频接入已取消。".into());}
  let capture:IAudioCaptureClient=unsafe{client.0.GetService()}.map_err(|_|"无法读取应用声音，请重试。")?;
  if !process.active(){return Err("所选应用已退出，请重新选择应用。".into());}
  unsafe{client.0.Start()}.map_err(|_|"无法启动所选应用声音，请重试。")?;
@@ -84,7 +104,14 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
  while !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
   if checked.elapsed()>=Duration::from_millis(500){if !process.active(){return Err("所选应用已退出，请重新接入声音来源。".into());}checked=Instant::now();}
   let frames=unsafe{capture.GetNextPacketSize()}.map_err(&interrupted)?;
-  if frames==0 {std::thread::sleep(Duration::from_millis(10));continue;}
+  if frames==0 {
+   if let Some(event)=wake.as_ref(){
+    // Bounded wait permits cancellation even if the endpoint vanishes.
+    let state=unsafe{WaitForSingleObject(event.0,80)};
+    if state!=WAIT_TIMEOUT && state!=windows::Win32::Foundation::WAIT_OBJECT_0 {return Err("应用音频通知中断，请重新接入。".into());}
+   } else {std::thread::sleep(Duration::from_millis(10));}
+   continue;
+  }
   let mut data=std::ptr::null_mut();let mut count=0;let mut flags=0;
   unsafe{capture.GetBuffer(&mut data,&mut count,&mut flags,None,None)}.map_err(&interrupted)?;
   if !process.active(){let _=unsafe{capture.ReleaseBuffer(count)};return Err("所选应用已退出，请重新接入声音来源。".into());}

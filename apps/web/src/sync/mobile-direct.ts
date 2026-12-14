@@ -355,10 +355,12 @@ function watchRoom(room: Room, signal: AbortSignal) {
   return active;
 }
 
-export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, room: Room, signal: AbortSignal, progress: Progress) {
+export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, room: Room, signal: AbortSignal, progress: Progress, importClaims: boolean) {
   const invite = timeout(signal, 5 * 60_000);
   let id: string | undefined;
-  const receive = createMobileAudioReceiver(vault, signal);
+  // A disconnected direct sender may fall back to the relay with the same ID.
+  // Both paths must acquire the same lease before creating a local record.
+  const receive = createMobileAudioReceiver(vault, signal, importClaims);
   for (let step = 1; step <= 7; step += 2) {
     const offer = await waitSdp(room, vault, root, step, step === 1 ? invite : timeout(signal, 30_000));
     const link = await connect(room, signal);
@@ -386,8 +388,8 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
           }
           id = frame.id;
           const receipt = await receive(frame, active);
-          if (receipt === 'deleted') throw new Error('桌面已删除该录音');
-          if (!receipt) throw new Error('桌面缺少录音开头，等待加密同步补齐');
+          if (receipt === 'deleted') throw new Error(importClaims ? '录音已在其他设备接收或已被删除' : '桌面已删除该录音');
+          if (!receipt) throw new Error(importClaims ? '录音正由其他设备接收或缺少片段，请稍后同步' : '桌面缺少录音开头，等待加密同步补齐');
           await wire.send({ ...receipt, window: transferWindow });
           if (receipt.done) {
             progress('传输完成，录音已保存' + route);
@@ -411,19 +413,57 @@ export async function receiveDirectAudio(vault: Vault, root: Uint8Array<ArrayBuf
 
 // A failed ICE exchange must be retryable by the same guest without unlocking the room to another browser.
 const guestProofs = new Map<string, { proof: string; expires: number }>();
-function guestRoom(id: string): Room {
+const proofKey = 'lingji:direct-invitations';
+function guestRoom(id: string) {
   const now = Date.now();
-  for (const [key, entry] of guestProofs) if (entry.expires <= now) guestProofs.delete(key);
-  const proof = guestProofs.get(id)?.proof ?? newPairSecret();
-  guestProofs.set(id, { proof, expires: now + 5 * 60_000 });
-  if (guestProofs.size > 8) guestProofs.delete(guestProofs.keys().next().value!);
-  return { id, proof };
+  // The tab can reload between ICE and the encrypted offer. Keep only the
+  // short-lived room proof, never the pairing code, vault secret or SDP.
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(proofKey) || '[]');
+    if (Array.isArray(saved)) for (const entry of saved.slice(-8)) {
+      if (typeof entry?.id === 'string' && /^[a-f0-9-]{36}$/.test(entry.id)
+          && typeof entry.proof === 'string' && /^[\w-]{43}$/.test(entry.proof)
+          && Number.isSafeInteger(entry.expires) && entry.expires > now && entry.expires <= now + 300000
+          && !guestProofs.has(entry.id)) guestProofs.set(entry.id, {proof: entry.proof, expires: entry.expires});
+    }
+  } catch { /* In-memory retry still works with session storage disabled. */ }
+  for (const [key, entry] of guestProofs) if (entry.expires <= now || entry.expires > now + 300000) guestProofs.delete(key);
+  const cached = guestProofs.get(id);
+  const entry = cached ?? { proof: newPairSecret(), expires: now + 300000 };
+  guestProofs.delete(id);
+  guestProofs.set(id, entry);
+  while (guestProofs.size > 8) guestProofs.delete(guestProofs.keys().next().value!);
+  saveProofs();
+  return { room: { id, proof: entry.proof }, retry: !!cached };
+}
+
+function saveProofs() {
+  try {
+    sessionStorage.setItem(proofKey, JSON.stringify([...guestProofs].map(([id, entry]) => ({id, ...entry}))));
+  } catch { /* An unavailable tab store does not prevent the transfer. */ }
+}
+
+async function resumeStep(room: Room, vault: Vault, root: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
+  let previous: PairState;
+  try { previous = await exchange(room, signal); }
+  catch (failure) {
+    // ICE may have failed before the relay ever observed this proof.
+    if (failure instanceof ApiError && failure.code === 'sync_pair_unavailable') return 1;
+    throw failure;
+  }
+  const count = previous.frames.length;
+  if (count >= 7) throw new DirectUnavailableError('请在电脑重新生成接收码');
+  if (count % 2) await waitSdp(room, vault, root, count + 1, timeout(signal, 16_000));
+  // A new PeerConnection cannot reuse a previous offer. Never replace it
+  // with different ciphertext at the same step.
+  return count + (count % 2 ? 2 : 1);
 }
 
 export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, code: string, signal: AbortSignal, progress: Progress) {
-  const room = guestRoom(await roomId(vault, root, code));
+  const {room, retry} = guestRoom(await roomId(vault, root, code));
+  const start = retry ? await resumeStep(room, vault, root, signal) : 1;
   let next = 0;
-  for (let step = 1; step <= 7; step += 2) {
+  for (let step = start; step <= 7; step += 2) {
     const link = await connect(room, signal);
     const { peer } = link;
     let answered = false;
@@ -463,6 +503,8 @@ export async function sendDirectAudio(vault: Vault, root: Uint8Array<ArrayBuffer
           if (final.kind === 'pcm') final.pcm.bytes.fill(0);
           if (final.kind !== 'finish' || receipt.next !== sequence) throw new Error('桌面结束回执不连续');
           await releaseHeldAudio(vault, id, false);
+          guestProofs.delete(room.id);
+          saveProofs();
           try { await wire.send('received'); await wire.read<string>(2500); } catch { /* The durable receipt is already validated. */ }
           progress('传输完成，电脑已保存录音' + route);
           return;

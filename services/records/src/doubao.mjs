@@ -13,18 +13,25 @@ export function encodeAsrFrame(type, flags, payload, json = false) {
   return Buffer.concat([Buffer.from([0x11, type << 4 | flags, (json ? 0x10 : 0) | 1, 0]), size, body]);
 }
 export function decodeAsrFrame(frame) {
-  requireThat(frame.length >= 8 && frame[0] >> 4 === 1, 'doubao_invalid_frame', 502);
+  requireThat(Buffer.isBuffer(frame) && frame.length >= 8 && frame[0] >> 4 === 1, 'doubao_invalid_frame', 502);
   const type = frame[1] >> 4, flags = frame[1] & 15;
   let offset = (frame[0] & 15) * 4, sequence;
   requireThat(offset >= 4 && offset + (flags & 1 ? 8 : 4) <= frame.length, 'doubao_invalid_frame', 502);
   if (flags & 1) { sequence = frame.readInt32BE(offset); offset += 4; }
-  if (type === 15) throw new DomainError(`doubao_asr_${frame.readUInt32BE(offset)}`, 502);
+  if (type === 15) {
+    requireThat(offset + 8 <= frame.length && frame.readUInt32BE(offset + 4) === frame.length - offset - 8, 'doubao_invalid_frame', 502);
+    throw new DomainError(`doubao_asr_${frame.readUInt32BE(offset)}`, 502);
+  }
   requireThat(type === 9 && offset + 4 <= frame.length, 'doubao_invalid_frame', 502);
   const size = frame.readUInt32BE(offset); offset += 4;
   requireThat(size <= 2000000 && offset + size === frame.length, 'doubao_invalid_frame', 502);
-  let payload = frame.subarray(offset);
-  if ((frame[2] & 15) === 1) payload = gunzipSync(payload, { maxOutputLength: 2000000 });
-  const result = JSON.parse(payload.toString());
+  requireThat([0x10, 0x11].includes(frame[2]) && flags <= 3, 'doubao_invalid_frame', 502);
+  let result;
+  try {
+    const payload = frame[2] === 0x11 ? gunzipSync(frame.subarray(offset), {maxOutputLength:2000000}) : frame.subarray(offset);
+    result = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(payload));
+  } catch { throw new DomainError('doubao_invalid_frame', 502); }
+  requireThat(result && typeof result === 'object' && !Array.isArray(result), 'doubao_invalid_frame', 502);
   return { final: Boolean(flags & 2) || sequence < 0, result };
 }
 export async function transcribeDoubaoAsr(bytes, language, config, options = {}) {
@@ -69,6 +76,8 @@ export function createDoubaoSpeakerStream(language, config, options={}) {
   const recognition = doubaoRecognitionForLanguage(config,language);
   const socket=new WebSocket(config.DOUBAO_ASR_URL,{agent:networkAgent(),headers:{'X-Api-Key':config.DOUBAO_API_KEY,'X-Api-Resource-Id':config.DOUBAO_ASR_RESOURCE_ID,'X-Api-Request-Id':randomUUID(),'X-Api-Connect-Id':randomUUID()},handshakeTimeout:10000,maxPayload:2000000});
   const state={latest:null,preview:null,error:null,complete:false,runtime:{}};
+  let previousTurns = [];
+  const turnKey = turn => `${turn.startMs}:${turn.endMs}:${turn.speakerId ?? ''}`;
   const createdAt=Date.now();let audioStartedAt;
   const elapsed=()=>audioStartedAt==null ? undefined : Date.now()-audioStartedAt;
   let drainTimer,rejectReady,closed=false,receivedText=false,receivedTurns=false;
@@ -90,6 +99,7 @@ export function createDoubaoSpeakerStream(language, config, options={}) {
   // A close before 'open' must settle ready, too.
   socket.on('close',()=>{clearTimeout(drainTimer);fail(new DomainError('doubao_incomplete_session',502));if(state.error)rejectReady(state.error);});
   socket.on('message',frame=>{
+    if (closed || state.error || state.complete) return;
     try {
       const {final,result}=decodeAsrFrame(frame);
       if(result.code && ![1000,20000000].includes(result.code))throw new DomainError(`doubao_asr_${Number(result.code)||'failed'}`,502);
@@ -100,8 +110,35 @@ export function createDoubaoSpeakerStream(language, config, options={}) {
       const turns=(data.utterances||[]).filter(u=>final || u.definite===true).map(u=>({text:u.text,startMs:Number(u.start_time ?? 0),endMs:Number(u.end_time),speakerId:u.additions?.speaker_id ?? u.speaker_id ?? u.additions?.speaker ?? u.speaker ?? null}));
       receivedTurns ||= turns.some(t=>t.text?.trim());
       if(turns.some(t=>t.text?.trim()) && state.runtime.firstConfirmedMs==null)state.runtime.firstConfirmedMs=elapsed();
-      // Responses are cumulative; keep the newest snapshot until the worker persists it.
-      if(turns.length){const pending=new Map([...(state.latest||[]),...turns].map(t=>[`${t.startMs}:${t.endMs}:${t.speakerId??''}`,t]));requireThat(pending.size<=10000,'doubao_pending_turn_limit',502);state.latest=[...pending.values()];}
+      // Cumulative snapshots often repeat hours of persisted turns. Retain one
+      // bounded snapshot for comparison and forward only changed intervals.
+      if (turns.length) {
+        const intervals = new Map();
+        for (const turn of turns) {
+          if (turn.speakerId == null) continue;
+          const key = `${turn.startMs}:${turn.endMs}`, prior = intervals.get(key);
+          if (prior && String(prior.speakerId) !== String(turn.speakerId)) prior.overlap = turn.overlap = true;
+          else if (!prior) intervals.set(key, turn);
+          else if (prior.overlap) turn.overlap = true;
+        }
+        const changes = turns.filter((turn, i) => {
+          const previous = previousTurns[i];
+          return !previous || previous.startMs !== turn.startMs || previous.endMs !== turn.endMs ||
+            previous.speakerId !== turn.speakerId || previous.text !== turn.text || previous.overlap !== turn.overlap;
+        });
+        if (changes.length) {
+          const pending = new Map();
+          for (const turn of state.latest || []) pending.set(turnKey(turn), turn);
+          for (const turn of changes) pending.set(turnKey(turn), turn);
+          let budget = 4 * 1024 * 1024;
+          for (const turn of pending.values()) {
+            budget -= 128 + 2 * ((turn.text?.length || 0) + String(turn.speakerId ?? '').length);
+            requireThat(budget >= 0, 'doubao_pending_turn_limit', 502);
+          }
+          state.latest = [...pending.values()];
+        }
+        previousTurns = turns;
+      }
       if(final){if(receivedText && !receivedTurns)throw new DomainError('doubao_utterances_missing',502);state.complete=true;state.runtime.totalMs=elapsed();clearTimeout(drainTimer);socket.close();}
       options.onUpdate?.(state);
     }catch(error){fail(error);socket.close();}

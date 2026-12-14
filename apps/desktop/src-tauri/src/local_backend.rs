@@ -74,7 +74,7 @@ impl LocalBackend {
             .current_dir(&root)
             .env_clear()
             .env("NODE_ENV", "desktop")
-            .env("LINGJI_NATIVE_INSTANCE", &native_instance)
+            .env("LINGJI_NATIVE_INPUT", "1")
             .env("LINGJI_LOCAL_ASR_DIR", asr)
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .stdin(Stdio::piped())
@@ -94,14 +94,19 @@ impl LocalBackend {
         let mut child = command
             .spawn()
             .map_err(|e| format!("客户端后台无法启动：{e}"))?;
+        // A pipe keeps the per-launch recording/tunnel credential out of
+        // the backend's environment and any grandchildren it spawns.
+        let input = child.stdin.as_mut().expect("piped stdin");
+        let mut sent = input.write_all(&identity);
+        identity.fill(0);
         if let Some(mut key) = integration_key {
-            let sent = child.stdin.as_mut().expect("piped stdin").write_all(&key);
+            sent = sent.and_then(|_| input.write_all(&key));
             key.fill(0);
-            if let Err(e) = sent {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e.to_string());
-            }
+        }
+        if let Err(e) = sent {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e.to_string());
         }
         let stdout = child.stdout.take().ok_or("客户端后台握手不可用")?;
         if let Some(stderr) = child.stderr.take() {
