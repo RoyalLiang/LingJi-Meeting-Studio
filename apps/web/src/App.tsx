@@ -310,7 +310,7 @@ function Workspace() {
   const pendingStop = useRef<{recordId:string;mode:'pause'|'seal';title:string}|null>(null);
   // Keep ownership while a failed seal needs retry after capture has stopped.
   const meetingAutomation=useMeetingAutomation(authReady ? boot?.meetingAutomation : undefined,{id:record?.id || '',recording:recording || Boolean(pendingStop.current?.recordId===activeId.current && pendingStop.current?.mode==='seal'),paused:record?.capture==='paused',busy:busy || stopping.current,startBlocked:Boolean(modal)},{start:quickRecord,stop:async ownedId=>activeId.current===ownedId ? stopCapture('seal') : false,error:setError});
-  useNativeMenuBar({ authenticated: authReady, recordTitle: record?.title || '', capture: record?.capture || 'idle', recording, busy: busy || stopping.current,
+  useNativeMenuBar({ authenticated: authReady, recordTitle: record?.title || '', capture: record?.capture || 'idle', recording, busy: loading || busy || stopping.current,
     connection: !online && !localBackend ? 'offline' : !id ? 'idle' : connectionState }, {
     pause: () => { if (!stopping.current) void stopCapture('pause'); },
     resume: () => { void startCapture('meeting'); },
@@ -338,7 +338,7 @@ function Workspace() {
           let detail: RecordDetail;
           try { detail = await api<RecordDetail>(`/records/${current.recordId}`); }
           catch (error) { if (error instanceof ApiError && [404,410].includes(error.status)) return true; throw error; }
-          selectRecord(detail.id); activeId.current = detail.id; setRecord(detail);
+          selectRecord(detail.id); activeId.current = detail.id; rememberRecord(detail);
           if (['recording','paused'].includes(detail.capture)) {
             const controller = controllerFor(detail.id);
             if ('restore' in controller) { capture.current = controller; await controller.restore(native.filter(source => source.recordId === detail.id)); setRecording(controller.active); }

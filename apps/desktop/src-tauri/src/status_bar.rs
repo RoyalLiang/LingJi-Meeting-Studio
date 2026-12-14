@@ -203,7 +203,7 @@ impl StatusBar {
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|(r, _)| r.pending_count > 0)
+            .is_some_and(|(r, _)| r.pending_count != Some(0))
     }
     fn update_item_visibility(
         &self,
