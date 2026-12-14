@@ -43,6 +43,10 @@ export function meetingTasks(repo, {maxConcurrent=2, maxPerOwner=2, now=Date.now
         item.resolve(()=>{active.delete(token);void pump().catch(()=>{});});
       }
       for(const item of [...queue])await reportWait(item,'capacity');
+    } catch (error) {
+      // A failed shared probe must reject and dequeue the same callers,
+      // even when triggered by a timer or release instead of admission.
+      for(const item of queue.splice(0))item.reject(error);
     } finally {
       pumping=false;
       if(queue.length && !closing && !timer){
@@ -64,7 +68,7 @@ export function meetingTasks(repo, {maxConcurrent=2, maxPerOwner=2, now=Date.now
       return new Promise((resolve,reject)=>{
         const item={owner,signal,sourceIds,onWait,resolve:value=>{signal?.removeEventListener('abort',abort);resolve(value);},reject:error=>{signal?.removeEventListener('abort',abort);reject(error);}};
         const abort=()=>{const index=queue.indexOf(item);if(index>=0)queue.splice(index,1);item.reject(signal.reason);};
-        signal?.addEventListener('abort',abort,{once:true});queue.push(item);void pump().catch(reject);
+        signal?.addEventListener('abort',abort,{once:true});queue.push(item);void pump();
       });
     },
     async preflight(env,input){

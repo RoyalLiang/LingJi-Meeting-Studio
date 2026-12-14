@@ -120,6 +120,8 @@ class LearningTests(unittest.TestCase):
         cases,manifest=build_cases([r,other],POLICY,budget,[row],{"r1":"train","other":"test"})
         self.assertEqual(set(manifest["split_map"].values()),{"test"})
         old=next(case for case in cases if case["family"]=="asr")
+        row["candidates"].insert(1,{"text":" "+row["candidates"][0]["text"],"source":"machine"})
+        row["candidates"].append(dict(row["candidates"][2]))
         review={**self.teacher(old,"c3"),"reviewer":"fixture","correctedText":"最终文本"}
         rows,reviews,_=apply_corrections([r],[row],cases,[review],budget)
         self.assertEqual(len(rows[0]["candidates"]),4)

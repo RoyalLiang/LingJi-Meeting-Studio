@@ -63,6 +63,7 @@ export const learningSourceDigest=records=>createHash("sha256")
 function sourceHeaders(root,ids){
   const db=new DatabaseSync(join(resolve(root),"records.sqlite"),{readOnly:true});
   try{
+    db.exec("PRAGMA busy_timeout=5000");
     if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_feed_meta'").get()){
       db.exec("BEGIN");
       const lookup=db.prepare("SELECT json_extract(data,'$.analysisInput') AS value FROM record_feed_meta WHERE id=?");
@@ -142,13 +143,25 @@ async function receipt(dir, value) {
 
 async function cleanupRound(dir, pending, remote) {
   const root=shellQuote(pending.remoteRoot);
+  const base=shellQuote(posix.dirname(posix.dirname(pending.remoteRoot)));
   const marker=shellQuote(pending.ownershipMarker);
   // Restrict cleanup to known outputs. Keep the marker for idempotence if
   // the connection drops after deletion but before acknowledgement. A
   // checkpoint adapter or unknown files must never be swept by a retry.
   await remote([
     "set -e",
+    // mkdir may never have run. Only infer absence below a reachable,
+    // canonical base. Never mistake a broken link or denied lookup for it.
+    "cd -P "+base,
+    'test "$(pwd -P)" = '+base,
+    "test -x .",
+    "test ! -L learning",
+    "test -e learning || exit 0",
+    "cd -P learning",
+    'test "$(pwd -P)" = '+shellQuote(posix.dirname(pending.remoteRoot)),
+    "test -x .",
     "test ! -L "+root,
+    "test -e "+root+" || exit 0",
     "cd -P "+root,
     'test "$(pwd -P)" = '+root,
     "test -f "+marker+" && test ! -L "+marker+" || exit 1",
@@ -282,7 +295,7 @@ export async function runLearningRound({
   const dir = join(workspace, "rounds", round);
   await mkdir(dir, { recursive: false, mode: 0o700 });
   const log = join(dir, "bridge.log");
-  let meta, createdRemote = false, keepAdapter = false;
+  let meta, createdRemote = false, keepAdapter = false, failed = false;
   const ownershipMarker=".lingji-"+randomUUID();
   let pending;
   const remote = (script) =>
@@ -658,6 +671,7 @@ export async function runLearningRound({
     );
     return report;
   } catch (error) {
+    failed=true;
     if (meta)
       await store(join(dir, "round.json"), {
         ...meta,
@@ -671,14 +685,19 @@ export async function runLearningRound({
       pending.keepAdapter=keepAdapter;
       let cleanupConfirmed=false;
       try {
-        if(createdRemote){
-          await cleanupRound(dir,pending,remote);
-          cleanupConfirmed=true;
+        try {
+          if(createdRemote){
+            await cleanupRound(dir,pending,remote);
+            cleanupConfirmed=true;
+          }
+        } finally {
+          // A live bridge is never eligible for background reclamation.
+          if(!cleanupConfirmed)await receipt(dir,{...pending,pid:null});
         }
-      } finally {
-        // A live bridge is never eligible for background reclamation.
-        if(!cleanupConfirmed)
-          await receipt(dir,{...pending,pid:null});
+      } catch (error) {
+        // Preserve the actual failure, e.g. withdrawal of training consent.
+        // A cleanup-only failure still fails the bridge and queues recovery.
+        if(!failed)throw error;
       }
     }
   }

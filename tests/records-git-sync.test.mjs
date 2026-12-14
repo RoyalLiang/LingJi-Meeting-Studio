@@ -712,3 +712,21 @@ test('a managed archive with no write-mode consent cannot send direct or non-doc
  const job=await h.sync.start('owner',r.id),done=await settled(h.sync,job.id);
  assert.equal(done.status,'succeeded',JSON.stringify(done));assert.equal(done.mode,'mr');assert.equal(h.network.mrs.length,1);
 });
+
+test('Git cancellation also reaches a child whose creation acknowledgement arrives late',{timeout:5000},async t=>{
+ const h=await fixture(t),entered=Promise.withResolvers(),release=Promise.withResolvers(),cancelled=Promise.withResolvers();
+ await h.sync.save('owner',h.policy);
+ const record=await h.record();
+ h.agent.request=async()=>{entered.resolve();await release.promise;return {id:'late',status:'running'};};
+ h.agent.get=async()=>({id:'late',status:'running'});
+ h.agent.cancel=async(_owner,id)=>cancelled.resolve(id);
+ const job=await h.sync.start('owner',record.id);
+ try {
+   await entered.promise;
+   const state=await Promise.race([h.sync.cancel('owner',job.id),delay(500).then(()=>null)]);
+   assert.equal(state?.status,'cancelled');
+ }finally{release.resolve();}
+ assert.equal(await cancelled.promise,'late');
+ assert.equal((await h.sync.get('owner',job.id)).status,'cancelled');
+ assert.equal(h.network.writes.length,0);
+});

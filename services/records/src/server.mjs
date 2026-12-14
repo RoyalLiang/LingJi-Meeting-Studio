@@ -387,7 +387,7 @@ export async function createRecordServer(options = {}) {
           const page = url.searchParams.get('page');
           requireThat(/^\d{1,8}$/.test(page) && !url.searchParams.has('ids'), 'invalid_agent_request', 400);
           send(res, 200, await agent.history(user.id, {page:Number(page), filter:url.searchParams.get('filter')||'all',
-            detailId:url.searchParams.get('detail')||undefined}));
+            detailId:url.searchParams.get('detail')||undefined,requestId:url.searchParams.get('requestId')??undefined}));
           return;
         }
         if (req.method === 'GET') { send(res, 200, {tasks:await agent.list(user.id,{view:url.searchParams.get('view')||'detail',detailId:url.searchParams.get('detail')||undefined,ids:url.searchParams.get('ids')?.split(',')})}); return; }
@@ -723,13 +723,27 @@ export async function createRecordServer(options = {}) {
     }
   });
   server.requestTimeout = 30000; server.headersTimeout = 15000;
-  return { repo, server, nativeAudio, localSession: () => auth.localSession?.(), start: () => new Promise(resolve => server.listen(options.port ?? Number(process.env.RECORD_API_PORT || 3030), options.host || '127.0.0.1', () => resolve(server.address()))),
+  return { repo, server, nativeAudio, localSession: () => auth.localSession?.(), start: () => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(options.port ?? Number(process.env.RECORD_API_PORT || 3030), options.host || '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve(server.address());
+      });
+    }),
     stop: async () => { for (const stream of streams.keys()) stream.end(); await new Promise(resolve => server.close(resolve)); stopTaskEvents(); taskProducers.close(); await nativeAudio?.close(); await feishu.close(); await gitSync?.close(); await agent?.close(); await meetingTasks(repo).close(); await repo.close(); } };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const repo = await createRepository(), network = installNetworkProxy(repo.root);
-  let app;
-  try { app = await createRecordServer({repo,seedDevelopment:true}); } catch (error) { await network.close(); await repo.close(); throw error; }
-  console.log('[record-api]', await app.start());
-  const stop = async () => { await app.stop(); await network.close(); process.exit(0); }; process.once('SIGTERM', stop); process.once('SIGINT', stop);
+  const network = installNetworkProxy();
+  let repo, app, stopping;
+  async function close() {
+    try { if (app) await app.stop(); else await repo?.close(); }
+    finally { await network.close(); }
+  }
+  try {
+    repo = await createRepository();
+    app = await createRecordServer({repo,seedDevelopment:true});
+    console.log('[record-api]', await app.start());
+  } catch (error) { await close(); throw error; }
+  const stop = () => { stopping ??= close().then(() => process.exit(0)); };
+  process.once('SIGTERM', stop); process.once('SIGINT', stop);
 }

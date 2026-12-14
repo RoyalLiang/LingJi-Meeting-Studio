@@ -151,16 +151,18 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
       await Promise.all(pending.map(entry=>entry.close()));
     }};
   }
-  async function mcpSession(plugin,operation,signal,scope){
+  async function mcpSession(plugin,operation,signal,scope,readOnly=false){
     signal?.throwIfAborted();
     signal=AbortSignal.any([AbortSignal.timeout(20000),...(signal?[signal]:[])]);
     const headers={'Content-Type':'application/json',Accept:'application/json, text/event-stream',...(plugin.credentials?{Authorization:`Bearer ${secrets.open(plugin.id,plugin.credentials).token}`}:{})};
     const key=JSON.stringify([plugin.owner,plugin.id,plugin.version,plugin.grantId,plugin.url]);
     const saved=scope?.idle.get(key);
+    const expired = new DomainError('mcp_connection_failed',502);
     if(saved){scope.idle.delete(key);clearTimeout(saved.timer);}
     let session=saved?.session,protocol=saved?.protocol||'2025-11-25';
     const call=async(method,params,id=randomUUID())=>{
       const response=await mcpRequest(plugin.url,{method:'POST',headers:{...headers,...(session?{'Mcp-Session-Id':session}:{}),...(method==='initialize'?{}:{'MCP-Protocol-Version':protocol})},body:JSON.stringify({jsonrpc:'2.0',id,method,params}),signal,rpcId:id});
+      if (saved && readOnly && method === 'tools/call' && response.status === 404 && session === saved.session) throw expired;
       if(method==='initialize'){const id=response.headers['mcp-session-id'];requireThat(!id||typeof id==='string'&&/^[\x21-\x7e]{1,512}$/.test(id),'invalid_mcp_response',502);session=id;}
       return rpcResult(response,id);
     };
@@ -181,13 +183,25 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
     };
     let retained=false;
     try{
-      if(!saved){
+      const initialize = async () => {
+        signal.throwIfAborted();
         const initialized=await call('initialize',{protocolVersion:protocol,capabilities:{},clientInfo:{name:'lingji-meeting-studio',version:'1'}});
         requireThat(['2025-11-25','2025-06-18','2025-03-26'].includes(initialized.protocolVersion),'mcp_protocol_unsupported',400);protocol=initialized.protocolVersion;
         const notified=await mcpRequest(plugin.url,{method:'POST',headers:{...headers,'MCP-Protocol-Version':protocol,...(session?{'Mcp-Session-Id':session}:{})},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'}),signal});
         requireThat(notified.status>=200&&notified.status<300,'mcp_connection_failed',502);
+      };
+      if (!saved) await initialize();
+      let output;
+      try { output = await operation(call); }
+      catch (error) {
+        if (error !== expired || scope.closed) throw error;
+        // A server can expire a session before our idle timer. Recover once
+        // within the original timeout, including the caller's grant checks.
+        session = undefined;
+        protocol = '2025-11-25';
+        await initialize();
+        output = await operation(call);
       }
-      const output=await operation(call);
       signal.throwIfAborted();
       if(scope&&!scope.closed&&session&&!scope.idle.has(key)){
         const entry={session,protocol,close:()=>{clearTimeout(entry.timer);return close();}};
@@ -280,7 +294,7 @@ export async function createExtensions(repo,{request=remoteRequest,requestGithub
         requireThat(structured.length<=40000,'mcp_result_too_large',502);return structured;
       }
       return '';
-    },signal,scope);
+    },signal,scope,tool.readOnly);
   }
   return {createMcpScope,builtins:builtinSkillStatuses,list,detail,skillPreview,installSkill,installPlugin,probe,check,change,remove,snapshot,validate,call};
 }

@@ -1,6 +1,8 @@
 import { MOBILE_PCM_BYTES, WAV_PCM_LIMIT } from './mobile-pcm';
 
-export type NativeCheckpoint = { id: string; at: number; offset: number; sequence: number; marks: number[]; meeting?: true };
+export type PhoneDelivery = 'local' | 'legacy' | 'live' | 'held' | 'held-legacy';
+
+export type NativeCheckpoint = { id: string; at: number; offset: number; sequence: number; marks: number[]; meeting?: true; delivery?: PhoneDelivery };
 
 // A short block can only be the final one. Replaying from the middle
 // would use a different byte range for a previously committed sequence.
@@ -22,6 +24,7 @@ export function readNativeCheckpoint(key: string): NativeCheckpoint | null {
       || !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > WAV_PCM_LIMIT / 2
       || !Number.isSafeInteger(value.sequence) || value.sequence < 0 || value.sequence > value.offset
       || (value.meeting !== undefined && (value.meeting !== true || value.sequence !== Math.ceil(value.offset * 2 / MOBILE_PCM_BYTES)))
+      || (value.delivery !== undefined && !['local', 'legacy', 'live', 'held', 'held-legacy'].includes(value.delivery))
       || !Array.isArray(value.marks) || !value.marks.every((n: number) => Number.isSafeInteger(n) && n >= 0)) return null;
     return value;
   } catch { return null; }

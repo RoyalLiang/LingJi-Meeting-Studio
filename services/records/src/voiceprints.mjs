@@ -169,7 +169,7 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
         return scope==='all'?globalEntry(value,sameSample):publicEntry(sameSample);
       }
       requireThat(samples.length<8,'voiceprint_limit',429);
-      requireThat(!samples.some(({source})=>source?.recordId===input.recordId&&(autoLearnKey||source.segmentId===input.segmentId)), 'voiceprint_auto_learning_duplicate',409);
+      requireThat(!samples.some(({source})=>source?.recordId===input.recordId&&(autoLearnKey||source.segmentId===input.segmentId&&source.revision===input.revision)), 'voiceprint_auto_learning_duplicate',409);
       const {vector} = await embedding(owner, scope, input), store = await secretStore();
       if(autoLearnKey)validateAutomaticVector(store,values,input.personId,vector);
       const entry = { id: input.requestId, name, personId:input.personId, origin:input.origin, fingerprint, model: LOCAL_SPEAKER_MODEL, createdAt: new Date().toISOString(), consentVersion: scope==='all'?2:1, source: { recordId: input.recordId, segmentId: input.segmentId, revision: input.revision }, ...(autoLearnKey?{automatic:true}:{}), sealed: store.seal(`${value.id}:${input.requestId}`, { model: LOCAL_SPEAKER_MODEL, vector }) };
@@ -198,6 +198,7 @@ export function voiceprints(repo, { infer = transcribeLocalAsr } = {}) {
       const changed=await repo.changeMany([...new Set([value.id,global.id])],records=>{
         const current=records.find(bank=>bank.id===value.id),globalBank=records.find(bank=>bank.id===global.id),fence=scope==='all'?globalBank:current;
         if(!current.entries.some(entry=>entry.id===entryId)&&revision<(fence.revision||0))return;
+        requireThat(revision===(fence.revision||0),'voiceprint_library_changed',409);
         current.entries=current.entries.filter(entry=>entry.id!==entryId);current.revision=(current.revision||0)+1;
         if(current.id!==globalBank.id)globalBank.revision=(globalBank.revision||0)+1;
       });

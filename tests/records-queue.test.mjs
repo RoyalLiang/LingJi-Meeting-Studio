@@ -131,6 +131,36 @@ test('going offline joins active acknowledgements and retains the unsent tail',a
   h.navigator.onLine=true;await h.drainQueue();assert.equal(await h.pendingCount('meeting'),0);
 });
 
+test('idle menu caches only empty counts and invalidates them on append and permission change',async()=>{
+  const h=harness();h.setQueueRecords(['r']);
+  const original=IDBIndex.prototype.openKeyCursor;let reads=0;
+  IDBIndex.prototype.openKeyCursor=function(...args){reads++;return original.apply(this,args);};
+  try{
+    for(let i=0;i<4;i++)assert.equal(await h.pendingCount(undefined,true),0);
+    assert.equal(reads,1);
+    await h.pendingCount();assert.equal(reads,2);
+    await h.enqueue('other',chunk());assert.equal(await h.pendingCount(undefined,true),0);
+    h.setQueueRecords(['other']);assert.equal(await h.pendingCount(undefined,true),1);
+    h.setQueueRecords(['r']);assert.equal(await h.pendingCount(undefined,true),0);
+    await h.enqueue('r',chunk());assert.equal(await h.pendingCount(undefined,true),1);
+  }finally{IDBIndex.prototype.openKeyCursor=original;}
+});
+
+test('an import joining a background drain reports only failures for its own record',async()=>{
+  const h=harness(new IDBFactory(),async path=>{if(path.startsWith('/records/offline/'))throw new Error('other offline');});
+  h.setQueueRecords(['offline','fresh']);
+  await h.enqueue('offline',chunk());
+  await h.enqueue('fresh',chunk());
+  const all=assert.rejects(h.drainQueue(),/other offline/);
+  await Promise.all([all,h.drainQueue(undefined,'fresh')]);
+  assert.equal(await h.pendingCount('fresh'),0);
+  await h.enqueue('fresh',chunk('mic',1));
+  await h.drainQueue(undefined,'fresh');
+  assert.equal(await h.pendingCount('fresh'),0);
+  await assert.rejects(h.drainQueue(undefined,'offline'),/other offline/);
+  assert.equal(await h.pendingCount('offline'),1);
+});
+
 test('storage selection failure still waits for an active source before rejecting the drain',async()=>{
   let releaseSlow,fastFinished;
   const slow=new Promise(resolve=>{releaseSlow=resolve;}),fast=new Promise(resolve=>{fastFinished=resolve;});

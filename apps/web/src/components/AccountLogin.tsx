@@ -68,6 +68,8 @@ export function Auth({ ready, accountLogin, mobile = false, prepare }: { ready: 
       <input name="factor" autoComplete="one-time-code" maxLength={24} required autoFocus spellCheck={false}/>
     </label>}
     {error && <FeedbackNotice key={error} message={error} error/>}
+    {!register && !factorRequired && (error || legacy) && <Button variant="ghost" type="button" disabled={busy}
+      onClick={() => { setLegacy(!legacy); setError(''); }}>{legacy ? '返回常规登录' : '切换到旧账号登录'}</Button>}
     <Button variant="primary" disabled={busy} type="submit">
       {busy ? '请稍候…' : register ? '注册并进入' : legacy ? '使用旧账号登录' : mobile ? '登录' : '进入会议空间'}
       {!mobile && <CaretRight size={18}/>}

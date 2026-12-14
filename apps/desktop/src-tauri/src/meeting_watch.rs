@@ -223,6 +223,7 @@ mod macos {
             objects.truncate(size as usize / 4);
             let (mut input, mut output) = (false, false);
             let mut unknown = false;
+            let mut selected_unknown = false;
             for object in objects {
                 let Ok(pid) = property::<i32>(object, *b"ppid") else { unknown = true; continue };
                 if pid <= 0 {
@@ -263,15 +264,15 @@ mod macos {
                 }
                 match property::<u32>(object, *b"piri") {
                     Ok(value) => input |= value != 0,
-                    Err(_) => unknown = true,
+                    Err(_) => selected_unknown = true,
                 }
                 match property::<u32>(object, *b"piro") {
                     Ok(value) => output |= value != 0,
-                    Err(_) => unknown = true,
+                    Err(_) => selected_unknown = true,
                 }
                 if input && output { return Ok((true, true)); }
             }
-            if unknown { return Err("audio_process_identity_unavailable".into()); }
+            if selected_unknown || (unknown && !input && !output) { return Err("audio_process_identity_unavailable".into()); }
             Ok((input, output))
         }
     }

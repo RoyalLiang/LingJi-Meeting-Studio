@@ -278,8 +278,8 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
       if(jobs.size<=maxIdleJobs)break;
       const opening=jobs.get(key);
       if(!opening)continue;
-      const job=await opening;
-      if(jobs.get(key)!==opening)continue;
+      const job=await opening.catch(()=>null);
+      if(!job||jobs.get(key)!==opening)continue;
       jobs.delete(key);
       await job.harness.close(context);
     }
@@ -296,17 +296,38 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
   }
   async function removeJob(key) {
     summaries.delete(key);
-    const opening=jobs.get(key);jobs.delete(key);const job=await opening;job?.abort?.();await job?.harness.close(context);
+    const opening=jobs.get(key);
+    const job=await opening?.catch(()=>null);
+    if(jobs.has(key)&&jobs.get(key)!==opening)return;
+    jobs.delete(key);job?.abort?.();await job?.harness.close(context);
     for (const suffix of ['', '-wal', '-shm', '-journal']) await rm(join(directory, `${key}.sqlite${suffix}`), { force: true });
   }
   async function closeJobs() {
     const settled = await Promise.allSettled([...jobs.values()]);
-    await Promise.all(settled.filter(item => item.status === 'fulfilled').map(item => {item.value.abort?.();return item.value.harness.close(context);}));
+    const closedJobs=await Promise.allSettled(settled.filter(item=>item.status==='fulfilled').map(async item=>{
+      try { item.value.abort?.(); } finally { await item.value.harness.close(context); }
+    }));
+    const failure=closedJobs.find(item=>item.status==='rejected');
+    if(failure)throw failure.reason;
   }
-  // Only recognize short, direct statements. Conditions and paraphrases need review.
+  async function closeHarnesses(){
+    clearInterval(retentionTimer);
+    try { await harness?.close(context); } finally { await closeJobs(); }
+  }
+  // Only recognize short statements with an explicit subject and verb.
   function approvalStatement(text) {
     const match=text.trim().match(/^(已(?:经)?|尚未|还未|未|暂未|还没有|没有)(批准|通过|同意|确认)([^，。！？\n]{1,80})[。！]?$/u);
     return match && {positive:match[1].startsWith('已'),verb:match[2],subject:match[3].trim()};
+  }
+  // Flag only exact approval claims stripped of an explicit qualifier.
+  // Do not infer whether a condition has been met or who is authoritative.
+  function qualifiedApproval(text) {
+    const line=text.trim();
+    const report=line.match(/^(?:据说|听说|据[\p{Script=Han}]{1,8}转述)[，：]?\s*(.{1,96})$/u);
+    const limited=line.match(/^([^，。\n]{1,96})，前提是[^，。\n]{1,80}[。！]?$/u);
+    if(report||limited)return approvalStatement((report||limited)[1]);
+    const condition=line.match(/^只有[^，。\n]{1,80}，才(?:能|会|可以)(批准|通过|同意|确认)([^，。！？\n]{1,80})[。！]?$/u);
+    return condition&&{verb:condition[1],subject:condition[2].trim()};
   }
   // Match only explicit, bounded field/value statements. Relative dates,
   // paraphrases and ambiguous subjects are left to human review.
@@ -325,7 +346,7 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
     const parseItem = (item, action) => {
       requireThat(item && typeof item.text === 'string' && item.text.trim() && item.text.length <= 4000 && Array.isArray(item.evidence) && item.evidence.length > 0 && item.evidence.length <= 32, 'invalid_agent_output', 502);
       const approval=approvalStatement(item.text),fact=directFact(item.text),facts=[];
-      let denied=false, confirmed=false;
+      let needsSupport=false, confirmed=false;
       const evidence = item.evidence.map(ref => {
         requireThat(ref && typeof ref.recordId === 'string' && typeof ref.segmentId === 'string' && Number.isSafeInteger(ref.revision), 'invalid_agent_output', 502);
         const snapshot = input.snapshots.find(source => source.recordId === ref.recordId);
@@ -334,16 +355,17 @@ export async function createMeetingAgentRuntime({ repo, extensions, env = proces
         const cited=directFact(segment.text);
         if(cited)facts.push(cited);
         if(approval){
-          const quote=approvalStatement(segment.text);
+          const direct=approvalStatement(segment.text);
+          const quote=direct||qualifiedApproval(segment.text);
           if(quote && quote.verb===approval.verb && quote.subject===approval.subject){
-            if(quote.positive===approval.positive)confirmed=true;
-            else denied=true;
+            if(direct&&quote.positive===approval.positive)confirmed=true;
+            else needsSupport=true;
           }
         }
         return { recordId: ref.recordId, segmentId: ref.segmentId, revision: ref.revision };
       });
       // Additional unrelated citations cannot turn a denial into an approval.
-      requireThat(!denied || confirmed,'invalid_agent_output',502);
+      requireThat(!needsSupport || confirmed,'invalid_agent_output',502);
       requireThat(!action || item.owner == null || typeof item.owner === 'string' && item.owner.length <= 160, 'invalid_agent_output', 502);
       for(const claim of [fact,action&&item.owner?.trim()&&{key:'负责人',value:item.owner.trim()}]){
         if(!claim)continue;
@@ -428,7 +450,7 @@ review: async (task, runtime, taskContext) => {
         catch(error){
           if(error.code!=='invalid_agent_output'||payload.repairAttempted)throw error;
           await job.harness.commit(async tx=>{(await tx.doc(Payload)).repairAttempted=true;},context);
-          const repair=await job.root.submit({type:'input',requestId:data.requestId+':citation-repair',content:'The final result failed host citation/schema validation. Correct it once using the frozen sources already read. Every decision/action must cite an existing recordId/segmentId/revision exactly. Preserve denials and conditions. Omit unsupported statements. Preserve the original goal. Do not archive, reconcile, create tasks or repeat any external write. Return only the final result JSON.'},context);
+          const repair=await job.root.submit({type:'input',requestId:data.requestId+':citation-repair',content:'The final result failed host citation/schema validation. Correct it once using the frozen sources already read. Every decision/action must cite an existing recordId/segmentId/revision exactly. Preserve denials, conditions and reported speech. Omit unsupported statements. Preserve the original goal. Do not archive, reconcile, create tasks or repeat any external write. Return only the final result JSON.'},context);
           const fixed=await repair.wait(context);runtime.signal.throwIfAborted();
           requireThat(fixed.status==='done','invalid_agent_output',502);
           const entry=await job.root.commit(tx=>tx.entry(AssistantEntry,fixed.answer),context);
@@ -488,6 +510,8 @@ review: async (task, runtime, taskContext) => {
       const pendingKeys=new Set();
       for (const item of index?.requests || []) {
         let code = item.purgeCode, pending=item.purgePending;
+        // The final directory sweep still retries interrupted deletions.
+        if(item.purgedAt&&!pending)continue;
         if (!item.purgedAt) {
           try { authorizedAccess(item, access); } catch (error) { if (!blockedCodes.has(error.code)) throw error; code = error.code; }
           if (!code) continue;
@@ -516,21 +540,26 @@ review: async (task, runtime, taskContext) => {
           for(const key of item.jobKeys||[])await removeJob(key);
         }
       }
+      const removed=new Set();
       const liveKeys = new Set((index?.requests || []).filter(item => !item.purgedAt).flatMap(item => [item.jobKey,...(item.jobKeys||[])]));
       for (const file of await readdir(directory)) {
         const match = /^([a-f0-9-]{36})\.sqlite(?:-(?:wal|shm|journal))?$/.exec(file);
-        if (match && !pendingKeys.has(match[1]) && !liveKeys.has(match[1])) await removeJob(match[1]);
+        if (match && !pendingKeys.has(match[1]) && !liveKeys.has(match[1]) && !removed.has(match[1])) {
+          await removeJob(match[1]);
+          removed.add(match[1]);
+        }
       }
       scannedRevision=revision;
     }
     async function retentionFailure(error) {
       scannedRevision=undefined;
       const code=error?.code||error?.cause?.code;
-      if(['EBUSY','EMFILE','ENFILE','EAGAIN','ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','40001','40P01','53300','57P01','57P03','08006','08001'].includes(code)||[5,6].includes(error?.errcode))return;
+      if(['EBUSY','EMFILE','ENFILE','EAGAIN','ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','40001','40P01','53300','57P01','57P03','08006','08001'].includes(code)||[5,6].includes((error?.errcode??error?.cause?.errcode)&255))return;
       await failClosed();
     }
     async function failClosed() {
-      failed = true; await harness.close(context); await closeJobs();
+      failed = true;
+      await closeHarnesses();
     }
     function citationExcerpts(data,result){
       const cited=new Set([...result.decisions,...result.actions].flatMap(item=>item.evidence.map(ref=>[ref.recordId,ref.segmentId,ref.revision].join(':'))));
@@ -552,19 +581,25 @@ review: async (task, runtime, taskContext) => {
       const item = indexedItem || (await harness.snapshot(Index, context)).requests.find(item => item.taskId === task.id);
       const updatedAt = taskUpdated(item, state, outcome, input);
       const base = { kernelId:await kernel.adopt('assistant',input.ownerId,String(task.id),input.sourceIds,input.requestId),id: String(task.id), requestId: input.requestId, createdAt: input.createdAt, updatedAt, skill };
-      if (item.purgedAt) return { ...base, status: 'blocked', prompt: '', sources: [], preview: '', error: item.purgeCode, stale: false };
+      const blocked=error=>({...base,status:'blocked',prompt:'',sources:[],preview:'',error,stale:false});
+      if (item.purgedAt) return blocked(item.purgeCode);
       const cached=summary&&outcome&&summaries.get(input.jobKey);
       if(cached){
         // Recheck access and version hashes even for an immutable terminal row.
-        const current=await currentSourceHashes(input,access||await accessMap(input.sourceIds));
-        return {...structuredClone(cached.row), stale:current.some((value,i)=>value!==cached.hashes[i])};
+        try {
+          const current=await currentSourceHashes(input,access||await accessMap(input.sourceIds));
+          return {...structuredClone(cached.row), stale:current.some((value,i)=>value!==cached.hashes[i])};
+        } catch (failure) {
+          summaries.delete(input.jobKey);
+          return blocked(safeError(failure));
+        }
       }
       const job = await openJob(input.jobKey), payload = await job.harness.snapshot(Payload, context), data = payload.data;
       if(outcome)await releaseTerminalHandles(item);
       let status = taskStatus(task, state, outcome);
       let error = outcome?.error ? meetingFailureCode(outcome.error.message,payload.metrics) : undefined, result = outcome?.status === 'completed' ? payload.result : undefined, stale = false;
       try { const current = await currentSourceHashes(input, access || await accessMap(input.sourceIds)); stale = current.some((value, i) => value !== data.sourceHashes[i]); }
-      catch (failure) { status = 'blocked'; error = safeError(failure); result = undefined; }
+      catch (failure) { return blocked(safeError(failure)); }
       if(status==='running'&&payload.activity?.state==='queued')status='queued';
       const row = { ...base, ...(!summary&&status!=='blocked'&&!stale?{timeline:payload.metrics||[],ledger:taskLedger(payload.metrics||[])}:{}),...(['queued','running'].includes(status)&&!stale&&payload.activity?{activity:payload.activity}:{}), skills:(data.extensions?.skills||[data.extensions?.skill||skill]).map(({id,name,version})=>({id,name,version})), skill:data.extensions?.skill ? {id:data.extensions.skill.id,name:data.extensions.skill.name,version:data.extensions.skill.version} : skill, progress:{read:payload.readIds.length,total:data.sources.length,pagesRead:Object.values(payload.readPages||{}).reduce((sum,pages)=>sum+pages.length,0),totalPages:Object.values(data.pageCounts||{}).reduce((sum,n)=>sum+n,0)||data.sources.length}, includeNotes:data.includeNotes===true, plugins:(data.extensions?.plugins||[]).map(({id,name,version})=>({id,name,version})), status, ...(!summary&&status!=='blocked'&&!stale?{conversation:Object.values(payload.inputs||{}).map(({id,question,options,answer})=>({id,question,options,...(answer!==undefined?{answer}:{})}))}:{}), interaction:status!=='blocked'&&!stale&&payload.pendingInput&&payload.inputs?.[payload.pendingInput]?.answer===undefined?payload.inputs[payload.pendingInput]:undefined, prompt: data.prompt, sources: data.sources, preview: status==='blocked'?'':summary?String(result?.summary || payload.preview || '').slice(0,320):result?.summary || payload.preview || '', ...(!summary && result ? { result } : {}), ...(error ? { error } : {}), stale };
       if(!summary&&result&&!input.knowledge&&status==='completed')row.citationExcerpts=citationExcerpts(data,result);
@@ -628,8 +663,9 @@ review: async (task, runtime, taskContext) => {
    if(!knowledge.entries.length)return null;
    return runtime.request(ownerId,{recordIds:[...new Set(knowledge.entries.map(entry=>entry.recordId))],prompt:input.question,requestId:input.requestId,scopeConfirmed:true,splitSources:false},undefined,knowledge);
   },
-  async history(ownerId, {page, filter = 'all', detailId, size = 20}) {
+  async history(ownerId, {page, filter = 'all', detailId, requestId, size = 20}) {
       requireThat(Number.isSafeInteger(page) && page >= 0 && Number.isInteger(size) && size > 0 && size <= 20
+        && (requestId===undefined||typeof requestId==='string'&&requestId.length>0&&requestId.length<=128)
         && ['all','active','attention','completed'].includes(filter), 'invalid_agent_request', 400);
       const index = await harness.snapshot(Index, context);
       const items = (index?.requests ?? []).filter(item => item.ownerId === ownerId).reverse();
@@ -652,7 +688,9 @@ review: async (task, runtime, taskContext) => {
       }
       const current=Math.min(page,Math.max(0,Math.ceil(matches.length/size)-1));
       const ids=matches.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).slice(current*size,(current+1)*size).map(row=>row.id);
-      const selected=detailId && !ids.includes(detailId) && items.some(item=>String(item.taskId)===detailId) ? [...ids,detailId] : ids;
+      const selected=detailId && !ids.includes(detailId) && items.some(item=>String(item.taskId)===detailId) ? [...ids,detailId] : [...ids];
+      const pending=requestId&&items.find(item=>item.requestId===requestId);
+      if(pending&&!selected.includes(String(pending.taskId)))selected.push(String(pending.taskId));
       const tasks=selected.length?await runtime.list(ownerId,{view:'summary',ids:selected,detailId}):[];
       return {tasks,history:{counts,ids,page:current}};
   },
@@ -700,9 +738,23 @@ review: async (task, runtime, taskContext) => {
       return request(owner,input,gitSync);
     };
     const unregister=kernel.register('assistant',{validate:validateRequest,sources:(_owner,input)=>input.recordIds,submit:(owner,input,trustedGitSync)=>{const {kernelGitSync:_untrusted,...requestInput}=input;return submit(owner,requestInput,trustedGitSync);},inspect:api.get,cancel:api.cancel});
-    api.request=(owner,input,gitSync)=>{const {kernelGitSync:_untrusted,...clean}=input;return kernel.submit(owner,{kind:'assistant',requestId:input.requestId,sourceIds:input.recordIds,payload:clean},gitSync);};
+    api.request=async(owner,input,gitSync)=>{requireThat(input&&typeof input==='object'&&!Array.isArray(input),'invalid_agent_request',400);const {kernelGitSync:_untrusted,...clean}=input;return kernel.submit(owner,{kind:'assistant',requestId:input.requestId,sourceIds:input.recordIds,payload:clean},gitSync);};
     api.setGitSyncHandler=handler=>{gitSyncHandler=handler;};
-    api.close = () => { closing = true; unregister(); clearInterval(retentionTimer); return enqueue(async () => { if (closed) return; closed = true; try { await Promise.all([...draining.values()].map(entry=>entry.done)); await harness.close(context); await closeJobs(); } finally { unlock(); } }); };
+    api.close = () => {
+      closing=true;unregister();clearInterval(retentionTimer);
+      return enqueue(async()=>{
+        if(closed)return;
+        closed=true;
+        try {
+          await Promise.all([...draining.values()].map(entry=>entry.done));
+          await closeHarnesses();
+        } finally { unlock(); }
+      });
+    };
     return api;
-  } catch (error) { clearInterval(retentionTimer); closing = true; await harness?.close(context); await closeJobs(); unlock(); throw error; }
+  } catch (error) {
+    closing=true;
+    try { await closeHarnesses(); } finally { unlock(); }
+    throw error;
+  }
 }

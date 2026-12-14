@@ -38,15 +38,50 @@ fn objects()->Result<Vec<AudioObjectID>,String>{
  if bytes>0 {check(unsafe{AudioObjectGetPropertyData(kAudioObjectSystemObject as u32,NonNull::from(&address),0,std::ptr::null(),NonNull::from(&mut bytes),NonNull::new(result.as_mut_ptr().cast()).unwrap())})?;result.truncate(bytes as usize/size_of::<AudioObjectID>());}
  Ok(result)
 }
+fn unique_bundle(pid: u32) -> Option<String> {
+ let apps = NSWorkspace::sharedWorkspace().runningApplications();
+ let mut regular = apps.iter().filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular);
+ let bundle = regular.find(|app| app.processIdentifier() == pid as i32)?.bundleIdentifier()?.to_string();
+ if bundle.is_empty() || apps.iter().any(|app| app.processIdentifier() != pid as i32
+    && app.activationPolicy() == NSApplicationActivationPolicy::Regular
+    && app.bundleIdentifier().is_some_and(|other| other.to_string() == bundle)) { return None; }
+ Some(bundle)
+}
+fn audio_bundle(object: AudioObjectID) -> Option<String> {
+ let mut raw = std::ptr::null_mut::<CFString>();
+ let mut bytes = size_of::<*mut CFString>() as u32;
+ let status = unsafe { AudioObjectGetPropertyData(object, NonNull::from(&property(kAudioProcessPropertyBundleID)),
+    0, std::ptr::null(), NonNull::from(&mut bytes), NonNull::from(&mut raw).cast()) };
+ if status != 0 || bytes as usize != size_of::<*mut CFString>() { return None; }
+ // CoreAudio transfers ownership of this CFString to the caller.
+ let bundle = unsafe { CFRetained::from_raw(NonNull::new(raw)?) };
+ Some(bundle.to_string())
+}
+fn attributed_helper(bundle: Option<&str>, reported: Option<&str>) -> bool {
+ // A shared WebKit service or an ambiguous second instance is not proof
+ // that the user selected this process. Never match a name prefix.
+ matches!((bundle, reported), (Some(id), Some(other)) if !id.is_empty() && id == other && !id.starts_with("com.apple.WebKit."))
+}
 fn descendants(selected:&Target)->Result<Vec<AudioObjectID>,String>{
  alive(selected)?;let mut result=Vec::new();let mut parents=BTreeMap::new();
+ let mut selected_bundle = None;
  for object in objects()? {
   let mut pid=0u32;let mut bytes=size_of::<u32>() as u32;let address=property(kAudioProcessPropertyPID);
   if unsafe{AudioObjectGetPropertyData(object,NonNull::from(&address),0,std::ptr::null(),NonNull::from(&mut bytes),NonNull::from(&mut pid).cast())}!=0{continue;}
+  if pid <= 1 || pid == std::process::id() { continue; }
+  if pid != selected.pid && info(pid).is_some_and(|p| p.pbi_ppid == 1 && p.pbi_uid == unsafe { libc::geteuid() }) {
+   let bundle = selected_bundle.get_or_insert_with(|| unique_bundle(selected.pid));
+   if bundle.is_some() && attributed_helper(bundle.as_deref(), audio_bundle(object).as_deref()) {
+    result.push(object);
+   }
+   continue;
+  }
   let mut current=pid;
   for _ in 0..32 {if current==selected.pid {result.push(object);break;}if current<=1{break;}let Some(parent)=*parents.entry(current).or_insert_with(||info(current).map(|value|value.pbi_ppid))else{break;};if parent==current{break;}current=parent;}
  }
- result.sort_unstable();result.dedup();alive(selected)?;Ok(result)
+ result.sort_unstable();result.dedup();alive(selected)?;
+ if result.is_empty() {return Err("无法确认所选应用的音频进程，请先播放声音或重新选择应用。".into());}
+ Ok(result)
 }
 fn check(status:i32)->Result<(),String>{if status==0{Ok(())}else{Err(format!("无法接入所选应用声音，请检查音频权限后重试（{status}）。"))}}
 fn numbers(ids:&[AudioObjectID])->Retained<NSArray<NSNumber>>{NSArray::from_retained_slice(&ids.iter().map(|id|NSNumber::new_u32(*id)).collect::<Vec<_>>())}
@@ -246,6 +281,15 @@ pub fn create_audio_aggregate_device_properties(
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test]
+ fn helper_attribution_needs_an_exact_unambiguous_bundle() {
+  let safari = Some("com.apple.Safari");
+  assert!(attributed_helper(safari, safari));
+  assert!(!attributed_helper(None, safari));
+  assert!(!attributed_helper(safari, Some("com.apple.Safari.helper")));
+  assert!(!attributed_helper(safari, Some("com.apple.WebKit.WebContent")));
+  assert!(!attributed_helper(safari, None));
+ }
  #[test]
  fn ready_process_snapshot_still_requires_a_fresh_request_and_live_owner() {
   let current = target(std::process::id()).unwrap();

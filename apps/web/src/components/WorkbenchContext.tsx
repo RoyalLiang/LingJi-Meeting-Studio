@@ -18,7 +18,7 @@ function readReviewed(): Record<string, boolean> {
   }
 }
 
-export function WorkbenchContext({record,records,overview,account,mode,open,close,cite,selectRecord,children,tasksRef,playSource,translation=false}:{record:RecordDetail|null;records:RecordListItem[];overview:WorkspaceOverview|null;account?:AccountOverview;name:string;mode:'meeting'|'workspace'|'settings'|'account'|'extensions'|'automation';open:boolean;playSource?:(segment:Segment)=>void;close:()=>void;cite:(ref:Evidence,snapshot?:Segment[],revision?:number)=>void;selectRecord:(id:string)=>void;children?:ReactNode;tasksRef?:(node:HTMLDivElement|null)=>void;translation?:boolean}) {
+export function WorkbenchContext({record,recordId=record?.id,records,overview,account,mode,open,close,cite,selectRecord,children,tasksRef,playSource,translation=false}:{record:RecordDetail|null;recordId?:string;records:RecordListItem[];overview:WorkspaceOverview|null;account?:AccountOverview;name:string;mode:'meeting'|'workspace'|'settings'|'account'|'extensions'|'automation';open:boolean;playSource?:(segment:Segment)=>void;close:()=>void;cite:(ref:Evidence,snapshot?:Segment[],revision?:number)=>void;selectRecord:(id:string)=>void;children?:ReactNode;tasksRef?:(node:HTMLDivElement|null)=>void;translation?:boolean}) {
   const [tab,setTab]=useState('重点');
   const ref=useRef<HTMLElement>(null);
   const [drawer,setDrawer]=useState(()=>matchMedia('(width < 1240px)').matches);
@@ -28,7 +28,7 @@ export function WorkbenchContext({record,records,overview,account,mode,open,clos
     query.addEventListener('change',update);
     return()=>query.removeEventListener('change',update);
   },[]);
-  useEffect(()=>setTab('重点'),[record?.id,mode]);
+  useEffect(()=>setTab('重点'),[recordId,mode]);
   useEffect(()=>{
     if(!open)return;
     const opener=document.activeElement instanceof HTMLElement?document.activeElement:null;

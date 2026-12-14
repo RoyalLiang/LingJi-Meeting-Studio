@@ -137,6 +137,12 @@ test('streaming IPC transmits new samples only and resends the full window on ev
     assert.equal(await client.transcribe(Buffer.alloc(8),{context}),'2');
     assert.equal(await client.transcribe(Buffer.alloc(12),{context}),'6');
     assert.equal(await client.transcribe(Buffer.alloc(14),{context:{...context,key:'other'}}),'7');
+    const fragments={...context,key:'fragmented'};
+    const parts=[Buffer.alloc(4),Buffer.alloc(4),Buffer.alloc(4)];
+    assert.equal(await client.transcribe(parts.slice(0,1),{context:fragments}),'2');
+    assert.equal(await client.transcribe(parts.slice(0,2),{context:fragments}),'2');
+    assert.equal(await client.transcribe(parts,{context:fragments}),'6');
+    assert.throws(()=>client.transcribe([Buffer.alloc(1),Buffer.alloc(3)],{context:fragments}),{code:'invalid_funasr_audio'});
   } finally { await client.close(); await rm(root,{recursive:true,force:true}); }
 });
 

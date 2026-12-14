@@ -46,14 +46,14 @@ async function playerFixture(failWaveform=false) {
   const { transform }=await import('esbuild'),vm=await import('node:vm');
   const source=await readFile(new URL('../apps/web/src/components/AudioPlayer.tsx',import.meta.url),'utf8');
   const code=(await transform(source.replace(/^import .*$/gm,''),{loader:'tsx',format:'cjs'})).code;
-  let cursor=0,refCursor=0,effectCursor=0;
+  let cursor=0,refCursor=0,effectCursor=0,updates=0;
   const states=[],refs=[],deps=[],cleanups=[],effects=[],requests=[];
   const makeTrack=duration=>({duration,currentTime:0,paused:true,ended:false,error:null,playbackRate:1,preservesPitch:true,seeks:[],
     async play(){this.paused=false;},pause(){this.paused=true;},load(){}});
   const tracks=[makeTrack(90),makeTrack(60)];
   const icon=()=>null, sandbox={module:{exports:{}},AbortController,performance,PlaybackTransport,PlaybackScrub,PlaybackClock,memo:fn=>fn,mergeWaveforms,parsePlaybackTime,waveformTicks,waveformSeekTime,
     useId:()=> 'c-player',useRef:value=>refs[refCursor++]??={current:value},
-    useState(initial){const index=cursor++;if(!(index in states))states[index]=typeof initial==='function'?initial():initial;return[states[index],next=>{states[index]=next;}];},
+    useState(initial){const index=cursor++;if(!(index in states))states[index]=typeof initial==='function'?initial():initial;return[states[index],next=>{updates++;states[index]=next;}];},
     useEffect(fn,next){const i=effectCursor++;if(JSON.stringify(next)!==deps[i]){deps[i]=JSON.stringify(next);effects.push(()=>{cleanups[i]?.();cleanups[i]=fn();});}},
     api:async(path,method,body,signal)=>{requests.push({path,signal});if(failWaveform)throw Error('network');return {samples:(path.includes('mic')?90:60)*16000,sampleRate:16000,peaks:Array(192).fill(.25)};},
     Button:props=>({tag:'button',props}),Select:props=>({tag:'select',props}),Toast:icon,Play:icon,Pause:icon,ArrowCounterClockwise:icon,ArrowClockwise:icon,Waveform:icon,Timer:icon,ArrowRight:icon,Gauge:icon};
@@ -65,7 +65,7 @@ async function playerFixture(failWaveform=false) {
   effects.splice(0).forEach(fn=>fn());await new Promise(resolve=>setImmediate(resolve));
   const walk=(node,predicate)=>{if(!node||typeof node!=='object')return null;if(predicate(node))return node;for(const child of node.children||[]){const found=walk(child,predicate);if(found)return found;}return null;};
   walk(tree,node=>node.tag==='audio').props.onLoadedMetadata();tree=render();
-  return {tracks,requests,render,find:predicate=>walk(render(),predicate),dispose:()=>cleanups.forEach(fn=>fn?.())};
+  return {tracks,requests,render,updates:()=>updates,find:predicate=>walk(render(),predicate),dispose:()=>cleanups.forEach(fn=>fn?.())};
 }
 
 test('compact C player seeks by waveform click and drag, keeps both tracks aligned and removes duplicate controls', async () => {
@@ -78,8 +78,8 @@ test('compact C player seeks by waveform click and drag, keeps both tracks align
     assert.equal(find(node=>node.props.className==='player-time'),null);
     assert.equal(fixture.requests.length,2);
     find(node=>node.props['aria-label']==='播放原音').props.onClick();await new Promise(resolve=>setImmediate(resolve));
-    let captured=false,focused=false;
-    const target={focus(){focused=true;},getBoundingClientRect:()=>({left:10,width:180}),setPointerCapture(){captured=true;},hasPointerCapture(){return captured;},releasePointerCapture(){captured=false;}};
+    let captured=false,focused=false,rectReads=0;
+    const target={focus(){focused=true;},getBoundingClientRect:()=>{rectReads++;return {left:10,width:180};},setPointerCapture(){captured=true;},hasPointerCapture(){return captured;},releasePointerCapture(){captured=false;}};
     const event=clientX=>({clientX,pointerId:1,isPrimary:true,button:0,currentTarget:target,preventDefault(){}});
     let slider=find(node=>node.props.className==='player-seek');
     slider.props.onPointerDown(event(90));assert.equal(focused,true,'clicking the waveform must focus the keyboard slider');
@@ -87,7 +87,12 @@ test('compact C player seeks by waveform click and drag, keeps both tracks align
     slider.props.onPointerUp(event(90));await new Promise(resolve=>setImmediate(resolve));
     assert.ok(fixture.tracks.every(track=>track.currentTime===40&&!track.paused),'a click seeks to its position and resumes');
     slider=find(node=>node.props.className==='player-seek');
-    slider.props.onPointerDown(event(50));slider.props.onPointerMove(event(160));
+    slider.props.onPointerDown(event(50));
+    const baseline=fixture.updates();
+    for(let i=1;i<=120;i++)slider.props.onPointerMove(event(i+40));
+    assert.equal(rectReads,2,'one bounds read per gesture');
+    assert.equal(fixture.updates(),baseline,'preview moves do not schedule React state');
+    assert.equal(Number(target.value),75,'slider tracks the preview before the media seek');
     assert.ok(fixture.tracks.every(track=>track.currentTime===40&&track.paused),'drag previews without repeated media seeks');
     slider.props.onPointerUp(event(160));await new Promise(resolve=>setImmediate(resolve));
     assert.equal(fixture.tracks[0].currentTime,75);assert.equal(fixture.tracks[1].currentTime,60);

@@ -29,8 +29,8 @@ export function readSnapshot(root, now = Date.now(), recordIds) {
   const db = new DatabaseSync(join(resolve(root), "records.sqlite"), {
     readOnly: true,
   });
-  db.exec("BEGIN");
   try {
+    db.exec("PRAGMA busy_timeout=5000; BEGIN");
     const records = [];
     const rows = db
       .prepare(
@@ -104,7 +104,6 @@ export function readSnapshot(root, now = Date.now(), recordIds) {
     }
     return records;
   } finally {
-    db.exec("ROLLBACK");
     db.close();
   }
 }

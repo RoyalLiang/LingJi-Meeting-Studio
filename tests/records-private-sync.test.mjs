@@ -131,6 +131,26 @@ test('desktop account reuses its named device after logout and restart', async t
   }
 });
 
+test('desktop grants the long companion timeout only to large pages and audio reclamation', async t => {
+  const timeouts = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    timeouts.push(ms);
+    return new AbortController().signal;
+  });
+  const desktop = createDesktopPrivateSync({
+    origin: fixtureOrigin,
+    fetcher: async () => Response.json({email:'user@example.test', csrf:'test'}, {headers:{'Set-Cookie':'record_session=test'}}),
+  });
+  for (const [route, method] of [['session','POST'], ['delta-large','GET'], ['usage/reclaim-audio','POST'], ['delta','GET']]) {
+    const path = '/api/private-sync/' + route;
+    await desktop({
+      path, url:new URL(path, fixtureOrigin), req:{method, headers:{origin:fixtureOrigin}},
+      readBody:async () => ({}), send:(_, status) => assert.equal(status, 200), limit:() => {},
+    });
+  }
+  assert.deepEqual(timeouts, [15000, 90000, 90000, 15000]);
+});
+
 test('mobile logins reuse one installation across relaunches without merging devices that share a name', async t => {
   const { request } = await cloud(t);
   const account = {email:'device-identity@example.test', password:'synthetic-backend-phrase'};
@@ -280,7 +300,15 @@ test('encrypted delta across authenticated accounts preserves ordering and idemp
   assert.deepEqual((await sealing(devices[0],{prepare:true})).data,{state:'owned',prepared:true});
   assert.equal((await sealing(devices[1])).data.state,'busy');
   assert.equal((await sealing(devices[0],{inspect:true})).data.state,'owned');
+  assert.deepEqual((await sealing(devices[1],{release:true})).data,{state:'busy'});
+  assert.equal((await sealing(devices[1])).data.state,'busy');
+  assert.equal((await sealing(devices[0],{release:true})).data.released,true);
+  assert.equal((await sealing(devices[0])).data.state,'owned');
   assert.equal((await sealing(devices[0],{finish:true})).data.state,'owned');
+  assert.equal((await sealing(devices[1])).data.state,'complete');
+  assert.equal((await sealing(devices[0],{inspect:true})).data.state,'complete');
+  assert.equal((await sealing(devices[0],{release:true})).data.state,'complete');
+  assert.equal((await sealing(devices[0],{prepare:true,release:true})).status,400);
   assert.equal((await sealing(devices[1])).data.state,'complete');
   const operation = { id, ...await seal(root, vault, 'revision', id, encoder.encode(stamp)) };
   const payload = { vault: vault.id, operations: [operation] };
@@ -730,7 +758,7 @@ test('one account login unlocks across clients after restart without transferrin
   const first = await accountExchange(login, email, password, { register: true });
   assert.equal(first.status, 200, JSON.stringify(first.data));
   assert.deepEqual(Object.keys(first.data).sort(), ['csrf', 'email']);
-  assert.equal((await login(first.finish)).status, 409, 'login verification is single use');
+  assert.equal((await login(first.finish)).status, 401, 'replayed login challenges are invalid credentials');
   const headers = res => ({ Cookie: res.cookies[0].split(';')[0], 'X-CSRF-Token': res.data.csrf });
   const { vault, root } = await createVault();
   assert.equal((await request('/private-sync/vault', 'PUT', vault, headers(first))).status, 400, 'new accounts must keep a login-wrapped vault');
@@ -757,7 +785,15 @@ test('legacy upgrade preserves existing vault, invalidates old logins and cannot
   const headers = { Cookie: old.cookies[0].split(';')[0], 'X-CSRF-Token': old.data.csrf };
   const legacy = body => request('/private-sync/account-upgrade', 'POST', body, headers);
   const login = body => request('/auth/account', 'POST', body);
-  assert.equal((await accountExchange(login, email, oldPassword)).data.error, 'account_legacy');
+  assert.equal((await accountExchange(login, email, oldPassword)).status,401);
+  const begin=opaque.client.startLogin({password:oldPassword});
+  for(const address of [email,randomUUID()+'@example.test']){
+    const started=await login({step:'login',email:address,message:begin.startLoginRequest});
+    assert.equal(started.status,200);
+    const failed=await login({step:'finish',challenge:started.data.challenge,message:begin.startLoginRequest});
+    assert.equal(failed.status,401);
+    assert.equal(failed.data.error,'invalid_credentials');
+  }
   const { vault, root } = await createVault();
   assert.equal((await request('/private-sync/vault', 'PUT', vault, headers)).status, 201);
   const registration = { register: true, currentPassword: oldPassword, vault, root };
@@ -1092,6 +1128,83 @@ test('busy encrypted legacy recordings neither decode nor block an unrelated rec
   assert.equal(complete.claim,'complete');
   assert.deepEqual(complete.confirmedOps,[operations[0].id]);
   assert.equal((await sync.nextMobileRecording(vault,root)).id,ids[0]);
+});
+
+test('prepared imports expire after one day, permit owner-only release and preserve committed receipts',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'lingji-claims-'));
+  const store=await createPrivateSyncStore({root:dir});
+  t.after(async()=>{await store.close();await rm(dir,{recursive:true,force:true});});
+  const {vault}=await createVault();
+  await store.initialize('owner',vault);
+  const day=86400000,claim=(device,now,op)=>store.claimImport('owner',vault.id,'item',device,op==='finish',now,op==='inspect',op==='prepare',op==='release');
+  await claim('a',1);
+  await claim('a',2,'prepare');
+  await claim('a',3);
+  assert.equal((await claim('b',4,'release')).state,'busy');
+  assert.equal((await claim('b',day+1)).state,'busy');
+  assert.equal((await claim('b',day+2)).state,'owned');
+  await assert.rejects(claim('a',day+3,'finish'),e=>e.code==='sync_claim_changed');
+  assert.equal((await claim('a',day+4,'release')).state,'busy');
+  assert.equal((await claim('b',day+5,'release')).released,true);
+  assert.equal((await claim('a',day+6)).state,'owned');
+  await claim('a',day+7,'finish');
+  assert.equal((await claim('a',day+8,'inspect')).state,'complete');
+  assert.equal((await claim('a',day+9,'release')).state,'complete');
+  assert.equal((await claim('b',day*3)).state,'complete');
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const legacyDb = new DatabaseSync(join(dir, 'private-sync.sqlite'));
+  try {
+    legacyDb.prepare('INSERT INTO sync_import_claims(owner,item,device,expires) VALUES(?,?,?,?)')
+      .run('owner', 'legacy', 'a', Number.MAX_SAFE_INTEGER);
+  } finally { legacyDb.close(); }
+  const legacyAt = now => store.claimImport('owner', vault.id, 'legacy', 'b', false, now);
+  assert.equal((await legacyAt(10)).state, 'busy');
+  assert.equal((await legacyAt(day + 9)).state, 'busy');
+  assert.equal((await legacyAt(day + 10)).state, 'owned');
+});
+
+test('seal recovery releases missing and deleted local copies without releasing transient failures',async t=>{
+  const built=await build({stdin:{loader:'ts',resolveDir:process.cwd(),contents:`
+    export * from './apps/web/src/sync/mobile-desktop';
+    export {pendingSealIntents,saveSealIntent} from './apps/web/src/sync/mobile';
+  `},bundle:true,write:false,format:'esm'});
+  const sync=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+  const {vault}=await createVault(),signal=new AbortController().signal;
+  const [missing,deleted,paused]=[randomUUID(),randomUUID(),randomUUID()].sort();
+  for(const id of [missing,deleted,paused])await sync.saveSealIntent(vault,id,2);
+  const releases=[],attempted=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const data=JSON.parse(options.body);
+    if(url.endsWith('/import-claim')){
+      if(data.release){releases.push(data.item);return Response.json({state:'busy',released:true});}
+      return Response.json({state:'owned'});
+    }
+    assert.ok(url.endsWith('/recording') && data.existingOnly);
+    attempted.push(data.id);
+    if(data.id===missing)return Response.json({error:'sync_recording_prefix_unavailable'},{status:404});
+    if(data.id===deleted)return Response.json({id:deleted,deleted:true});
+    return Response.json({error:'sync_server_unavailable'},{status:503});
+  });
+  await assert.rejects(sync.recoverMobileSeals(vault,signal));
+  assert.deepEqual(await sync.pendingSealIntents(vault),[{id:paused,sequence:2}]);
+  await assert.rejects(sync.recoverMobileSeals(vault,signal));
+  assert.deepEqual(attempted,[missing,deleted,paused,paused]);
+  assert.equal(new Set(releases).size,2);
+  // An incomplete prefix can still arrive later. Keep it without polling every cycle.
+  const deferred = new Map();
+  t.mock.method(globalThis,'fetch',async url => {
+    if (url.endsWith('/import-claim')) return Response.json({state:'owned'});
+    attempted.push(paused);
+    return Response.json({id:paused, sources:[{kind:'import',watermark:0}]});
+  });
+  await sync.recoverMobileSeals(vault,signal,deferred);
+  await sync.recoverMobileSeals(vault,signal,deferred);
+  assert.equal(attempted.length,5);
+  assert.deepEqual(await sync.pendingSealIntents(vault),[{id:paused,sequence:2}]);
+  deferred.set(paused,Date.now()-1);
+  await sync.recoverMobileSeals(vault,signal,deferred);
+  assert.equal(attempted.length,6);
 });
 
 test('lost seal and confirmation responses survive restart without a second importer or premature complete', async t => {
@@ -1748,6 +1861,13 @@ test('phone audio becomes a source-linked transcript and final minutes in its or
   assert.equal(updated[0].recordedAt, Date.parse('2026-09-02T18:15:00Z'));
   assert.equal((await phoneJournal.loadMeetingCopy(vault, root, updated[0].id)).notes, '手机手记');
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: desktopDb });
+  const later={...desktopMeeting,recordedAt:Date.parse('2026-09-03T18:15:00Z')};
+  await desktopJournal.queueMeeting(vault,root,later);
+  const latest=async()=> (await desktopJournal.meetingCopies(vault,root)).find(item=>item.sourceId===oldDesktop.id);
+  const corrected=await latest();
+  assert.equal(corrected.recordedAt,later.recordedAt);
+  await desktopJournal.queueMeeting(vault,root,later);
+  assert.equal((await latest()).id,corrected.id);
   await desktopJournal.queueMeeting(vault, root, { ...desktopMeeting, title: '电脑重命名' });
   const linked = (await desktopJournal.meetingCopies(vault, root)).filter(item => item.sourceId === oldDesktop.id);
   assert.equal(linked.length, 1);
@@ -1824,6 +1944,19 @@ test('a direct room opens and observes cancellation and deadline without AbortSi
     else t.mock.timers.tick(8000);
     await rejected;
   }
+});
+
+test('gather waits for a delayed TURN relay after an early STUN candidate',async()=>{
+  const built=await build({entryPoints:['apps/web/src/sync/mobile-direct.ts'],bundle:true,write:false,format:'esm'});
+  const {gather}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+  const peer={getConfiguration:()=>({iceServers:[{urls:['stun:example.test','turns:example.test']}]}),
+    setLocalDescription:async()=>{},iceGatheringState:'gathering',localDescription:{sdp:'a=candidate:1 1 udp 1 192.0.2.1 12345 typ srflx'}};
+  const timer=setTimeout(()=>{
+    peer.localDescription.sdp+='\\r\\na=candidate:2 1 udp 1 192.0.2.2 12345 typ relay';
+    peer.iceGatheringState='complete';peer.onicegatheringstatechange?.();
+  },400);
+  try{assert.match(await gather(peer,{},new AbortController().signal,Promise.resolve([])),/typ relay/);}
+  finally{clearTimeout(timer);}
 });
 
 test('direct ICE credentials are room-scoped and stable across reconnects', async t => {

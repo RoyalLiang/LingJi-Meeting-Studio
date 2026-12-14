@@ -66,5 +66,6 @@ export async function discoverModelFacts(root,env){
       evidence=Object.entries(catalog).map(([field,value])=>({field,value,source:url.pathname.endsWith('/models')?'gateway-models':'gateway-model-info',at:new Date().toISOString(),confirmed:false}));break;
     }catch{/* Optional metadata failure preserves manual settings and conservative fallback. */}
   }
-  await save(root,env,facts=>{facts.checkedAt=new Date().toISOString();if(catalog){facts.catalog=catalog;facts.evidence=[...(facts.evidence||[]).filter(item=>!item.source.startsWith('gateway-')),...evidence];}});
+  // Discovery is advisory. An unavailable cache cannot block a manual model.
+  await save(root,env,facts=>{facts.checkedAt=new Date().toISOString();if(catalog){facts.catalog=catalog;facts.evidence=[...(facts.evidence||[]).filter(item=>!item.source.startsWith('gateway-')),...evidence];}}).catch(()=>{});
 }

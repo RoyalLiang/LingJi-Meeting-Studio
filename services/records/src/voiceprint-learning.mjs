@@ -23,7 +23,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
     for(const entry of bank.entries){const id=entry.personId||entry.id,profile=profiles.get(id)||{id,name:entry.name,recognitionEnabled:!entry.recognitionDisabled&&!disabled.has(id),samples:0,entries:[]};profile.samples++;profile.entries.push(entry);profiles.set(id,profile);}
     for(const [id,profile] of profiles){const row=savedById.get(id);if(row?.autoLearnConsent===true&&row.autoLearnKey&&row.autoLearnDisabled!==true&&profile.recognitionEnabled&&profile.entries.some(entry=>entry.global))profile.automaticLearning=true;}
     const jobs=(await repo.list('voiceprint-job',owner)).filter(row=>profiles.has(row.personId)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-50);
-    return {...bank,people:[...profiles.values()],jobs:jobs.map(({id,personId,status,error})=>({id,personId,status,error}))};
+    return {...bank,people:[...profiles.values()],jobs:jobs.map(({id,personId,status,error})=>({id,personId,status:status==='failed'&&error==='voiceprint_sample_uncertain'?'cancelled':status,error}))};
   }
   async function savePerson(owner,input){
     requireThat(uuid.test(input?.id)&&validName(input.name),'invalid_voiceprint_name',400);
@@ -198,7 +198,7 @@ export function voiceLearning(repo,{library=voiceprints(repo)}={}){
           catch(error){if(error.code!=='voiceprint_library_changed'||attempt>=2)throw error;}
         }
         await repo.change(candidate.id,job=>{if(job.fence===fence){job.status='ready';delete job.error;delete job.lease;}});
-      }catch(error){await repo.change(candidate.id,job=>{if(job.fence===fence){job.status=['voiceprint_source_changed','voiceprint_auto_learning_stopped','voiceprint_auto_learning_duplicate'].includes(error.code)?'cancelled':'failed';if(job.attempts<3&&['local_asr_timeout','voiceprint_unavailable','ETIMEDOUT','EBUSY'].includes(error.code)){
+      }catch(error){await repo.change(candidate.id,job=>{if(job.fence===fence){job.status=['voiceprint_source_changed','voiceprint_auto_learning_stopped','voiceprint_auto_learning_duplicate','voiceprint_sample_uncertain'].includes(error.code)?'cancelled':'failed';if(job.attempts<3&&['local_asr_timeout','voiceprint_unavailable','ETIMEDOUT','EBUSY'].includes(error.code)){
         job.status='waiting';job.retryAt=Date.now()+30000*job.attempts;
       }
       job.error=/^voiceprint_|^local_asr_/.test(error.code||'')?error.code:'voiceprint_learning_failed';delete job.lease;}});}

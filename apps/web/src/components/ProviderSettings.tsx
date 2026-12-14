@@ -47,7 +47,7 @@ export function ProviderSettings({otherDirty=false,onDirty, saved, actionsTarget
     return () => { active = false; };
   }, []);
   async function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault(); if ((!values&&!otherDirty) || pending.current) return;
+    e.preventDefault(); if ((!dirty&&!otherDirty) || pending.current) return;
     const submitted = Object.fromEntries(new FormData(e.currentTarget));
     pending.current = true; setBusy(true); setError(''); setNotice('');
     try {
@@ -128,7 +128,7 @@ export function ProviderSettings({otherDirty=false,onDirty, saved, actionsTarget
       <div className="meeting-app-options"><label className="meeting-app-option"><input type="checkbox" checked={draft.AUTO_MEETING_BROWSER!=='false'} disabled={!values || !nativeMeeting || draft.AUTO_MEETING_ENABLED!=='true'} onChange={event=>setDraft(current=>({...current,AUTO_MEETING_BROWSER:String(event.target.checked)}))}/>浏览器 · Chrome / Edge</label><label className="meeting-app-option"><input type="checkbox" checked={draft.AUTO_MEETING_FEISHU!=='false'} disabled={!values || !nativeMeeting || draft.AUTO_MEETING_ENABLED!=='true'} onChange={event=>setDraft(current=>({...current,AUTO_MEETING_FEISHU:String(event.target.checked)}))}/>飞书</label></div>
     </div></section><section className="provider-module translation-provider-module" hidden={section!=='translation'}><div className="provider-module-copy"><h3>翻译</h3></div><div className="provider-module-fields"><div className="settings-heading-row"><div className="settings-subheading"><CloudCheck size={18}/><h4>翻译服务</h4></div><Select label="翻译服务" name="TRANSLATION_PROVIDER" disabled={!values} value={draft.TRANSLATION_PROVIDER || 'auto'} onChange={value => setDraft(current => ({...current,TRANSLATION_PROVIDER:value}))} options={[{value:'auto',label:'自动选择'},{value:'text-model',label:'当前文字模型'},{value:'doubao-seed',label:'豆包 Seed 专用翻译'}]}/></div>
       {(draft.TRANSLATION_PROVIDER === 'text-model' || ((!draft.TRANSLATION_PROVIDER || draft.TRANSLATION_PROVIDER === 'auto') && roleValues.translation)) ? null : <div className="settings-dependent-fields">{field('DOUBAO_TRANSLATION_MODEL','翻译模型 / 接入点 ID',false,'doubao-seed-translation-250915')}{field('DOUBAO_TRANSLATION_API_URL','翻译服务地址（可选）',false,'留空沿用上方完整模型服务地址')}{field('DOUBAO_TRANSLATION_API_KEY','翻译 API Key（可选）',true)}</div>}
-</div></section>{actionsTarget && createPortal(<><span className="settings-save-state" role="status" data-dirty={dirty||otherDirty}>{busy?'正在保存…':error?'保存失败':(dirty||otherDirty)?'有未保存的更改':notice?'已保存':''}</span><Button disabled={busy || (!values&&!otherDirty)} type="submit" form="provider-settings" variant="primary">保存设置</Button></>, actionsTarget)}
+</div></section>{actionsTarget && createPortal(<><span className="settings-save-state" role="status" data-dirty={dirty||otherDirty}>{busy?'正在保存…':error?'保存失败':(dirty||otherDirty)?'有未保存的更改':notice?'已保存':''}</span><Button disabled={busy || (!dirty&&!otherDirty)} type="submit" form="provider-settings" variant="primary">保存设置</Button></>, actionsTarget)}
     </form>
   </div>;
 }

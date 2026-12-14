@@ -5,12 +5,12 @@ import { acknowledgeLiveAudio, pendingSealIntents, pullLiveAudio, saveSealIntent
 import { unpackMobilePcm, WAV_PCM_LIMIT } from './mobile-pcm';
 import { encodeBytes, type Vault } from './vault';
 
-export async function claimRecording(vault: Vault, id: string, signal: AbortSignal, mode: 'claim' | 'inspect' | 'prepare' | 'finish' = 'claim') {
+export async function claimRecording(vault: Vault, id: string, signal: AbortSignal, mode: 'claim' | 'inspect' | 'prepare' | 'finish' | 'release' = 'claim') {
   const finish = mode === 'finish', inspect = mode === 'inspect';
   const started = Date.now();
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(vault.id + ':' + id));
-  const { state, prepared } = await api<{ state: 'owned' | 'busy' | 'complete'; prepared?: boolean }>('/private-sync/import-claim', 'POST',
-    { vault: vault.id, item: encodeBytes(new Uint8Array(digest)), finish, inspect, ...(mode === 'prepare' && {prepare:true}) }, signal);
+  const { state, prepared, released } = await api<{ state: 'owned' | 'busy' | 'complete'; prepared?: boolean; released?: boolean }>('/private-sync/import-claim', 'POST',
+    { vault: vault.id, item: encodeBytes(new Uint8Array(digest)), finish, inspect, ...(mode === 'prepare' && {prepare:true}), ...(mode === 'release' && {release:true}) }, signal);
   if (!['owned','busy','complete'].includes(state)) throw new Error('无法确认录音接收设备');
   // A suspended browser may deliver an old 'owned' response after another
   // desktop acquired the lease. Never use it to enqueue or seal audio.
@@ -18,6 +18,7 @@ export async function claimRecording(vault: Vault, id: string, signal: AbortSign
   if (!finish && state === 'owned' && (received < started || received - started >= 120_000)) {
     throw new Error('接收确认超时，请重新同步录音');
   }
+  if (mode === 'release' && state === 'owned' && !released) throw new Error('请升级同步服务以释放接收任务');
   if (mode === 'prepare' && state === 'owned' && prepared !== true) {
     throw new Error('请先升级同步服务，录音将保留在本机');
   }
@@ -46,18 +47,32 @@ const sealing = new Set<string>();
 
 // A crash can precede the prepare request itself. The normal receiver requires
 // an existing durable prefix, current ownership and a reservation before sealing.
-export async function recoverMobileSeals(vault: Vault, signal: AbortSignal) {
+export async function recoverMobileSeals(vault: Vault, signal: AbortSignal, retryAfter = new Map<string, number>()) {
   const intents = await pendingSealIntents(vault);
+  // Keep the retry delay local to this unlocked session. A busy desktop or
+  // incomplete prefix must not throttle recovery of other recordings.
+  const now = Date.now(), delay = 300_000;
+  for (const [id, until] of retryAfter) {
+    if (until <= now || until > now + delay) retryAfter.delete(id);
+  }
   if (!intents.length) return;
-  const receive = createMobileAudioReceiver(vault, signal, true);
+  const receive = createMobileAudioReceiver(vault, signal, true, true);
   let firstFailure: unknown;
   for (const {id, sequence} of intents) {
     signal.throwIfAborted();
-    if (sealing.has(vault.id + ':' + id)) continue;
+    if (retryAfter.has(id) || sealing.has(vault.id + ':' + id)) continue;
     try {
       const state = await claimRecording(vault, id, signal, 'inspect');
-      if (state === 'complete') await saveSealIntent(vault, id);
-      else await receive({id, title:'手机录音', kind:'finish', sequence});
+      if (state === 'complete') {
+        await saveSealIntent(vault, id);
+        continue;
+      }
+      const result = await receive({id, title:'手机录音', kind:'finish', sequence});
+      if (result === null) retryAfter.set(id, Date.now() + delay);
+      if (result === 'deleted') {
+        await claimRecording(vault, id, signal, 'release');
+        await saveSealIntent(vault, id);
+      }
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof ApiError && (error.status === 401 || error.status === 429 || error.status >= 500)) throw error;
@@ -67,7 +82,7 @@ export async function recoverMobileSeals(vault: Vault, signal: AbortSignal) {
   if (firstFailure) throw firstFailure;
 }
 
-export function createMobileAudioReceiver(vault: Vault, signal: AbortSignal, claims = false) {
+export function createMobileAudioReceiver(vault: Vault, signal: AbortSignal, claims = false, recovering = false) {
   const leases = new Map<string, { state: string; since: number; until: number }>();
   const records = new Map<string, RecordDetail>();
   const incomplete = new Map<string, { next: number; until: number }>();
@@ -118,6 +133,9 @@ export function createMobileAudioReceiver(vault: Vault, signal: AbortSignal, cla
         }, opSignal);
       } catch (failure) {
         if (!(failure instanceof ApiError) || failure.code !== 'sync_recording_prefix_unavailable') throw failure;
+        // Only a persisted final intent proves that this device once had the
+        // whole prefix. A suffix arriving out of order must still wait for it.
+        if (recovering) return 'deleted';
         return waitForPrefix(0);
       }
       if (claims && ensurePrefix && !record.deleted) {

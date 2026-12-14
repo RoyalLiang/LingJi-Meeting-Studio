@@ -39,3 +39,18 @@ test('meeting recovery accepts complete packets and a short tail only at their o
   values.set(key, JSON.stringify({ ...base, meeting: undefined, offset: 1000, sequence: 2 }));
   assert.equal(readNativeCheckpoint(key).sequence, 2);
 });
+
+test('a recovery checkpoint preserves its delivery mode across offline and direct reconnects', async () => {
+  const {outputFiles}=await build({
+    entryPoints:[fileURLToPath(new URL('../apps/web/src/sync/native-recording-checkpoint.ts',import.meta.url))],
+    write:false,bundle:true,format:'iife',globalName:'checkpoint',
+  });
+  const base={id:'bdfe5afd-0045-46ac-a124-df594b80493d',at:1,offset:16000,sequence:1,marks:[],meeting:true};
+  let delivery;
+  const {readNativeCheckpoint}=runInNewContext(outputFiles[0].text+'\ncheckpoint',{
+    localStorage:{getItem:()=>JSON.stringify({...base,delivery})},
+  });
+  for(delivery of ['held','held-legacy','live','legacy','local'])assert.equal(readNativeCheckpoint('key').delivery,delivery);
+  delivery='unknown';
+  assert.equal(readNativeCheckpoint('key'),null);
+});

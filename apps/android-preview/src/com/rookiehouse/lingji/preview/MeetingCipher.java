@@ -25,10 +25,16 @@ import javax.crypto.spec.SecretKeySpec;
 final class MeetingCipher {
     static final String EXTENSION = ".lgm1";
     static final int FRAME = 8000;
-    private static final int HEADER = 60, RECORD = FRAME + 16;
+    static final int HEADER = 60, RECORD = FRAME + 16;
     private static final String ALIAS = "lingji.meeting.wrap.v1";
     private static final String MODE = "AES/GCM/NoPadding";
     private final SecretKey session;
+    // One capture writer and one serialized reader. Never share mutable
+    // Cipher state between the two, even when reading an active capture.
+    private Cipher encryptor, decryptor;
+    static final class InvalidHeader extends IOException {
+        InvalidHeader(Throwable cause) { super("Meeting header authentication failed", cause); }
+    }
     final byte[] header;
 
     private MeetingCipher(byte[] key, byte[] header) {
@@ -40,7 +46,7 @@ final class MeetingCipher {
         KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
         keys.load(null);
         if (keys.containsAlias(ALIAS)) return (SecretKey)keys.getKey(ALIAS, null);
-        if (!create) throw new GeneralSecurityException("Meeting key unavailable");
+        if (!create) throw new java.security.UnrecoverableKeyException("Meeting key unavailable");
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -73,6 +79,9 @@ final class MeetingCipher {
             byte[] key = cipher.doFinal(header, 12, 48);
             try { return new MeetingCipher(key, header); }
             finally { Arrays.fill(key, (byte)0); }
+        } catch (javax.crypto.AEADBadTagException | java.security.UnrecoverableKeyException
+                 | android.security.keystore.KeyPermanentlyInvalidatedException failure) {
+            throw new InvalidHeader(failure);
         } catch (GeneralSecurityException | RuntimeException failure) {
             throw new IOException("Cannot unlock meeting data", failure);
         }
@@ -82,7 +91,7 @@ final class MeetingCipher {
     // its header. Such files cannot contain a single complete PCM record.
     // Do not hide a valid recording if stat failed. Never delete the fragment.
     static boolean incompleteHeader(File file) {
-        if (!file.getName().endsWith(EXTENSION)) return false;
+        if (!file.getName().endsWith(EXTENSION) && !file.getName().endsWith(ManualSpool.EXTENSION)) return false;
         try { return java.nio.file.Files.size(file.toPath()) < HEADER; }
         catch (IOException failure) { return false; }
     }
@@ -98,10 +107,19 @@ final class MeetingCipher {
 
     // Per-session key + zero-based record index makes each nonce unique.
     private Cipher block(int mode, long index) throws GeneralSecurityException {
-        Cipher cipher = Cipher.getInstance(MODE);
+        if (mode == Cipher.ENCRYPT_MODE && encryptor == null) encryptor = Cipher.getInstance(MODE);
+        if (mode == Cipher.DECRYPT_MODE && decryptor == null) decryptor = Cipher.getInstance(MODE);
+        Cipher cipher = mode == Cipher.ENCRYPT_MODE ? encryptor : decryptor;
         byte[] nonce = ByteBuffer.allocate(12).putInt(0).putLong(index).array();
         cipher.init(mode, session, new GCMParameterSpec(128, nonce));
         return cipher;
+    }
+
+    // Manual records have variable callback lengths. Their per-file key
+    // is distinct and their nonce is the logical PCM byte offset.
+    byte[] manualBlock(boolean writing, long offset, byte[] bytes, int at, int length) throws IOException {
+        try { return block(writing ? Cipher.ENCRYPT_MODE : Cipher.DECRYPT_MODE, offset).doFinal(bytes, at, length); }
+        catch (GeneralSecurityException | RuntimeException failure) { throw new IOException("Manual audio authentication failed", failure); }
     }
 
     byte[] seal(byte[] pcm, long offset) throws IOException {

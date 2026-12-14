@@ -97,3 +97,15 @@ test('gateway status is retained for error pages and empty deltas do not start a
  const value=await readModelTurnResponse(stream([{choices:[{delta:{content:''}}]},{choices:[{delta:{content:'{}'},finish_reason:'stop'}]}]),false,{onDelta:x=>seen.push(x)});
  assert.deepEqual(seen,['{}']);assert.equal(Object.hasOwn(value.choices[0].message,'reasoning_content'),false);
 });
+
+test('running usage totals before finish do not hide the terminal Chat usage trailer',async()=>{
+ const full={prompt_tokens:20,completion_tokens:40,total_tokens:60},seen=[];
+ const actual=await readModelTurnResponse(stream([
+   {choices:[{delta:{content:'{}'}}],usage:{prompt_tokens:20,completion_tokens:1}},
+   {choices:[{delta:{},finish_reason:'stop'}]},
+   {choices:[],usage:{prompt_tokens:20}},
+   {choices:[],usage:full}
+ ]),false,{onUsage:usage=>seen.push(usage)});
+ assert.deepEqual(actual.usage,full);
+ assert.deepEqual(seen.at(-1),full);
+});

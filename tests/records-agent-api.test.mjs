@@ -31,13 +31,14 @@ test('agent HTTP smoke: real Pi and production model bridge preserve auth, idemp
     }
     const owner=await login(),other=await login('other@local.test','register');
     async function request(path,{user=owner,method='GET',body,csrf=true}={}){
-      const res=await fetch(url+path,{method,headers:{Cookie:user.cookie,'Content-Type':'application/json',...(csrf?{'X-CSRF-Token':user.csrf}:{})},...(body?{body:JSON.stringify(body)}:{})});
+      const res=await fetch(url+path,{method,headers:{Cookie:user.cookie,'Content-Type':'application/json',...(csrf?{'X-CSRF-Token':user.csrf}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
       return {status:res.status,body:await res.json()};
     }
     record=(await request('/records',{method:'POST',body:{title:'Pi API 冒烟',autoMinutes:false}})).body;
     record=(await request(`/records/${record.id}/import-text`,{method:'POST',body:{text:'决定周五评审。\n小林准备评审材料。'}})).body;
     const body={recordIds:[record.id],prompt:'整理决策并引用原文。',requestId:'api-smoke-1',scopeConfirmed:true};
     assert.equal((await request('/agent/tasks',{method:'POST',body,csrf:false})).status,403);
+    assert.equal((await request('/agent/tasks',{method:'POST',body:null})).status,400);
     assert.equal((await request('/agent/tasks',{method:'POST',body:{...body,scopeConfirmed:false}})).status,400);
     const [first,duplicate]=await Promise.all([request('/agent/tasks',{method:'POST',body}),request('/agent/tasks',{method:'POST',body})]);
     assert.equal(first.status,202);assert.equal(duplicate.status,202);assert.equal(first.body.id,duplicate.body.id);
@@ -53,6 +54,12 @@ test('agent HTTP smoke: real Pi and production model bridge preserve auth, idemp
     const page=await request('/agent/tasks?view=summary&page=0&filter=completed');
     assert.deepEqual(page.body.history.ids,[id]);
     assert.equal(page.body.history.counts.all,1);
+    const path='/agent/tasks?page=0&filter=active&requestId='+body.requestId;
+    const pending=await request(path);
+    assert.deepEqual(pending.body.history.ids,[]);
+    assert.deepEqual(pending.body.tasks.map(task=>task.id),[id]);
+    assert.deepEqual((await request(path,{user:other})).body.tasks,[]);
+    assert.equal((await request('/agent/tasks?page=0&requestId=')).status,400);
     assert.equal((await request('/agent/tasks?page=-1')).status,400);
     const second=await createRecordServer({root,port:0});await second.start();
     try {

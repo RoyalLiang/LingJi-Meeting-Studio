@@ -175,18 +175,21 @@ async function phoneAddresses(signal: AbortSignal): Promise<string[]> {
   });
 }
 
-async function gather(peer: RTCPeerConnection, description: RTCSessionDescriptionInit, signal: AbortSignal, addresses: Promise<string[]>) {
+export async function gather(peer: RTCPeerConnection, description: RTCSessionDescriptionInit, signal: AbortSignal, addresses: Promise<string[]>) {
   await pending(peer.setLocalDescription(description), signal);
-  const usesIceServers = Boolean(peer.getConfiguration().iceServers?.length);
+  const servers = peer.getConfiguration().iceServers ?? [];
+  const usesIceServers = servers.length > 0;
+  const waitForRelay = servers.some(server => [server.urls].flat().some(url => /^turns?:/i.test(url)));
   if (peer.iceGatheringState !== 'complete') {
     const startedAt = Date.now();
     let hasHost = false;
-    let hasPublic = false;
+    let hasPublic = false, hasRelay = false;
     let hasAny = false;
     const initialSdp = peer.localDescription?.sdp ?? '';
     for (const match of initialSdp.matchAll(/^a=candidate:[^\r\n]+\btyp\s+(host|srflx|prflx|relay)\b/gm)) {
       hasAny = true;
       if (match[1] === 'host') hasHost = true;
+      if (match[1] === 'relay') hasRelay = true;
       if (match[1] === 'srflx' || match[1] === 'relay') hasPublic = true;
     }
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -195,7 +198,7 @@ async function gather(peer: RTCPeerConnection, description: RTCSessionDescriptio
         clearTimeout(settleTimer);
         if (peer.iceGatheringState === 'complete') { resolve(); return; }
         const delay = usesIceServers
-          ? (hasPublic ? 260 : hasAny ? Math.max(260, 3500 - (Date.now() - startedAt)) : null)
+          ? ((waitForRelay ? hasRelay : hasPublic) ? 260 : hasAny ? Math.max(260, 3500 - (Date.now() - startedAt)) : null)
           : (hasHost ? 260 : null);
         if (delay !== null) settleTimer = setTimeout(resolve, delay);
       };
@@ -205,6 +208,7 @@ async function gather(peer: RTCPeerConnection, description: RTCSessionDescriptio
         const type = event.candidate.type || /\btyp\s+(host|srflx|prflx|relay)\b/.exec(event.candidate.candidate)?.[1];
         hasAny = true;
         if (type === 'host') hasHost = true;
+        if (type === 'relay') hasRelay = true;
         if (type === 'srflx' || type === 'relay') hasPublic = true;
         settle();
       };

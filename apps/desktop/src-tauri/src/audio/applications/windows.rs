@@ -1,7 +1,7 @@
 use super::{Application,Applications,Target};
 use super::super::{InputBlock, InputSender};
 use std::{collections::BTreeMap,mem::{size_of,ManuallyDrop},sync::{mpsc::{self,Receiver,SyncSender},Arc,Mutex,atomic::{AtomicBool,Ordering}},thread::JoinHandle,time::{Duration,Instant}};
-use windows::{core::{implement,Interface,Ref,HRESULT,BOOL},Win32::{Foundation::{CloseHandle,FILETIME,HANDLE,HWND,LPARAM,WAIT_TIMEOUT},Media::Audio::*,System::{Com::{CoInitializeEx,CoUninitialize,COINIT_MULTITHREADED,BLOB,StructuredStorage::{PROPVARIANT,PROPVARIANT_0,PROPVARIANT_0_0,PROPVARIANT_0_0_0}},Threading::{CreateEventW,OpenProcess,GetProcessTimes,WaitForSingleObject,PROCESS_ACCESS_RIGHTS,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION,PROCESS_NAME_WIN32},Variant::VT_BLOB,SystemInformation::OSVERSIONINFOW},UI::WindowsAndMessaging::{EnumWindows,IsWindowVisible,GetWindowThreadProcessId}}};
+use windows::{core::{implement,Interface,Ref,HRESULT,BOOL},Win32::{Foundation::{CloseHandle,FILETIME,HANDLE,HWND,LPARAM,WAIT_TIMEOUT},Media::Audio::*,System::{Com::{CoInitializeEx,CoUninitialize,COINIT_MULTITHREADED,BLOB,StructuredStorage::{PROPVARIANT,PROPVARIANT_0,PROPVARIANT_0_0,PROPVARIANT_0_0_0}},Threading::{SetEvent,CreateEventW,OpenProcess,GetProcessTimes,WaitForSingleObject,PROCESS_ACCESS_RIGHTS,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION,PROCESS_NAME_WIN32},Variant::VT_BLOB,SystemInformation::OSVERSIONINFOW},UI::WindowsAndMessaging::{EnumWindows,IsWindowVisible,GetWindowThreadProcessId}}};
 #[link(name="ntdll")]
 unsafe extern "system" {fn RtlGetVersion(info:*mut OSVERSIONINFOW)->i32;}
 fn supported()->Result<bool,String>{let mut version=OSVERSIONINFOW{dwOSVersionInfoSize:size_of::<OSVERSIONINFOW>() as u32,..Default::default()};if unsafe{RtlGetVersion(&mut version)}<0{return Err("无法确认 Windows 版本，请重试。".into());}Ok(version.dwBuildNumber>=20348)}
@@ -39,7 +39,7 @@ pub fn list()->Result<Applications,String>{
 struct Completion {
  ready: SyncSender<()>,
  _parameters: Arc<ManuallyDrop<PROPVARIANT>>,
- _activation: Box<AUDIOCLIENT_ACTIVATION_PARAMS>,
+ _activation: Arc<AUDIOCLIENT_ACTIVATION_PARAMS>,
 }
 impl IActivateAudioInterfaceCompletionHandler_Impl for Completion_Impl {
  fn ActivateCompleted(&self,_operation:Ref<IActivateAudioInterfaceAsyncOperation>)->windows::core::Result<()>{let _=self.ready.try_send(());Ok(())}
@@ -48,16 +48,20 @@ struct Com;
 impl Com {fn open()->Result<Self,String>{unsafe{CoInitializeEx(None,COINIT_MULTITHREADED)}.ok().map_err(|_|"无法初始化应用音频，请重试。")?;Ok(Self)}}
 impl Drop for Com{fn drop(&mut self){unsafe{CoUninitialize()};}}
 struct AudioEvent(HANDLE);
+// A kernel event supports concurrent waits and signals. Arc keeps the
+// handle alive until the audio client and cancellation path both release it.
+unsafe impl Send for AudioEvent {}
+unsafe impl Sync for AudioEvent {}
 impl Drop for AudioEvent {fn drop(&mut self){let _=unsafe{CloseHandle(self.0)};}}
 struct Client(IAudioClient);
 impl Drop for Client{fn drop(&mut self){let _=unsafe{self.0.Stop()};}}
 fn activation(selected:&Target)->Result<IAudioClient,String>{
  let (sender,ready)=mpsc::sync_channel(1);
- let mut activation=Box::new(AUDIOCLIENT_ACTIVATION_PARAMS{ActivationType:AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,Anonymous:AUDIOCLIENT_ACTIVATION_PARAMS_0{ProcessLoopbackParams:AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS{TargetProcessId:selected.pid,ProcessLoopbackMode:PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE}}});
+ let activation=Arc::new(AUDIOCLIENT_ACTIVATION_PARAMS{ActivationType:AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,Anonymous:AUDIOCLIENT_ACTIVATION_PARAMS_0{ProcessLoopbackParams:AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS{TargetProcessId:selected.pid,ProcessLoopbackMode:PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE}}});
  // The callback owns the borrowed blob until asynchronous activation finishes, including after a timeout.
- let pointer=(&mut *activation as *mut AUDIOCLIENT_ACTIVATION_PARAMS).cast();
+ let pointer=Arc::as_ptr(&activation).cast_mut().cast();
  let parameters=PROPVARIANT{Anonymous:PROPVARIANT_0{Anonymous:ManuallyDrop::new(PROPVARIANT_0_0{vt:VT_BLOB,Anonymous:PROPVARIANT_0_0_0{blob:BLOB{cbSize:size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,pBlobData:pointer}},..Default::default()})}};
- // The blob points into a Rust Box, not a COM allocation. Never PropVariantClear it.
+ // The blob points into an immutable Rust allocation, not a COM allocation. Never PropVariantClear it.
  let parameters = Arc::new(ManuallyDrop::new(parameters));
  let completion:IActivateAudioInterfaceCompletionHandler=Completion{ready:sender,_activation:activation,_parameters:parameters.clone()}.into();
  let operation=unsafe{ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,&IAudioClient::IID,Some(&**parameters),&completion)}.map_err(|_|"无法接入所选应用声音，请确认 Windows 支持按应用录音。")?;
@@ -65,12 +69,11 @@ fn activation(selected:&Target)->Result<IAudioClient,String>{
  let mut result=HRESULT(0);let mut interface=None;unsafe{operation.GetActivateResult(&mut result,&mut interface)}.map_err(|_|"应用音频初始化失败，请重试。")?;result.ok().map_err(|_|"无法接入所选应用声音，请检查应用是否仍在运行。")?;
  interface.ok_or("所选应用音频不可用，请重新选择应用。")?.cast().map_err(|_|"所选应用音频不可用，请重新选择应用。".into())
 }
-fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:Arc<AtomicBool>,armed:Arc<AtomicBool>,rebuild:&AtomicBool,cancel:&AtomicBool,ready:SyncSender<Result<String,String>>)->Result<(),String>{
+fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:Arc<AtomicBool>,armed:Arc<AtomicBool>,rebuild:&AtomicBool,cancel:&AtomicBool,mut wake:Option<Arc<AudioEvent>>,ready:SyncSender<Result<String,String>>)->Result<(),String>{
  let _com=Com::open()?;let process=Process::open(selected.pid)?;
  if process.target(selected.pid)?!=selected||!process.active(){return Err("所选应用已退出或重新启动，请重新选择应用。".into());}
  let label=process.label().ok_or("无法确认所选应用，请重新选择。")?;if !selectable(&label){return Err("此进程承载多个应用，请选择具体会议应用或明确选择系统所有应用。".into());}
  // The event must outlive the audio client, including on early returns.
- let mut wake=unsafe{CreateEventW(None,false,false,windows::core::PCWSTR::null())}.ok().map(AudioEvent);
  let mut client=Client(activation(&selected)?);
  if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) { return Err("应用音频接入已取消。".into()); }
  let format=WAVEFORMATEX{wFormatTag:WAVE_FORMAT_PCM as u16,nChannels:2,nSamplesPerSec:48_000,nAvgBytesPerSec:192_000,nBlockAlign:4,wBitsPerSample:16,cbSize:0};
@@ -101,10 +104,19 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
   "应用声音读取中断，请重新接入此音源。"
  };
  let mut checked=Instant::now();
- while !stop.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
+ let mut draining = false;
+ loop {
+  if !draining && (stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire)) {
+   // Freeze the endpoint before draining its remaining packets. A stalled
+   // driver must not prevent the processing thread from exiting.
+   if error.lock().unwrap().is_some() { break; }
+   unsafe { client.0.Stop() }.map_err(&interrupted)?;
+   draining = true;
+  }
   if checked.elapsed()>=Duration::from_millis(500){if !process.active(){return Err("所选应用已退出，请重新接入声音来源。".into());}checked=Instant::now();}
   let frames=unsafe{capture.GetNextPacketSize()}.map_err(&interrupted)?;
   if frames==0 {
+   if draining { break; }
    if let Some(event)=wake.as_ref(){
     // Bounded wait permits cancellation even if the endpoint vanishes.
     let state=unsafe{WaitForSingleObject(event.0,80)};
@@ -115,7 +127,7 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
   let mut data=std::ptr::null_mut();let mut count=0;let mut flags=0;
   unsafe{capture.GetBuffer(&mut data,&mut count,&mut flags,None,None)}.map_err(&interrupted)?;
   if !process.active(){let _=unsafe{capture.ReleaseBuffer(count)};return Err("所选应用已退出，请重新接入声音来源。".into());}
-  if count==0 {let _=unsafe{capture.ReleaseBuffer(0)};std::thread::sleep(Duration::from_millis(10));continue;}
+  if count==0 {let _=unsafe{capture.ReleaseBuffer(0)};if draining { break; }std::thread::sleep(Duration::from_millis(10));continue;}
   if count>96_000 {let _=unsafe{capture.ReleaseBuffer(count)};return Err("应用声音缓冲异常，请重新接入此音源。".into());}
   let silent=flags&AUDCLNT_BUFFERFLAGS_SILENT.0 as u32!=0;
   if data.is_null()&&!silent&&count>0 {let _=unsafe{capture.ReleaseBuffer(count)};return Err("应用声音数据不可用，请重新接入此音源。".into());}
@@ -124,7 +136,7 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
     let mut left = count as usize * 2;
     while left != 0 {
      let size = left.min(65_536);
-     super::super::queue_samples(&sender, std::iter::repeat_n(0.0, size), &error, &stop);
+     super::super::enqueue_samples(&sender, std::iter::repeat_n(0.0, size), &error, &stop);
      left -= size;
     }
    } else {
@@ -132,7 +144,7 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
     let input = unsafe { std::slice::from_raw_parts(data, count as usize * 4) };
     for block in input.chunks(65_536 * 2) {
      let samples = block.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0);
-     super::super::queue_samples(&sender, samples, &error, &stop);
+     super::super::enqueue_samples(&sender, samples, &error, &stop);
     }
    }
   }
@@ -140,12 +152,17 @@ fn run(selected:Target,sender:InputSender,error:Arc<Mutex<Option<String>>>,stop:
  }
  Ok(())
 }
-pub struct Capture {cancel:Arc<AtomicBool>,worker:Option<JoinHandle<()>>}
+pub struct Capture {cancel:Arc<AtomicBool>,wake:Option<Arc<AudioEvent>>,worker:Option<JoinHandle<()>>}
 impl Capture {pub fn check(&self)->Result<(),String>{Ok(())}}
 impl Drop for Capture {
  fn drop(&mut self) {
   self.cancel.store(true, Ordering::Release);
-  if let Some(worker) = self.worker.take().filter(|worker| worker.is_finished()) { let _ = worker.join(); }
+  if let Some(event) = &self.wake { let _ = unsafe { SetEvent(event.0) }; }
+  if let Some(worker) = self.worker.take() {
+   use std::os::windows::io::AsRawHandle;
+   let status = unsafe { WaitForSingleObject(HANDLE(worker.as_raw_handle()), 250) };
+   if status == windows::Win32::Foundation::WAIT_OBJECT_0 { let _ = worker.join(); }
+  }
  }
 }
 pub(in crate::audio) fn open(selected:Target,error:Arc<Mutex<Option<String>>>,stop:Arc<AtomicBool>,armed:Arc<AtomicBool>,rebuild:Arc<AtomicBool>)->Result<(Capture,Receiver<InputBlock>,String),String>{
@@ -153,8 +170,10 @@ pub(in crate::audio) fn open(selected:Target,error:Arc<Mutex<Option<String>>>,st
  let (sender,frames)=super::super::device_input_queue(48_000,2);let (ready,waiting)=mpsc::sync_channel(1);let worker_stop=stop.clone();
  let cancel = Arc::new(AtomicBool::new(false));
  let cancelled = cancel.clone();
+ let wake = unsafe { CreateEventW(None,false,false,windows::core::PCWSTR::null()) }.ok().map(|handle| Arc::new(AudioEvent(handle)));
+ let wake_worker = wake.clone();
  let worker=std::thread::spawn(move||{
-  let result = run(selected,sender,error.clone(),worker_stop.clone(),armed,&rebuild,&cancelled,ready.clone());
+  let result = run(selected,sender,error.clone(),worker_stop.clone(),armed,&rebuild,&cancelled,wake_worker,ready.clone());
   if let Err(message) = result {
    if rebuild.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) { return; }
    let _ = ready.try_send(Err(message.clone()));
@@ -162,7 +181,7 @@ pub(in crate::audio) fn open(selected:Target,error:Arc<Mutex<Option<String>>>,st
    worker_stop.store(true, Ordering::Release);
   }
  });
- let guard=Capture{cancel,worker:Some(worker)};
+ let guard=Capture{cancel,wake,worker:Some(worker)};
  let label=waiting.recv_timeout(Duration::from_secs(7)).map_err(|_|"接入应用声音超时，请重试。")??;
  Ok((guard,frames,label))
 }
@@ -176,10 +195,24 @@ mod tests {
   assert!(selectable("ms-teams"));assert!(selectable("chrome"));
  }
  #[test]
+ fn drop_wakes_and_waits_for_the_last_packet() {
+  let wake = Arc::new(AudioEvent(unsafe {CreateEventW(None,false,false,windows::core::PCWSTR::null())}.unwrap()));
+  let event = wake.clone();
+  let done = Arc::new(AtomicBool::new(false));
+  let signal = done.clone();
+  let worker = std::thread::spawn(move || {
+   if unsafe { WaitForSingleObject(event.0, 2000) } == windows::Win32::Foundation::WAIT_OBJECT_0 {
+    signal.store(true, Ordering::Release);
+   }
+  });
+  drop(Capture{cancel: Arc::new(AtomicBool::new(false)), wake:Some(wake), worker: Some(worker)});
+  assert!(done.load(Ordering::Acquire));
+ }
+ #[test]
  fn a_stale_creation_time_is_rejected_before_audio_activation(){
   let pid=std::process::id();let process=Process::open(pid).unwrap();let current=process.target(pid).unwrap();assert!(process.active());assert_eq!(process.target(pid).unwrap(),current);
   let stale=Target{pid,started:format!("{}0",current.started)};let (sender,_)=super::super::super::raw_input_channel();let (ready,_)=mpsc::sync_channel(1);
-  let result=run(stale,sender,Arc::new(Mutex::new(None)),Arc::new(AtomicBool::new(false)),Arc::new(AtomicBool::new(false)),&AtomicBool::new(false),&AtomicBool::new(false),ready);
+  let result=run(stale,sender,Arc::new(Mutex::new(None)),Arc::new(AtomicBool::new(false)),Arc::new(AtomicBool::new(false)),&AtomicBool::new(false),&AtomicBool::new(false),None,ready);
   assert!(result.unwrap_err().contains("重新选择"));
  }
 }

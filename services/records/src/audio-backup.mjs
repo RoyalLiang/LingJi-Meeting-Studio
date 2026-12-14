@@ -6,6 +6,7 @@ import {createGzip,createGunzip} from 'node:zlib';
 import {mkdir,open,readFile,writeFile,rename,unlink,readdir,lstat,realpath,rmdir} from 'node:fs/promises';
 import {isAbsolute,join,basename,resolve,sep} from 'node:path';
 import {digest,requireThat,emit} from '../../../packages/records/src/record.mjs';
+import {flushAudioObject} from './audio-storage-sync.mjs';
 import {waveHeader} from './audio-wav.mjs';
 import {authorizeSandboxDirectory} from './macos-sandbox.mjs';
 
@@ -20,12 +21,12 @@ const backupFolder=record=>{
   return `${record.createdAt.slice(0,10)}_${title}_${record.id.slice(0,8)}`;
 };
 const regularDirectory=async path=>{const info=await lstat(path);requireThat(info.isDirectory()&&!info.isSymbolicLink(),'invalid_audio_backup_directory',400);};
-async function writeAudioFile(repo,chunks,path,bytes,compress){
+async function writeAudioFile(repo,chunks,path,bytes,compress,level=1){
   const rawHash=createHash('sha256');
   async function* samples(){const header=waveHeader(bytes);rawHash.update(header);yield header;for(const chunk of chunks){const pcm=await repo.readAudio(chunk.object);requireThat(pcm.length===chunk.sampleCount*2,'audio_object_corrupt',500);rawHash.update(pcm);yield pcm;}}
   const encodedHash=createHash('sha256');
   async function* trackEncoded(source){for await(const chunk of source){encodedHash.update(chunk);yield chunk;}}
-  await pipeline(Readable.from(samples()),...(compress?[createGzip({level:1}),trackEncoded]:[]),createWriteStream(path,{flags:'wx',mode:0o600}));
+  await pipeline(Readable.from(samples()),...(compress?[createGzip({level}),trackEncoded]:[]),createWriteStream(path,{flags:'wx',mode:0o600}));
   const handle=await open(path,'r+');try{await handle.sync();}finally{await handle.close();}
   const decodedSha256=rawHash.digest('hex'),decodedSize=bytes+44;
   return {decodedSha256,decodedSize,sha256:compress?encodedHash.digest('hex'):decodedSha256};
@@ -60,7 +61,7 @@ export async function saveAudioBackupSettings(repo,owner,input){
     requireThat(directory!==resolve(repo.root)&&!directory.startsWith(resolve(repo.root)+sep),'invalid_audio_backup_directory',400);
     const base=baseDirectory(directory,owner);await mkdir(base,{recursive:true,mode:0o700});await regularDirectory(join(directory,'聆记音频备份'));await regularDirectory(base);
     const ownerFile=join(base,'.lingji-owner.json');
-    try{await writeFile(ownerFile,JSON.stringify({marker}),{flag:'wx',mode:0o600});}catch(error){if(error.code!=='EEXIST')throw error;}
+    try{await writeFile(ownerFile,JSON.stringify({marker}),{flag:'wx',mode:0o600,flush:true});}catch(error){if(error.code!=='EEXIST')throw error;}
     await ownedBase(repo,directory,owner,marker);
     const probe=join(base,`.write-check-${randomUUID()}`),handle=await open(probe,'wx',0o600);await handle.close();await unlink(probe);
   }
@@ -70,7 +71,7 @@ export async function saveAudioBackupSettings(repo,owner,input){
 }
 export async function prepareAudioBackup(repo,record){
   const setting=await repo.get(settingsId(record.owner));if(!setting?.enabled)return;
-  record.audioBackup={status:'pending',directory:setting.directory,marker:setting.marker,folder:backupFolder(record),compression:'gzip'};
+  record.audioBackup={status:'pending',directory:setting.directory,marker:setting.marker,folder:backupFolder(record),compression:'gzip',compressionLevel:3};
 }
 export const audioBackupReady=record=>['sealed','completed'].includes(record.capture)&&record.sources.every(source=>Number.isInteger(source.lastSequence)&&source.lastSequence>=-1&&record.chunks.filter(chunk=>chunk.sourceId===source.id).length===source.lastSequence+1);
 export const audioBackupPending=record=>record?.audioBackup&&!['saved','skipped'].includes(record.audioBackup.status);
@@ -94,6 +95,7 @@ async function renameAudioBackup(repo,record,now){
       requireThat(!targetExists,'audio_backup_path_conflict',409);
       const access=(await repo.getRecordAccess([record.id]))[0];requireThat(access&&!access.deleted&&Date.parse(access.deleteAt)>now,'record_not_found',404);
       await rename(oldPath,target);
+      if (process.platform !== 'win32') await flushAudioObject(target,base);
     }else await owned(target); // Recover a rename completed before its database acknowledgement.
     await repo.change(record.id,current=>{if(!current.deleted&&current.audioBackup?.attempt===attempt){Object.assign(current.audioBackup,{folder:targetName,error:null,leaseUntil:0,retryAt:0});delete current.audioBackup.renameTo;emit(current,'audio.backup.renamed');}},{returnRecord:false});
     const setting=await repo.get(settingsId(record.owner));if(setting?.lastErrorRecord===record.id)await repo.change(setting.id,current=>{delete current.lastError;delete current.lastErrorRecord;});
@@ -114,14 +116,14 @@ export async function backupAudioRecord(repo,record,now=Date.now()){
   const temporary=[];
   try{
     const base=await ownedBase(repo,backup.directory,record.owner,backup.marker),folder=join(base,backup.folder);await mkdir(folder,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});await regularDirectory(folder);
-    const ownerFile=join(folder,'.lingji-owner.json');try{await writeFile(ownerFile,JSON.stringify({marker:backup.marker,recordId:record.id}),{flag:'wx',mode:0o600});}catch(error){if(error.code!=='EEXIST')throw error;}
+    const ownerFile=join(folder,'.lingji-owner.json');try{await writeFile(ownerFile,JSON.stringify({marker:backup.marker,recordId:record.id}),{flag:'wx',mode:0o600,flush:true});}catch(error){if(error.code!=='EEXIST')throw error;}
     const owner=await json(ownerFile);requireThat(owner.marker===backup.marker&&owner.recordId===record.id,'audio_backup_path_conflict',409);
     const files=[];
     for(const source of record.sources){
       const chunks=record.chunks.filter(chunk=>chunk.sourceId===source.id).sort((a,b)=>a.sequence-b.sequence);if(!chunks.length)continue;requireThat(chunks.every((chunk,index)=>!chunk.expired&&chunk.sequence===index),'audio_object_corrupt',500);
       await active();const bytes=chunks.reduce((sum,chunk)=>sum+chunk.sampleCount*2,0);requireThat(bytes<=0xffffffff-36,'audio_backup_too_large',413);
       let compressed=backup.compression==='gzip'&&bytes>=1024;const temp=join(folder,`.lingji-part-${attempt}-${source.id}`);temporary.push(temp);
-      let integrity=await writeAudioFile(repo,chunks,temp,bytes,compressed);
+      let integrity=await writeAudioFile(repo,chunks,temp,bytes,compressed,backup.compressionLevel===3?3:1);
       if(compressed&&(await lstat(temp)).size>=integrity.decodedSize){await remove(temp);compressed=false;integrity=await writeAudioFile(repo,chunks,temp,bytes,false);}
       const name=`${source.kind}-${source.id}.wav${compressed?'.gz':''}`,target=join(folder,name),{sha256}=integrity;
       await active();
@@ -135,7 +137,10 @@ export async function backupAudioRecord(repo,record,now=Date.now()){
       files.push({name,size:info.size,mtimeMs:info.mtimeMs,sha256,...integrity,encoding:compressed?'gzip':'wav',sourceId:source.id,sampleRate:16000,timelineOffsetMs:source.timelineOffsetMs||0});
     }
     await active();const manifest=join(folder,'.lingji-backup.json'),temp=join(folder,`.lingji-part-${attempt}-manifest`);temporary.push(temp);
-    await writeFile(temp,JSON.stringify({format:'lingji-audio-backup/v2',marker:backup.marker,recordId:record.id,savedAt:now,files}),{flag:'wx',mode:0o600});await rename(temp,manifest);
+    await writeFile(temp,JSON.stringify({format:'lingji-audio-backup/v2',marker:backup.marker,recordId:record.id,savedAt:now,files}),{flag:'wx',mode:0o600,flush:true});
+    await rename(temp,manifest);
+    await flushAudioObject(manifest,folder);
+    if (process.platform !== 'win32') await flushAudioObject(manifest,base);
     await repo.change(record.id,current=>{if(current.audioBackup?.attempt===attempt){Object.assign(current.audioBackup,{status:files.length?'saved':'skipped',savedAt:now,error:null,leaseUntil:0,retryAt:0});emit(current,'audio.backup.saved');}},{returnRecord:false});
     const setting=await repo.get(settingsId(record.owner));if(setting?.lastErrorRecord===record.id)await repo.change(setting.id,current=>{delete current.lastError;delete current.lastErrorRecord;});
   }catch{

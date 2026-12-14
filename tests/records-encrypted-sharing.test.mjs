@@ -237,11 +237,19 @@ test('optional human verification binds anonymous creation and pending revocatio
   result = {...result,cdata:id};
   assert.equal((await remote.call(path,'POST',{token:'sample'})).status,200);
   await assert.rejects(remote.call('/api/encrypted-shares','POST',body), {status:428});
-  const published = await sharing.create('owner-a',source,input);
+  await assert.rejects(sharing.create('owner-a',source,input), {status:410});
+  assert.deepEqual(await sharing.revoke('owner-a',source.id,pending.id),{revoked:true});
+  const fresh = {...input,requestId:crypto.randomUUID()};
+  await assert.rejects(sharing.create('owner-a',source,fresh),{status:428});
+  const next=(await sharing.list('owner-a',source.id)).find(link=>link.requestId===fresh.requestId);
+  const nextPath=new URL(next.verificationUrl).pathname;
+  result={...result,cdata:nextPath.split('/').at(-1)};
+  assert.equal((await remote.call(nextPath,'POST',{token:'sample'})).status,200);
+  const published = await sharing.create('owner-a',source,fresh);
   assert.ok(published.url); assert.equal(published.verificationUrl,undefined);
   remote.sqlite.exec('DELETE FROM encrypted_share_checks');
   assert.equal((await remote.call('/api/encrypted-shares/'+published.url.split('/s/')[1].split('#')[0])).status,200);
-  assert.deepEqual(await sharing.revoke('owner-a',source.id,pending.id),{revoked:true});
+  assert.deepEqual(await sharing.revoke('owner-a',source.id,published.id),{revoked:true});
 });
 
 test('share status reads do not exhaust revocation and cleanup preserves replay safety', async t => {
@@ -485,3 +493,49 @@ for (const challenge of [false, true]) {
     await assert.rejects(remote.call(base+'/'+upload.token), {status:404});
   });
 }
+
+test('an explicit cancellation stops a checked pending snapshot before concurrent retries, even after a timeout',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'lingji-share-cancel-')),repo=await createRepository({root,databaseUrl:''});
+  t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});
+  const source=record(),requestId=crypto.randomUUID(),id='encrypted-share:'+requestId;
+  const input={requestId,scope:'minutes',confirmed:true,fingerprint:await shareFingerprint(createPublishedContent(source,'minutes'))};
+  const requests=[];
+  const sharing=createEncryptedSharing(repo,{fetcher:async(_,init)=>{
+    requests.push(init.method);
+    if (init.method==='POST') return Response.json({error:'share_check_required'},{status:428});
+    if (requests.length===2) return Response.json({error:'sharing_unavailable'},{status:503});
+    throw new DOMException('timeout','TimeoutError');
+  }});
+  await assert.rejects(sharing.create('owner-a',source,input),{status:428});
+  await Promise.all([
+    assert.rejects(sharing.revoke('owner-a',source.id,id),{status:503}),
+    assert.rejects(sharing.create('owner-a',source,input),{status:410}),
+    assert.rejects(sharing.revoke('owner-a',source.id,id),{status:503}),
+  ]);
+  const state=await repo.get(id);
+  assert.equal(state.cancellationPending,true);
+  assert.equal(state.envelope,undefined);
+  assert.equal(state.revoked,false);
+  assert.ok(state.sealedKeys);
+  assert.deepEqual(requests,['POST','DELETE','DELETE']);
+});
+
+test('overflow buckets use per-budget randomness without resetting a caller allowance', async t=>{
+  const {requestBudget}=await import('../apps/site/src/request-limit.mjs');
+  let generated=0;
+  t.mock.method(crypto,'getRandomValues',table=>{
+    generated++;
+    for(let i=0;i<table.length;i++) table[i]=Math.imul(i+generated,0x9e3779b1);
+    return table;
+  });
+  const request=ip=>new Request('https://test.invalid',{headers:{'cf-connecting-ip':ip}});
+  for (let i=0;i<2;i++) {
+    const reserve=requestBudget(1,1);
+    assert.ok(reserve(request('first'),1));
+    assert.equal(generated,i);
+    assert.ok(reserve(request('Aa'),2));
+    assert.ok(reserve(request('BB'),3));
+    assert.equal(reserve(request('Aa'),4),null);
+    assert.equal(generated,i+1);
+  }
+});

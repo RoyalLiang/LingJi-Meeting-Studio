@@ -205,7 +205,7 @@ export async function meetingCopies(vault: Vault, root: Uint8Array<ArrayBuffer>,
       const text = searchText(cache, key) ?? searchText(cache, key, await loadMeetingCopy(vault, root, value.id));
       if (!text?.includes(term)) continue;
     }
-    results.push({ ...value, recordedAt: recordedTimes.get(value.sourceId), firstSyncedAt: firstSyncTimes.get(value.sourceId) });
+    results.push({ ...value, recordedAt: value.recordedAt ?? recordedTimes.get(value.sourceId), firstSyncedAt: firstSyncTimes.get(value.sourceId) });
   }
   return results.sort((left, right) => copyMeetingTime(right) - copyMeetingTime(left));
 }

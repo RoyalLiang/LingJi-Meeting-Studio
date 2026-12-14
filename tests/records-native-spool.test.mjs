@@ -64,6 +64,43 @@ test('Node consumes native packets through durable indexed ingest before deletin
   assert.equal((await repo.get(record.id)).capture, 'paused'); assert.equal(JSON.parse(await readFile(join(service.root, binding.leaseId, 'receipt.json'))).finished, true);
 }));
 
+test('native progress coalesces one intermediate receipt but never delays final pause', async () => nativeFixture(async ({ repo, record, bind, publish, service }) => {
+  const { readFile } = await import('node:fs/promises'), { join } = await import('node:path');
+  const binding = await bind('microphone');
+  const read = async () => JSON.parse(await readFile(join(service.root, binding.leaseId, 'receipt.json')));
+  await service.idle();
+  const receipts = [];
+  for (let sequence = 0; sequence < 4; sequence++) {
+    await publish(binding, String(sequence).padStart(6, '0') + '.pcm', packet(sequence));
+    await service.idle();
+    assert.equal((await repo.get(record.id)).sources[0].watermark, sequence);
+    receipts.push((await read()).watermark);
+  }
+  assert.deepEqual(receipts, [0, 0, 2, 2]);
+  await publish(binding, 'stop.json', JSON.stringify({schema:1,lastSequence:3,sampleEnd:64000,action:'pause'}));
+  await service.idle();
+  const final = await read();
+  assert.equal(final.watermark, 3);
+  assert.equal(final.sampleEnd, 64000);
+  assert.equal(final.finished, true);
+}));
+
+test('a corrupt tail after coalesced progress immediately publishes the last durable packet and error', async () => nativeFixture(async ({bind, publish, service}) => {
+  const { readFile } = await import('node:fs/promises'), { join } = await import('node:path');
+  const binding = await bind('microphone');
+  await service.idle();
+  for (let i = 0; i < 3; i++) {
+    const bytes = packet(i);
+    if (i === 2) bytes[13] ^= 1;
+    await publish(binding, '00000' + i + '.pcm', bytes);
+    await service.idle();
+  }
+  const result = JSON.parse(await readFile(join(service.root, binding.leaseId, 'receipt.json')));
+  assert.equal(result.error, 'native_packet_corrupt');
+  assert.equal(result.watermark, 1);
+  assert.equal(result.finished, false);
+}));
+
 test('one stopped native source cannot seal an unclosed second source at its watermark', async () => nativeFixture(async ({ repo, record, bind, publish, service }) => {
   const first = await bind('microphone'), second = await bind('display'); await service.idle();
   await publish(first, '000000.pcm', packet(0)); await service.idle();

@@ -262,12 +262,12 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
         }}>{audioLoading ? <CircleNotch className="mobile-player-spinner" size={20} aria-hidden="true"/>
           : playing ? <Pause size={20} weight="fill" aria-hidden="true"/> : <Play size={20} weight="fill" aria-hidden="true"/>}</Button>
       <div className="mobile-player-times">
-        <span>{clock(Math.floor(position))}</span>
+        <span>{clock(Math.floor(seeking ?? position))}</span>
         <span><span className="mobile-player-time-separator" aria-hidden="true">/</span>{clock(Math.floor(duration || saved.seconds))}</span>
       </div>
       <div className="mobile-player-track">
         <div aria-hidden="true" className="mobile-player-rail">
-          <span style={{ width: `${duration ? Math.min(100, position / duration * 100) : 0}%` }}/>
+          <span style={{ width: `${duration ? Math.min(100, (seeking ?? position) / duration * 100) : 0}%` }}/>
         </div>
         <input type="range" aria-label="回听进度" min={0} max={duration || saved.seconds} step={0.1} value={seeking ?? position}
           aria-valuetext={clock(Math.floor(seeking ?? position))} disabled={!audio || !duration} onChange={event => {
@@ -286,11 +286,11 @@ const MobileAudioPlayer = memo(forwardRef<PlayerHandle, {
   </div>;
 }));
 
-const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlight, hasLocal, onPlayAt }: {
-  lines: TranscriptLine[]; highlight: string; hasLocal: boolean; onPlayAt: (seconds: number) => void;
+const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlight, lastHighlight, hasLocal, onPlayAt }: {
+  lines: TranscriptLine[]; highlight: string; lastHighlight: {current:string}; hasLocal: boolean; onPlayAt: (seconds: number) => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
-  const [margin, setMargin] = useState(0);
+  const [margin, setMargin] = useState<number | null>(null);
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return;
@@ -299,7 +299,7 @@ const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlig
       if (!frame) frame = requestAnimationFrame(() => {
         frame = 0;
         const next = list.getBoundingClientRect().top + window.scrollY;
-        setMargin(previous => Math.abs(previous - next) < 1 ? previous : next);
+        setMargin(previous => previous !== null && Math.abs(previous - next) < 1 ? previous : next);
       });
     };
     setMargin(list.getBoundingClientRect().top + window.scrollY);
@@ -315,13 +315,17 @@ const MobileTranscriptList = memo(function MobileTranscriptList({ lines, highlig
     count: lines.length,
     estimateSize: () => 96,
     overscan: 6,
-    scrollMargin: margin,
+    scrollMargin: margin ?? 0,
+    getItemKey: useCallback((index: number) => lines[index].id, [lines]),
   });
   useEffect(() => {
-    if (!highlight) return;
+    if (!highlight || margin === null || lastHighlight.current === highlight) return;
     const index = lines.findIndex(line => line.id === highlight);
-    if (index >= 0) virtualizer.scrollToIndex(index, { align: 'center' });
-  }, [highlight, lines, virtualizer, margin]);
+    if (index >= 0) {
+      lastHighlight.current = highlight;
+      virtualizer.scrollToIndex(index, { align: 'center' });
+    }
+  }, [highlight, lastHighlight, lines, virtualizer, margin]);
   return <div ref={listRef} className="mobile-transcript-virtual" style={{ height: virtualizer.getTotalSize() }}>
     {virtualizer.getVirtualItems().map(item => {
       const line = lines[item.index];
@@ -364,6 +368,7 @@ function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncSta
   const [error, setError] = useState('');
   const [citation, setCitation] = useState<TranscriptLine>();
   const [highlight, setHighlight] = useState('');
+  const lastHighlight = useRef('');
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -471,7 +476,7 @@ function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncSta
       </div> : (!entry.cloud || copy !== undefined) && <p className="mobile-empty">暂无纪要</p>}
     </>}
     {tab === 'transcript' && (lines.length
-      ? <MobileTranscriptList lines={lines} highlight={highlight} hasLocal={Boolean(entry.saved)} onPlayAt={playAt}/>
+      ? <MobileTranscriptList lines={lines} highlight={highlight} lastHighlight={lastHighlight} hasLocal={Boolean(entry.saved)} onPlayAt={playAt}/>
       : (!entry.cloud || copy !== undefined) && <p className="mobile-empty">等待电脑同步转录</p>)}
     {tab === 'notes' && <>
       {copy && <form className="mobile-card mobile-notes-editor" onSubmit={event => {
@@ -502,6 +507,7 @@ function MobileMeeting({ entry, back, read, play, saveAnnotations, send, syncSta
       <p className="mobile-sheet-note">{citation.speaker} · {clock(Math.floor(citation.startMs / 1000))}</p>
       <p>{citation.text}</p>{linesById.has(citation.id) && <div className="mobile-sheet-actions">
         <Button onClick={() => {
+          lastHighlight.current = '';
           setTab('transcript'); setHighlight(citation.id); setCitation(undefined);
         }}>在原文中定位</Button>
       </div>}

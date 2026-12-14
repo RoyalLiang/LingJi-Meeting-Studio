@@ -26,14 +26,20 @@ export async function ensureAudioCapacity() {
   if (stats.bytes + 15 * 32000 > limit) throw new Error('本机录音缓存空间不足，尚未开始录音。请先补传已有会议或释放磁盘空间后重试。');
 }
 let permittedRecords = new Set<string>(), uploading = false;
+// The idle status bar is the only reader allowed to reuse an empty count.
+// Quit/update checks, active capture and per-record reads are always fresh.
+let generation = 0, idleEmptyUntil = 0;
+function queueChanged() { generation++; idleEmptyUntil = 0; }
 let draining: Promise<void> | undefined;
 let checkTail = false;
 let wakeDrain: (() => void) | undefined;
 const retryLanes = new Map<string, { recordId: string; attempts: number; nextAt: number; error: unknown }>();
 export function resetAudioUploadBackoff() { retryLanes.clear(); }
-export const setQueueRecords = (ids: string[]) => { permittedRecords = new Set(ids);
+export const setQueueRecords = (ids: string[]) => {
+  if (ids.length !== permittedRecords.size || ids.some(id=>!permittedRecords.has(id))) queueChanged();
+  permittedRecords = new Set(ids);
   for (const [key, retry] of retryLanes) if (!permittedRecords.has(retry.recordId)) retryLanes.delete(key); };
-export const permitQueueRecord = (id: string) => { permittedRecords.add(id); };
+export const permitQueueRecord = (id: string) => { if (!permittedRecords.has(id)) queueChanged(); permittedRecords.add(id); };
 const db = databaseOpener(() => {
   const request = indexedDB.open('meeting-studio-audio', 2);
   request.onupgradeneeded = () => {
@@ -60,10 +66,12 @@ export async function localManifests(recordId:string):Promise<Manifest[]>{
     return entry ? {...manifest,sampleEnd:entry.chunk.sampleOffset+entry.chunk.sampleCount} : manifest;
   }));
 }
-export async function pendingCount(recordId?:string){
+export async function pendingCount(recordId?:string, idleMenu=false){
+  if (!recordId && !permittedRecords.size) return 0;
+  if (!recordId && idleMenu && performance.now() < idleEmptyUntil) return 0;
+  const version = generation;
   const connection=await db(),store=connection.transaction('chunks').objectStore('chunks').index('recordId');
   if (recordId) return result(store.count(recordId));
-  if (!permittedRecords.size) return 0;
   // Walk only populated record IDs. No audio payload or request per historical meeting.
   const permitted = new Set(permittedRecords);
   return new Promise<number>((resolve, reject) => {
@@ -78,7 +86,10 @@ export async function pendingCount(recordId?:string){
       }
       entry.continue();
     };
-    store.objectStore.transaction.oncomplete = () => resolve(count);
+    store.objectStore.transaction.oncomplete = () => {
+      if (idleMenu && !count && generation === version) idleEmptyUntil = performance.now()+15000;
+      resolve(count);
+    };
     store.objectStore.transaction.onabort = () => reject(store.objectStore.transaction.error);
   });
 }
@@ -105,7 +116,7 @@ export async function enqueue(recordId:string,chunk:AudioChunk){
       manifests.put({key:manifestKey,recordId,sourceId:chunk.sourceId,epoch:chunk.epoch,lastSequence:Math.max(chunk.sequence,manifest.result?.epoch===chunk.epoch?manifest.result.lastSequence:-1),sampleEnd:Math.max(chunk.sampleOffset+chunk.sampleCount,manifest.result?.epoch===chunk.epoch?manifest.result.sampleEnd||0:0)});
     };
     previous.onsuccess=total.onsuccess=manifest.onsuccess=save;
-    tx.oncomplete=()=>resolve();tx.onabort=()=>reject(failure||storageError(tx.error,'音频未能保存到浏览器。'));
+    tx.oncomplete=()=>{queueChanged();resolve();};tx.onabort=()=>reject(failure||storageError(tx.error,'音频未能保存到浏览器。'));
   });
   wakeDrain?.();
   if(traceEnabled()){const depth=await queueStats();trace('audio.queue',{bytes:depth.bytes,count:depth.count});}
@@ -179,15 +190,22 @@ async function remove(entry:Pending){
     current.onsuccess=total.onsuccess=erase;tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
   });
 }
-export function drainQueue(onChange?:()=>void): Promise<void>{
+export function drainQueue(onChange?:()=>void, recordId?:string): Promise<void>{
+  // Share upload work, but report lane backoff to its owner. Storage errors
+  // still reject the shared drain for every caller.
+  function reportFailure() {
+    for (const retry of retryLanes.values()) {
+      if (recordId === undefined || retry.recordId === recordId) throw retry.error;
+    }
+  }
   // Finishing capture must join the current upload, then check for its flushed tail.
-  if(draining){checkTail=true;wakeDrain?.();return draining;}
+  if(draining){checkTail=true;wakeDrain?.();return draining.then(reportFailure);}
   if(!canUpload())return Promise.resolve();uploading=true;
   draining=(async()=>{
     try { do { checkTail=false; await run(); } while(checkTail && canUpload()); }
     finally { uploading=false;draining=undefined;wakeDrain=undefined; }
   })();
-  return draining;
+  return draining.then(reportFailure);
   async function run(){
     const blocked=new Set<string>(),active=new Map<string,Promise<void>>();let failure:unknown,completed=0;
     try {
@@ -218,7 +236,6 @@ export function drainQueue(onChange?:()=>void): Promise<void>{
                 const attempts = (retryLanes.get(key)?.attempts ?? 0) + 1;
                 const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempts, 5) * (.8 + Math.random() * .4));
                 retryLanes.set(key, { recordId: entry.recordId, attempts, nextAt: Date.now() + delay, error });
-                failure ||= error;
               }
             }
           }
@@ -232,7 +249,6 @@ export function drainQueue(onChange?:()=>void): Promise<void>{
       // Network, storage and account changes must never detach an in-flight ACK.
       await Promise.allSettled(active.values());
     }
-    failure ||= retryLanes.values().next().value?.error;
     if(failure)throw failure;
   }
 }

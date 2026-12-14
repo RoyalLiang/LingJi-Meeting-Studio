@@ -180,7 +180,8 @@ export default function MeetingAgentCenter({isVisible=true,titleChanged,automati
       try {
         const running=tasksRef.current.filter(working).map(task=>task.id);
         const partial=running.length>0&&running.length<=32&&Date.now()<nextFull&&!pendingRef.current;
-        const query=partial?'&ids='+running.join(','):pendingRef.current?'':'&page='+taskPage+'&filter='+filter;
+        const pendingId=pendingRef.current?.attempted?pendingRef.current.body.requestId:undefined;
+        const query=partial?'&ids='+running.join(','):'&page='+taskPage+'&filter='+filter+(pendingId?'&requestId='+encodeURIComponent(pendingId):'');
         const data=await api<{tasks:Task[];history?:HistoryPage}>(`/agent/tasks?view=summary${query}${activeId?'&detail='+encodeURIComponent(activeId):''}`,'GET',undefined,controller.signal);
         if (!Array.isArray(data.tasks)) throw new ApiError('invalid_response',502);
         const received=data.tasks.map(checkedTask);

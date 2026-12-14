@@ -5,7 +5,7 @@ import {DomainError,requireThat} from '../../../packages/records/src/record.mjs'
 export async function readModelTurnResponse(response,responses,{onUsage,onDelta}={}){
  const streamed=response.ok&&(response.headers.get('content-type')||'').includes('text/event-stream');
  const reader=response.body?.getReader(),decoder=new TextDecoder(),calls=new Map();
- let buffer='',bytes=0,source='',content='',reasoning='',usage,finish,completed=false,done=false,result,usageKey='';
+ let buffer='',bytes=0,source='',content='',reasoning='',usage,finish,completed=false,finalUsage=false,done=false,result,usageKey='';
  async function reportUsage(value){
   if(!value||typeof value!=='object'||Array.isArray(value))return;
   const key=JSON.stringify(value);if(key===usageKey)return;usageKey=key;await onUsage?.(value);
@@ -22,7 +22,12 @@ export async function readModelTurnResponse(response,responses,{onUsage,onDelta}
    if(value.type==='response.completed'){requireThat(value.response?.status==='completed','llm_stream_incomplete',502);result=value.response;completed=true;}
    return;
   }
-  if(value.usage)usage=value.usage;
+  if(value.usage){
+   usage=value.usage;
+   // Some gateways stream running totals. Only a usage trailer after
+   // finish can close a Chat connection before [DONE] or EOF.
+   finalUsage=completed&&!value.choices?.length&&Number.isSafeInteger(usage.prompt_tokens)&&Number.isSafeInteger(usage.completion_tokens);
+  }
   const choice=value.choices?.[0];if(!choice)return;
   const delta=choice.delta||{};content+=delta.content||'';reasoning+=delta.reasoning_content||'';
   if(typeof delta.content==='string'&&delta.content)await onDelta?.(delta.content);
@@ -40,7 +45,7 @@ export async function readModelTurnResponse(response,responses,{onUsage,onDelta}
    const chunk=decoder.decode(next.value,{stream:true});
    if(!streamed){source+=chunk;continue;}
    buffer=(buffer+chunk).replace(/\r\n/g,'\n');let at;
-   while((at=buffer.indexOf('\n\n'))>=0){await event(buffer.slice(0,at));buffer=buffer.slice(at+2);if(done||responses&&completed||!responses&&completed&&usage){buffer='';break read;}}
+   while((at=buffer.indexOf('\n\n'))>=0){await event(buffer.slice(0,at));buffer=buffer.slice(at+2);if(done||responses&&completed||finalUsage){buffer='';break read;}}
   }
   if(!streamed){source+=decoder.decode();let value;try{value=JSON.parse(source);}catch{if(!response.ok)throw modelResponseError(response.status,{});throw new DomainError('invalid_llm_response',502);}if(!response.ok&&!value)throw modelResponseError(response.status,{});await reportUsage(value?.usage);return value;}
   buffer+=decoder.decode();if(buffer.trim())await event(buffer);

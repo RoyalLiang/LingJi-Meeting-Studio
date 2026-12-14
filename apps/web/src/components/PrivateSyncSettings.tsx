@@ -334,6 +334,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
     if (!ready || !online || !unlocked || !vault || !accountEmail || !desktop || recording) return;
     const localVault = vault, owner = accountEmail, seenKey = seenStorageKey;
     const controller = new AbortController(), signal = controller.signal;
+    const sealRetryAfter = new Map<string, number>();
     let active = false, failures = 0, retryAt = 0, retrySealsAt = 0, sealIssue = '';
     async function cycle() {
       if (active || pending.current || !secret.current || signal.aborted || Date.now() < retryAt) return;
@@ -343,7 +344,7 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
         if (importClaims && Date.now() >= retrySealsAt) {
           retrySealsAt = Date.now() + 30000;
           try {
-            await recoverMobileSeals(localVault, signal);
+            await recoverMobileSeals(localVault, signal, sealRetryAfter);
             sealIssue = '';
           } catch (error) {
             signal.throwIfAborted();
@@ -385,6 +386,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
           signal.throwIfAborted();
           if (next.claim === 'complete') {
             await acknowledgeMobileRecording(localVault, next.id, next.confirmedOps, signal);
+            if (!signal.aborted) setBackgroundIssue(sealIssue);
+            failures = 0;
             return;
           }
           const created = await api<RecordDetail>('/private-sync/recording', 'POST', { vault: localVault.id, id: next.id, title: next.title }, signal);
@@ -543,8 +546,11 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
       setPairCode('');
       setReady(true);
       const copyKey = key.slice();
-      void (async () => {
+      const prior = background.current;
+      const work = (async () => {
         try {
+          await prior;
+          signal.throwIfAborted();
           const local = await meetingCopies(localVault, copyKey);
           if (!signal.aborted) setCopies(local);
           if (navigator.onLine) await update(localVault, copyKey, signal, false);
@@ -554,6 +560,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
           copyKey.fill(0);
         }
       })();
+      background.current = work;
+      void work.finally(() => { if (background.current === work) background.current = null; });
     } finally {
       if (secret.current !== key) key.fill(0);
     }
@@ -751,6 +759,8 @@ export const PrivateSyncSettings = memo(function PrivateSyncSettings({ desktop, 
           {factorRequired && !register && <label>验证器代码或备用码<input name="factor" autoComplete="one-time-code" maxLength={24} required autoFocus spellCheck={false}/></label>}
           <div className="sync-actions">
             <Button variant="primary" type="submit" disabled={busy}>{busy ? '请稍候…' : register ? '注册并登录' : legacyPrompt ? '使用旧账号登录' : '登录'}</Button>
+            {!register && !factorRequired && (error || legacyPrompt) && <Button type="button" variant="ghost" disabled={busy}
+              onClick={() => { setLegacyPrompt(!legacyPrompt); setError(''); }}>{legacyPrompt ? '返回常规登录' : '切换到旧账号登录'}</Button>}
             <Button type="button" variant="ghost" disabled={busy} onClick={() => { setRegister(!register); setLegacyPrompt(false); setError(''); setNotice(''); }}>{register ? '返回登录' : '注册账号'}</Button>
           </div>
           {feedback}

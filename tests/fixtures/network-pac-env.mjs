@@ -42,13 +42,14 @@ try {
   for (const key of Object.keys(process.env)) if (/^(?:https?|all|no)_proxy$/i.test(key)) delete process.env[key];
   process.env.ALL_PROXY = 'pac+http://pac.fixture.invalid:' + pacPort + '/proxy.pac';
   network = installNetworkProxy(root);
-  const core = await new Promise((resolve, reject) => {
+  const coreRequest = () => new Promise((resolve, reject) => {
     http.get('http://198.51.100.10/audit', response => {
       let body = ''; response.on('data', bytes => body += bytes);
       response.on('end', () => resolve(body)); response.on('error', reject);
     }).on('error', reject);
   });
-  assert.equal(core, 'proxy-ok');
+  for (let i=0;i<4;i++) assert.equal(await coreRequest(), 'proxy-ok');
+  assert.equal(pacHits,1);
   assert.equal(await (await fetch('http://198.51.100.10/audit')).text(), 'origin-ok');
   assert.equal(pacHits, 2);
   const direct = await new Promise((resolve, reject) => {

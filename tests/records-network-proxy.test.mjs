@@ -4,6 +4,7 @@ import http from 'node:http';
 import net from 'node:net';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
+import {createRequire} from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, stat, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -58,14 +59,19 @@ test('loopback stays direct and saved settings apply to new requests without res
   await saveProxySettings(directory,{...manual(''),mode:'direct'}); assert.equal(await resolve('https://api.example/'),'');
 });
 
-test('fetch tunnels HTTP with proxy authentication and streams the original response', async t => {
+test('fetch forwards plain HTTP without a port 80 tunnel and keeps proxy credentials at the proxy', async t => {
   const destination=http.createServer((request,response)=>{assert.equal(request.url,'/transcript?q=1');assert.equal(request.headers.authorization,'Bearer model-key');assert.equal(request.headers['proxy-authorization'],undefined);response.write('first');response.end(' second');});
-  const port=await listen(t,destination), connects=[];
-  const proxy=http.createServer();
-  proxy.on('connect',(request,socket,head)=>{connects.push([request.url,request.headers['proxy-authorization']]);const upstream=net.connect(port,'127.0.0.1',()=>{socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)upstream.write(head);socket.pipe(upstream).pipe(socket);});socket.on('error',()=>upstream.destroy());upstream.on('error',()=>socket.destroy());socket.on('close',()=>upstream.destroy());});
+  const port=await listen(t,destination), forwarded=[];
+  const proxy=http.createServer((request,response)=>{
+    forwarded.push([request.url,request.headers['proxy-authorization']]);
+    const url=new URL(request.url);
+    http.get('http://127.0.0.1:'+port+url.pathname+url.search,{headers:{authorization:request.headers.authorization}},result=>result.pipe(response));
+  });
+  proxy.on('connect',(_,socket)=>socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'));
   const proxyPort=await listen(t,proxy), dispatcher=createProxyDispatcher(async()=>`http://user:secret@127.0.0.1:${proxyPort}`);t.after(()=>dispatcher.destroy());
-  const response=await fetch('http://api.example/transcript?q=1',{dispatcher,headers:{Authorization:'Bearer model-key'}});
-  assert.equal(await response.text(),'first second');assert.deepEqual(connects,[['api.example:80','Basic '+Buffer.from('user:secret').toString('base64')]]);
+  const target='http://api.example/transcript?q=1';
+  const response=await fetch(target,{dispatcher,headers:{Authorization:'Bearer model-key'}});
+  assert.equal(await response.text(),'first second');assert.deepEqual(forwarded,[[target,'Basic '+Buffer.from('user:secret').toString('base64')]]);
 });
 
 test('SOCKS5 resolves the target at the proxy, rather than leaking local DNS', async t => {
@@ -222,4 +228,99 @@ test('a legacy plaintext proxy is sealed on save and bound to its destination', 
   assert.equal((await proxySettings(directory)).hasPassword,true);
   await writeFile(path,JSON.stringify({...JSON.parse(text),url:'https://other.example'}));
   await assert.rejects(proxySettings(directory));
+});
+
+test('closing proxy owners twice or out of order never restores retired pools', async t => {
+  const root1 = await root(t), root2 = await root(t);
+  const original = http.globalAgent, previous = networkAgent();
+  const first = installNetworkProxy(root1), second = installNetworkProxy(root2);
+  try {
+    const active = networkAgent();
+    await Promise.all([first.close(), first.close()]);
+    assert.equal(networkAgent(),active);
+    assert.equal(http.globalAgent,active);
+    await second.close();
+    assert.equal(http.globalAgent,original);
+    assert.equal(networkAgent(),previous);
+    const restarted = installNetworkProxy(root1);
+    await second.close();
+    assert.equal(networkAgent(),http.globalAgent);
+    await restarted.close();
+    assert.equal(http.globalAgent,original);
+  } finally { await second.close(); await first.close(); }
+});
+
+test('S3 validation and production bootstraps use the proxy without owning its pools', {timeout:30000}, async t => {
+  const {createS3Objects} = await import('../services/records/src/s3.mjs');
+  const {execFile} = await import('node:child_process');
+  const {promisify} = await import('node:util');
+  const directory = await root(t);
+  const requests = [];
+  let versioned = false;
+  const proxy = http.createServer((req,res) => {
+    requests.push(req.url);
+    res.setHeader('Content-Type','application/xml');
+    res.end('<VersioningConfiguration>' + (versioned ? '<Status>Enabled</Status>' : '') + '</VersioningConfiguration>');
+  });
+  const port = await listen(t,proxy);
+  await saveProxySettings(directory,manual('http://127.0.0.1:' + port));
+  const env = {RECORD_DATA_DIR:directory, RECORD_S3_BUCKET:'fixture', RECORD_S3_ENDPOINT:'http://storage.fixture.invalid',
+    RECORD_S3_PATH_STYLE:'true', AWS_REGION:'us-east-1', AWS_ACCESS_KEY_ID:'fixture', AWS_SECRET_ACCESS_KEY:'fixture',
+    AWS_EC2_METADATA_DISABLED:'true', HOME:directory};
+  const restore = new Map(Object.keys(env).map(key=>[key,process.env[key]]));
+  const network = installNetworkProxy(directory);
+  try {
+    Object.assign(process.env,env);
+    const destroyed = t.mock.method(networkAgent(),'destroy');
+    const adapter = await createS3Objects();
+    adapter.close();
+    assert.equal(destroyed.mock.callCount(),0);
+    versioned = true;
+    await assert.rejects(createS3Objects(),{code:'s3_bucket_must_have_versioning_disabled'});
+    assert.equal(destroyed.mock.callCount(),0);
+    assert.equal(requests.length,2);
+  } finally {
+    for (const [key,value] of restore) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await network.close();
+  }
+  for (const target of ['server','worker']) {
+    const path = fileURLToPath(new URL('../services/records/src/'+target+'.mjs',import.meta.url));
+    await assert.rejects(promisify(execFile)(process.execPath,[path],{env,timeout:10000}), /s3_bucket_must_have_versioning_disabled/);
+  }
+  assert.equal(requests.length,4);
+  for (const url of requests) assert.match(url,/^http:\/\/storage\.fixture\.invalid\/fixture\/?.*versioning/);
+});
+
+test('PAC 304 and failed downloads never allocate VMs, changed files and invalidation release them', async t=>{
+  const {QuickJS}=await import(pathToFileURL(createRequire(import.meta.resolve('pac-proxy-agent')).resolve('quickjs-wasi')).href);
+  const create=t.mock.method(QuickJS,'create');
+  const dispose=t.mock.method(QuickJS.prototype,'dispose');
+  let now=Date.now(), status=200, hits=0;
+  t.mock.method(Date,'now',()=>now);
+  const port=await listen(t,http.createServer((req,res)=>res.end('ok')));
+  const pacPort=await listen(t,http.createServer((_,res)=>{
+    hits++;res.writeHead(status,{'Cache-Control':'no-cache','ETag':'"test"'});
+    res.end('function FindProxyForURL(){return "DIRECT";} // '+hits);
+  }));
+  const dispatcher=createProxyDispatcher(async()=>'pac+http://127.0.0.1:'+pacPort+'/test.pac');
+  t.after(()=>dispatcher.destroy());
+  const request=async()=>assert.equal(await (await fetch('http://127.0.0.1:'+port+'/',{dispatcher})).text(),'ok');
+  await Promise.all(Array.from({length:8},request));
+  await request();
+  assert.equal(hits,1);
+  status=304; now+=16000; await request();
+  assert.equal(hits,2);
+  assert.equal(create.mock.callCount(),1);
+  assert.equal(dispose.mock.callCount(),0);
+  status=500; now+=16000; await assert.rejects(request());
+  assert.equal(create.mock.callCount(),1);
+  status=200;await request();
+  assert.equal(create.mock.callCount(),2);
+  assert.equal(dispose.mock.callCount(),1);
+  dispatcher.invalidate();
+  assert.equal(dispose.mock.callCount(),2);
+  await request();
+  await dispatcher.close();
+  assert.equal(create.mock.callCount(),3);
+  assert.equal(dispose.mock.callCount(),3);
 });

@@ -166,18 +166,21 @@ impl NativeSpool {
         {
             return Err("原生音频序号不连续，缓存已保留".into());
         }
-        let receipt = self.receipt(&state.manifest)?;
+        // The writer lock still serializes publication and stop. Do not
+        // block manifest readers on a filesystem read or volume space query.
+        let sample_end = state.manifest.sample_end;
+        drop(state);
+        let receipt = self.receipt()?;
         if receipt.error.is_some() || receipt.finished {
             return Err("本机录音处理已中断，已保存片段仍保留".into());
         }
-        if state.manifest.sample_end.saturating_sub(receipt.sample_end) * 2 + packet.len() as u64
+        if sample_end.saturating_sub(receipt.sample_end) * 2 + packet.len() as u64
             > MAX_BACKLOG
             || fs2::available_space(&self.directory).map_err(failure)?
                 < RESERVE_BYTES + packet.len() as u64
         {
             return Err("本机录音缓存空间不足，采集已停止，已保存片段仍保留".into());
         }
-        drop(state);
         let mut temporary = tempfile::Builder::new()
             .prefix(".pcm-")
             .tempfile_in(&self.directory)
@@ -217,7 +220,7 @@ impl NativeSpool {
         _published.sync_all().map_err(failure)?;
         sync_directory(&self.directory)
     }
-    fn receipt(&self, manifest: &Manifest) -> Result<Receipt, String> {
+    fn receipt(&self) -> Result<Receipt, String> {
         let path = self.directory.join("receipt.json");
         let metadata = match fs::symlink_metadata(&path) {
             Ok(value) => value,
@@ -246,6 +249,7 @@ impl NativeSpool {
             return Err("原生音频确认文件超过限制".into());
         }
         let receipt: Receipt = serde_json::from_slice(&bytes).map_err(failure)?;
+        let manifest = self.manifest();
         if receipt.schema != 1
             || receipt.lease_id != self.lease
             || (receipt.purged && (receipt.error.as_deref() != Some("record_expired") || receipt.finished))
@@ -267,8 +271,8 @@ impl NativeSpool {
     }
     pub fn manifest(&self) -> Manifest { self.state.lock().unwrap().manifest.clone() }
     pub fn progress(&self) -> Result<(Manifest, Receipt, f32, f64), String> {
+        let receipt = self.receipt()?;
         let state = self.state.lock().unwrap();
-        let receipt = self.receipt(&state.manifest)?;
         if (receipt.finished || receipt.purged) && !state.closed {
             return Err("录音尚未停止，确认清单无效".into());
         }

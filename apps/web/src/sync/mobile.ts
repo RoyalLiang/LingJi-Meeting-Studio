@@ -264,9 +264,12 @@ export async function queueLiveAudio(vault: Vault, root: Uint8Array<ArrayBuffer>
 }
 
 export async function queueLiveFrames(vault: Vault, root: Uint8Array<ArrayBuffer>, id: string, title: string,
-  frames: MobileFrame[], legacy: boolean, hold: boolean, key?: CryptoKey) {
+  frames: MobileFrame[], legacy: boolean, hold: boolean, key?: CryptoKey, localReady?: Promise<void>) {
   const lane = (hold ? 'held-' : '') + (legacy ? 'phone' : 'phone-v2');
   const operations = await Promise.all(frames.map(frame => encodeLiveFrame(vault, root, id, title, frame, legacy, key)));
+  // Prepare envelopes alongside local encryption. Never expose an outbox
+  // frame until the local playback transaction has durably committed.
+  if (localReady) await localReady;
   await change(['live-outbox'], tx => {
     const store = tx.objectStore('live-outbox');
     frames.forEach((frame, i) => {

@@ -10,6 +10,7 @@ pub struct Resident {
     last_report: std::sync::Mutex<Option<std::time::Instant>>,
     waiting: AtomicBool,
     serial: AtomicU64,
+    finishing: AtomicBool,
     exiting: AtomicBool,
     pending_action: std::sync::Mutex<Option<String>>,
 }
@@ -51,20 +52,44 @@ pub fn show(app: &AppHandle) {
     });
 }
 
-fn finish(app: &AppHandle) {
+async fn stop_before_exit(app: &AppHandle, update: bool) -> Result<(),String> {
     let state = app.state::<Client>();
-    state.resident.exiting.store(true, Ordering::Release);
-    if let Err(error) = state.captures.stop_all_safe() {
-        state.resident.exiting.store(false, Ordering::Release); state.resident.cancel();
-        app.dialog().message(error).title("录音尾部尚未保存").show(|_| {}); return;
+    if state.resident.finishing.swap(true, Ordering::AcqRel) {
+        return Err("正在保存录音并退出，请稍候".into());
     }
+    // Cancel the unresponsive-renderer timer, but veto OS quit until the
+    // capture tail and (for installer handoff) backend are safely stopped.
+    state.resident.serial.fetch_add(1, Ordering::AcqRel);
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<Client>();
+        state.captures.stop_all_safe()?;
+        if update {
+            if let Some(backend) = &state._backend { backend.stop()?; }
+        }
+        Ok::<(), String>(())
+    }).await.unwrap_or_else(|error| Err(error.to_string()));
+    if let Err(error) = result {
+        state.resident.cancel();
+        state.resident.finishing.store(false, Ordering::Release);
+        return Err(error);
+    }
+    state.resident.exiting.store(true, Ordering::Release);
     app.exit(0);
+    Ok(())
 }
 
-pub fn finish_update(app: &AppHandle) -> Result<(),String> {
-    let state=app.state::<Client>();
-    if let Some(backend)=&state._backend {backend.stop()?;}
-    finish(app);Ok(())
+fn finish(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = stop_before_exit(&app, false).await {
+            app.dialog().message(error).title("录音尾部尚未保存").show(|_| {});
+        }
+    });
+}
+
+pub async fn finish_update(app: &AppHandle) -> Result<(),String> {
+    stop_before_exit(app, true).await
 }
 
 #[cfg(feature = "smoke-test")]

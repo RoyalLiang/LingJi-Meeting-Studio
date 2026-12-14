@@ -93,6 +93,8 @@ test('settings keep one save action across hidden tabs and guard unsaved changes
   const provider=all.find(n=>n.type==='ProviderSettings');
   assert.equal(provider.props.actionsTarget,'header');assert.equal(provider.props.otherDirty,true);
   assert.equal(all.find(n=>n.type==='Lazy').props.actionsTarget,undefined);
+  tab='updates';
+  assert.equal(renderTab().find(n=>n.type==='ProviderSettings').props.actionsTarget,null);
   all.find(n=>n.props?.className==='settings-back').props.onClick();
   assert.equal(closed,0);
   all.find(n=>n.type==='NetworkSettings').props.registerSave(async()=>{throw new Error('save failed');});
@@ -124,4 +126,32 @@ test('notes recover the unsaved draft on remount, block stale writes, and accept
   assert.deepEqual(saves,[['my draft',2]]);assert.equal(drafts.size,0);assert.equal(save(tree).props.disabled,true);
   props.record={...record,notesRevision:4,notes:'latest'};reopen(props);tree=reopen(props);
   assert.equal(editor(tree).props.value,'latest');assert.equal(save(tree).props.disabled,true);
+});
+
+test('vocabulary conflicts preserve local edits until the user chooses a revision',async()=>{
+  const server={terms:'first',names:'old',revision:1};
+  const writes=[];
+  const render=await component('VocabularySettings.tsx','VocabularySettings',async (path,method,body)=>{
+    assert.equal(path,'/workspaces/all/vocabulary');
+    if(method!=='PUT')return {...server};
+    writes.push(body);
+    if(body.revision!==server.revision)throw Object.assign(new Error('changed'),{code:'vocabulary_revision_conflict'});
+    return {...body,revision:body.revision+1};
+  });
+  let save;
+  const props={actionsTarget:null,registerSave:handler=>{save=handler;}};
+  const field=()=>nodes(render(props)).find(node=>node.type==='textarea'&&node.props.name==='terms');
+  render(props);await tick();
+  field().props.onChange({target:{value:'local'}});
+  server.terms='other';server.revision=2;
+  assert.equal(field().props.value,'local');
+  await assert.rejects(save(),{code:'vocabulary_revision_conflict'});
+  assert.equal(field().props.value,'local');
+  const tree=nodes(render(props));
+  assert.ok(tree.some(node=>node.type==='pre'&&words(node)==='other'));
+  tree.find(node=>node.type==='Button'&&words(node).startsWith('保留草稿')).props.onClick();
+  assert.equal(field().props.value,'local');
+  assert.equal(writes.length,1);
+  await save();
+  assert.deepEqual(writes.map(item=>[item.revision,item.terms]),[[1,'local'],[2,'local']]);
 });

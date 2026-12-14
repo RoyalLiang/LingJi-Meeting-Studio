@@ -12,10 +12,11 @@ import {runCycle} from '../services/records/src/worker.mjs';
 const jpeg = '/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMgD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAUHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAGAAgAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AjgDf0oAAAAAB/9k=';
 const visualText = '试运行看板显示容量为 275 台';
 
-for (const protocol of ['chat-completions','responses']) {
-  test(`selected-window screenshots reach minutes over ${protocol} and follow meeting deletion`, async t => {
+for (const [protocol,interrupt] of [['chat-completions'],['responses'],['chat-completions','edit'],['chat-completions','cancel']]) {
+  test(interrupt?'visual model aborts on '+interrupt:`selected-window screenshots reach minutes over ${protocol} and follow meeting deletion`, async t => {
     const root = await mkdtemp(join(tmpdir(),'meeting-screenshots-'));
     let imageRequests = 0, summaryRequests = 0;
+    const closed=Promise.withResolvers();
     const unsupported = protocol === 'responses';
     const model = createServer(async (req,res) => {
       try {
@@ -28,6 +29,15 @@ for (const protocol of ['chat-completions','responses']) {
           imageRequests++;
           assert.equal(image.type, unsupported ? 'input_image' : 'image_url');
           assert.equal(typeof image.image_url === 'string' ? image.image_url : image.image_url.url, 'data:image/jpeg;base64,'+jpeg);
+          if(interrupt){
+            const deadline=setTimeout(()=>{closed.resolve(false);res.end('{}');},2500);
+            res.once('close',()=>{clearTimeout(deadline);closed.resolve(true);});
+            await app.repo.change(meeting.id,current=>{
+              if(interrupt==='edit')current.notesRevision=(current.notesRevision||0)+1;
+              else current.jobs.find(job=>job.status==='running').status='cancelled';
+            });
+            return;
+          }
           if (unsupported) {
             res.writeHead(400,{'Content-Type':'application/json'});
             res.end(JSON.stringify({error:{message:'Image input unsupported'}}));
@@ -100,8 +110,16 @@ for (const protocol of ['chat-completions','responses']) {
     await request(path+'/screenshots','POST',frame,409);
     for (let cycle=0;cycle<3;cycle++) {
       await runCycle(app.repo,{transcribe:async()=> '讨论试运行容量，请核对看板。'});
+      if(interrupt&&imageRequests){
+        assert.equal(await closed.promise,true,'the worker should abort the request before its response');
+        const current=await app.repo.get(meeting.id);
+        assert.equal(current.jobs.at(-1).status,interrupt==='cancel'?'cancelled':'stale');
+        assert.equal(summaryRequests,0);
+        return;
+      }
       if ((await app.repo.get(meeting.id)).minutes) break;
     }
+    assert.equal(interrupt,undefined);
     const detail = await request(path,'GET');
     assert.equal(imageRequests,1);
     assert.ok(summaryRequests >= 1);
@@ -158,4 +176,21 @@ test('incremental reads fetch only missing image rows, retain inline history, an
   await assert.rejects(meetingScreenshotFrames(repo,record,24,23),{code:'screenshot_unavailable'});
   frames.at(-1).revision=23;
   await assert.rejects(meetingScreenshotFrames(repo,record,24,23),{code:'screenshot_unavailable'});
+});
+
+test('only explicit vision rejection is cached and a new model can try again',async t=>{
+  const {readVisualMinutesContext}=await import('../services/records/src/meeting-screenshots.mjs');
+  const job={mode:'model',visualRevision:1,scope:'final',status:'running',fence:'f',id:'j'};
+  const record={id:randomUUID(),generation:1,owner:'fixture',jobs:[job],deleteAt:new Date(Date.now()+60000).toISOString()};
+  const images={owner:record.owner,recordId:record.id,frames:[{jpeg,revision:1,atMs:1}]};
+  const repo={get:async id=>id===record.id?record:images,change:async()=>{}};
+  const config={LLM_PROTOCOL:'chat-completions',LLM_API_KEY:'fixture-vision',LLM_MODEL:'first',LLM_API_URL:'https://fixture.invalid/v1'};
+  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+  let calls=0;
+  globalThis.fetch=async()=>{calls++;return Response.json({error:{message:calls===1?'invalid schema':'Image input unsupported'}},{status:400});};
+  const run=()=>readVisualMinutesContext(repo,record,job,config);
+  assert.equal((await run()).used,0);assert.equal((await run()).used,0);assert.equal(calls,2);
+  images.frames.push({jpeg,revision:2,atMs:100});job.visualRevision=2;
+  assert.equal((await run()).used,0);assert.equal(calls,2);
+  config.LLM_MODEL='second';assert.equal((await run()).used,0);assert.equal(calls,3);
 });

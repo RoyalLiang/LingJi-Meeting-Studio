@@ -168,6 +168,9 @@ fn lookup_monitor(sink: String) -> Result<String, String> {
         if let Some(socket) = current.lock().unwrap().take() {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
+        // Give the cancelled handshake a bounded chance to release LOOKUP
+        // before the capture retry. Never spawn a second outstanding lookup.
+        let _ = receiver.recv_timeout(Duration::from_millis(150));
         format!("查询系统音频超时或失败：{e}")
     })?
 }
@@ -325,6 +328,10 @@ impl InputSender {
 
 fn queue_samples(sender: &InputSender, data: impl ExactSizeIterator<Item=f32>, error: &Mutex<Option<String>>, stop: &AtomicBool) {
     if stop.load(Ordering::Relaxed) { return; }
+    enqueue_samples(sender, data, error, stop);
+}
+
+fn enqueue_samples(sender: &InputSender, data: impl ExactSizeIterator<Item=f32>, error: &Mutex<Option<String>>, stop: &AtomicBool) {
     if sender.enqueue(data).is_err() {
         *error.lock().unwrap() = Some("原生音频处理积压，已停止采集。请检查设备性能与本地存储，避免继续丢失音频。".into());
         stop.store(true, Ordering::Release);
@@ -672,7 +679,7 @@ impl Captures {
                 };
                 if let Some(ready) = announced.take() { ready.send(Ok(label)).map_err(|_| "采集启动已取消")?; }
                 while !worker_stop.load(Ordering::Acquire) && !rebuild.load(Ordering::Acquire) {
-                    if let Err(message)=stream.check(&rebuild){*worker_error.lock().unwrap()=Some(message);worker_stop.store(true,Ordering::Release);}
+                    if let Err(message)=stream.check(&rebuild){*worker_error.lock().unwrap()=Some(message);worker_stop.store(true,Ordering::Release);break;}
                     match frames.recv_timeout(Duration::from_millis(200)) {
                         Ok(data) => {
                                 pipeline.set_processing(processing.lock().unwrap().take());

@@ -207,7 +207,7 @@ export class CaptureController {
 }
 export async function importAudio(file: File, record: RecordDetail, progress: (value: number) => void, signal?: AbortSignal, existingSource?: Source, beforeEnqueue?: () => Promise<void>) {
   let source = existingSource, sequence = 0, offset = 0;
-  const uploads=createImportUploadQueue(()=>drainQueue(),signal);
+  const uploads=createImportUploadQueue(()=>drainQueue(undefined,record.id),signal);
   await streamAudioImport(file, async pcm => {
     signal?.throwIfAborted();
     source ??= await api<Source>(`/records/${record.id}/sources`, 'POST', {kind:'import',label:file.name});

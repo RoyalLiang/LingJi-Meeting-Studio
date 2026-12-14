@@ -13,8 +13,8 @@ import android.os.IBinder;
 public final class RecordingService extends Service {
     private static final String CHANNEL = "recording-status";
     // All membership changes share one monitor. Disk reads run outside it.
-    private static NativeMicrophone capture;
-    private static String rejected, denied;
+    private static volatile NativeMicrophone capture;
+    private static volatile String rejected, denied;
     private boolean foreground;
 
     private static void replace(NativeMicrophone next) {
@@ -39,18 +39,31 @@ public final class RecordingService extends Service {
         return true;
     }
 
-    static synchronized String attach(android.content.Context context, String id) {
+    static String attach(android.content.Context context, String id) {
         return attach(context, id, null);
     }
 
-    static synchronized String attach(android.content.Context context, String id, String owner) {
-        if (capture == null || !capture.id.equals(id) && capture.done) {
-            NativeMicrophone saved = new NativeMicrophone(context, id, owner);
-            String result = saved.restore();
-            if (!saved.done) return result;
-            replace(saved);
+    static String attach(android.content.Context context, String id, String owner) {
+        NativeMicrophone previous;
+        synchronized (RecordingService.class) {
+            previous = capture;
+            if (previous != null && (previous.id.equals(id) || !previous.done)) {
+                return previous.id.equals(id) && java.util.Objects.equals(previous.owner, owner) ? previous.status() : "error";
+            }
         }
-        return capture.id.equals(id) && java.util.Objects.equals(capture.owner, owner) ? capture.status() : "error";
+        // Keystore IPC and file validation must not hold the membership lock.
+        NativeMicrophone saved = new NativeMicrophone(context, id, owner);
+        String result = saved.restore();
+        if (!saved.done) return result;
+        synchronized (RecordingService.class) {
+            if (capture != previous) return "error";
+            replace(saved);
+            return saved.status();
+        }
+    }
+
+    static synchronized boolean finishingMeeting() {
+        return capture != null && capture.owner != null && !capture.done && capture.ending;
     }
 
     static synchronized void release(String id) {
@@ -62,6 +75,10 @@ public final class RecordingService extends Service {
     }
 
     static String read(String id, long offset, String owner) {
+        return read(id, offset, owner, false);
+    }
+
+    static String read(String id, long offset, String owner, boolean batch) {
         NativeMicrophone active;
         synchronized (RecordingService.class) {
             active = capture;
@@ -70,20 +87,22 @@ public final class RecordingService extends Service {
             }
         }
         if (!java.util.Objects.equals(active.owner, owner)) return "error";
-        return active.read(offset);
+        return active.read(offset, batch);
     }
 
-    static synchronized String status(String id) { return status(id, null); }
+    static String status(String id) { return status(id, null); }
 
-    static synchronized String status(String id, String owner) {
-        if (capture != null && capture.id.equals(id) && java.util.Objects.equals(capture.owner, owner)) return capture.status();
+    static String status(String id, String owner) {
+        NativeMicrophone active = capture;
+        if (active != null && active.id.equals(id) && java.util.Objects.equals(active.owner, owner)) return active.status();
         return id.equals(denied) ? "permission" : id.equals(rejected) ? "error" : "status:starting";
     }
 
-    static synchronized void finish(String id) { finish(id, null); }
+    static void finish(String id) { finish(id, null); }
 
-    static synchronized void finish(String id, String owner) {
-        if (capture != null && capture.id.equals(id) && java.util.Objects.equals(capture.owner, owner)) capture.stop();
+    static void finish(String id, String owner) {
+        NativeMicrophone active = capture;
+        if (active != null && active.id.equals(id) && java.util.Objects.equals(active.owner, owner)) active.stop();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -94,7 +113,7 @@ public final class RecordingService extends Service {
                     stopSelf(startId);
                     return START_NOT_STICKY;
                 }
-                if (capture != null && !capture.done) capture.pause(paused);
+                if (capture != null && capture.owner == null && !capture.done) capture.pause(paused);
                 updateNotification(this, 1, paused, intent.getIntExtra("elapsed", 0), null);
                 return START_NOT_STICKY;
             }
@@ -132,7 +151,7 @@ public final class RecordingService extends Service {
 
     @Override public void onDestroy() {
         synchronized (RecordingService.class) {
-            if (foreground && capture != null) capture.stop();
+            if (foreground && capture != null && capture.owner == null) capture.stop();
             foreground = false;
             // Keep the stopped spool available until the page confirms its durable save.
         }
@@ -171,6 +190,12 @@ public final class RecordingService extends Service {
             .setShowWhen(waiting == null && !paused)
             .setWhen(System.currentTimeMillis() - 1000L * elapsed)
             .setUsesChronometer(waiting == null && !paused);
+        if (service instanceof MeetingCaptureService) {
+            Intent stop = ((MeetingCaptureService) service).stopIntent();
+            if (stop != null) notification.addAction(new Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(service, android.R.drawable.ic_media_pause),
+                "结束录音", PendingIntent.getService(service, 2, stop, PendingIntent.FLAG_IMMUTABLE)).build());
+        }
         if (Build.VERSION.SDK_INT >= 31) {
             notification.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }

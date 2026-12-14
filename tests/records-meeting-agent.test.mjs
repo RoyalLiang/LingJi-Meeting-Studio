@@ -412,6 +412,10 @@ test('transient retention errors fail the current operation only and filtered po
  const task=await runtime.request('owner',request(f.records));await settled(runtime,task.id);
  const current=f.repo.accessRevision;f.repo.accessRevision=async()=>{throw Object.assign(Error(),{code:'EBUSY'});};
  await assert.rejects(runtime.get('owner',task.id),{code:'agent_failed'});
+ for(const errcode of [261,517,262]){
+   f.repo.accessRevision=async()=>{throw Object.assign(Error(),{errcode});};
+   await assert.rejects(runtime.get('owner',task.id),{code:'agent_failed'});
+ }
  f.repo.accessRevision=current;
  assert.equal((await runtime.list('owner',{view:'summary',ids:[task.id]})).length,1);
  assert.deepEqual(await runtime.list('other',{view:'summary',ids:[task.id]}),[]);
@@ -474,6 +478,10 @@ test('retention blocks a withdrawn source while unrelated reads continue before 
 
 for(const [quote,wrong,correct,owner] of [
   ['已批准方案。','尚未批准方案','已批准方案'],
+  ['已批准上线，前提是完成验收。','已批准上线','已批准上线，前提是完成验收。'],
+  ['只有完成验收，才能批准上线。','已批准上线','只有完成验收，才能批准上线。'],
+  ['据小林转述，尚未批准上线。','已批准上线','据小林转述，尚未批准上线。'],
+  ['听说已同意预算。','已同意预算','听说已同意预算。'],
   ['预算为10万元。','预算为20万元','预算为100000元'],
   ['上线日期是2027年1月8日。','上线日期为2027-01-09','上线日期为2027-01-08'],
   ['负责人为李四。','准备评审','准备评审','李四']
@@ -491,4 +499,63 @@ for(const [quote,wrong,correct,owner] of [
   assert.equal(done.status,'completed');
   assert.deepEqual(done.result,answer);
   assert.equal(p.fake.state.callCount,3);
+});
+
+test('retention waits for owned shard cancellation before closing child storage', {timeout:10000},async t=>{
+  const f=await fixture(t),entered=Promise.withResolvers(),release=Promise.withResolvers(),records=[...f.records];
+  for(let i=records.length;i<17;i++){
+    const record={...records[0],id:randomUUID()};
+    await f.repo.insert(record);records.push(record);
+  }
+  let running=0;
+  const p=provider(records.map(()=>async()=>{
+    running++;entered.resolve();
+    try {await release.promise;return message('stopped',{stopReason:'aborted'});}
+    finally {running--;}
+  }));
+  const runtime=await f.open({...p,retentionPollMs:20});
+  const task=await runtime.request('owner',request(records));
+  try {
+    await entered.promise;
+    const count=(await piFiles(f.root)).length;assert.equal(count,18);
+    await f.repo.change(records[0].id,record=>{record.deleted=true;});
+    assert.equal((await runtime.get('owner',task.id)).status,'blocked');
+    await delay(100);
+    assert.ok(running>0);
+    assert.equal((await piFiles(f.root)).length,count);
+  }finally{release.resolve();}
+  await waitUntil(async()=>(await piFiles(f.root)).length===0);
+  assert.equal(running,0);
+});
+
+test('a direct approval remains valid beside qualified statements about other actions and the same proposal',async t=>{
+  const f=await fixture(t),records=f.records;
+  await f.repo.change(records[0].id,r=>{r.segments[0].text='只有完成验收，才能批准上线。';});
+  await f.repo.change(records[1].id,r=>{r.segments[0].text='已批准上线。';});
+  const answer=result(records);
+  answer.decisions=[{text:'已批准上线',evidence:answer.decisions.flatMap(item=>item.evidence)}];
+  const p=provider([reads(records),message(JSON.stringify(answer))]);
+  const runtime=await f.open(p),task=await runtime.request('owner',request(records));
+  assert.deepEqual((await settled(runtime,task.id)).result,answer);
+  assert.equal(p.fake.state.callCount,2);
+});
+
+test('a fatal retention failure closes job handles even if closing the parent rejects',async t=>{
+  const f=await fixture(t);
+  const {meetingTasks}=await import('../services/records/src/meeting-tasks.mjs');
+  const kernel=meetingTasks(f.repo),open=Harness.open;
+  let parent;
+  Harness.open=async(...args)=>{parent=await open(...args);return parent;};
+  let runtime;
+  try {runtime=await f.open({...provider([reads(f.records),message(JSON.stringify(result(f.records)))]),retentionPollMs:60000});}
+  finally {Harness.open=open;}
+  const task=await runtime.request('owner',request(f.records));
+  await settled(runtime,task.id);
+  assert.equal(kernel.resources().handles,2);
+  const close=parent.close.bind(parent);
+  parent.close=async(...args)=>{parent.close=close;await close(...args);throw Error('parent close failed');};
+  f.repo.accessRevision=async()=>{throw Error('fatal retention failure');};
+  await assert.rejects(runtime.get('owner',task.id),/parent close failed/);
+  assert.equal(kernel.resources().handles,0);
+  await assert.rejects(runtime.list('owner'),{code:'agent_runtime_closed'});
 });

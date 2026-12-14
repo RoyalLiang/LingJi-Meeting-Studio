@@ -50,6 +50,9 @@ export async function createAccountAuth({ repo, auth, store, origin }) {
   async function claim(challenge, phase, owner) {
     requireThat(typeof challenge === 'string' && challenge.length > 0 && challenge.length <= 64, 'account_challenge_expired', 409);
     const raw = await store.takeAuthChallenge(challenge, Date.now());
+    // A missing synthetic login and a failed proof are indistinguishable.
+    // Preserve one-time consumption and capacity for real accounts.
+    if (!raw && phase === 'finish' && !owner) throw new DomainError('invalid_credentials', 401);
     const state = raw && JSON.parse(raw);
     requireThat(state && state.phase === phase && state.upgrade?.id === owner, 'account_challenge_expired', 409);
     return state;
@@ -91,11 +94,10 @@ export async function createAccountAuth({ repo, auth, store, origin }) {
       }
       requireThat(!user, 'account_message_invalid', 400);
       const account = await repo.get(id);
-      requireThat(!account || account.opaqueRecord, 'account_legacy', 409);
       const { serverLoginState, loginResponse } = protocol('account_message_invalid', () => opaque.server.startLogin({
         serverSetup, userIdentifier: id, registrationRecord: account?.opaqueRecord, startLoginRequest: message,
       }));
-      const token = await remember({ phase: 'finish', id, version: account?.authVersion, serverLoginState });
+      const token = await remember({ phase: 'finish', id, version: account?.opaqueRecord ? account.authVersion : undefined, serverLoginState });
       send(res, 200, { challenge: token, message: loginResponse });
       return;
     }

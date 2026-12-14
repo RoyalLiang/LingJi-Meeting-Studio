@@ -64,7 +64,8 @@ test('workspace voiceprints require opt in, encrypt vectors, isolate owners/scop
   assert.deepEqual((await registry.list('other', 'inbox')).entries, []);
   assert.deepEqual((await registry.match('owner', 'inbox', input)).matches, [{ id: enrolled.id, name: '小林', similarity: 1 }]);
   const published = JSON.stringify(await registry.list('owner', 'inbox')); assert.equal(published.includes('sealed'), false); assert.equal(published.includes('vector'), false);
-  await registry.revoke('owner', 'inbox', enrolled.id); await registry.revoke('owner', 'inbox', enrolled.id);
+  const revision=(await registry.list('owner','inbox')).revision;
+  await registry.revoke('owner', 'inbox', enrolled.id,revision); await registry.revoke('owner', 'inbox', enrolled.id,revision);
   assert.deepEqual((await registry.list('owner', 'inbox')).entries, []);
   assert.deepEqual(await registry.match('owner', 'inbox', input), { matches: [] });
   await assert.rejects(registry.enroll('owner', 'inbox', input), { code: 'voiceprint_library_changed' });
@@ -190,7 +191,9 @@ test('revocation remains available after many prior library changes', async () =
   const registry = voiceprints(repo, { infer: async () => ({ embedding: vector(0) }) });
   await registry.enroll('owner', 'inbox', input); const stored = (await repo.list('voiceprints')).find(bank=>bank.scope==='inbox');
   await repo.change(stored.id, value => { value.revision = 10000; });
-  await registry.revoke('owner', 'inbox', input.requestId, 0);
+  await assert.rejects(registry.revoke('owner','inbox',input.requestId,0),{code:'voiceprint_library_changed'});
+  assert.equal((await registry.list('owner','inbox')).entries.length,1);
+  await registry.revoke('owner','inbox',input.requestId,10000);
   assert.equal((await registry.list('owner', 'inbox')).entries.length, 0);
 }));
 
@@ -611,6 +614,8 @@ test('automatic samples need a consistent vector and terminal jobs expire separa
  const old=randomUUID();await repo.insert({id:old,kind:'voiceprint-job',owner:'owner',personId,status:'failed',createdAt:'2000-01-01T00:00:00.000Z'});
  await service.run();
  const state=await service.people('owner');assert.equal(state.people[0].samples,1);
+ assert.equal(state.jobs[0].status,'cancelled');
+ assert.equal((await repo.get(state.jobs[0].id)).status,'cancelled');
  assert.equal(state.jobs[0].error,'voiceprint_sample_uncertain');assert.equal(await repo.get(old),null);
 }));
 
@@ -622,4 +627,17 @@ test('speaker weights defer hashing to the child which rejects same-size corrupt
   await assert.rejects(verifyLocalAsrAssets(root,{model:LOCAL_SPEAKER_MODEL}),{code:'local_asr_assets_invalid'});
   await assert.rejects(transcribeLocalAsr(Buffer.alloc(96000),{LINGJI_LOCAL_ASR_DIR:root},{embedding:true}),{code:'local_asr_unavailable'});
   await assert.rejects(stat(join(root,'speaker-started')),{code:'ENOENT'});
+}));
+
+test('a manual enrollment of a revised segment is distinct from an automatic same-meeting duplicate',()=>fixture(async({repo,input,record})=>{
+  const library=voiceprints(repo,{infer:async()=>({embedding:vector(0)})}),service=voiceLearning(repo,{library});
+  const personId=randomUUID();await service.savePerson('owner',{id:personId,name:'林工'});
+  await library.enroll('owner','all',{...input,personId});
+  await repo.change(record.id,r=>editSegment(r,input.segmentId,{revision:input.revision,text:'编辑后的内容',speaker:''}));
+  const revision=(await repo.get(record.id)).segments[0].revision;
+  assert.notEqual(revision,input.revision);
+  await library.enroll('owner','all',{...input,personId,revision,libraryRevision:1,requestId:randomUUID()});
+  assert.equal((await library.list('owner','all')).entries.length,2);
+  await assert.rejects(library.revoke('owner','all',input.requestId,1),{code:'voiceprint_library_changed'});
+  assert.equal((await library.list('owner','all')).entries.length,2);
 }));

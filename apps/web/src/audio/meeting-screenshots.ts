@@ -16,7 +16,7 @@ async function encodeScreenshot(canvas:HTMLCanvasElement) {
   });
   let blob=await encode(0.72);
   if(blob.size>245760)blob=await encode(0.45);
-  if(blob.size>245760)throw new Error('当前画面过大，暂未保存。');
+  if(blob.size>245760)return null;
   const reader=new FileReader();
   return new Promise<string>((resolve,reject)=>{
     reader.onload=()=>resolve(String(reader.result).split(',')[1]);
@@ -109,6 +109,11 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
           context.drawImage(video, 0, 0, width, height);
           const jpeg=await encodeScreenshot(picture);
           if(generation.current!==current)return;
+          if(jpeg===null){
+            previous=next;
+            setIssue('当前画面过大，画面变化后会再试。');
+            return;
+          }
           const controller=upload.current=new AbortController();
           const timeout=window.setTimeout(()=>controller.abort(),6000);
           const saved = await api<{full:boolean;accepted?:boolean}>(`/records/${recordId}/screenshots`, 'POST', {sessionId, surface, jpeg, consent:true}, controller.signal)

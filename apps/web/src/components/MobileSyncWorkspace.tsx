@@ -7,7 +7,7 @@ import { annotateMeeting, clearJournalCache, loadMeetingCopy, meetingCopies, syn
 import { LIVE_AUDIO_FLUSH_THRESHOLD, liveV2FlushThreshold, pullLiveAudio, pushLiveAudio, pushMobileRecordings, queueLiveAudio } from '../sync/mobile';
 import { clearMobileLibraryCache, deleteMobileRecording, finishMobileRecording, hiddenMobileRecordings, mobilePlaybackWindow, mobileRecordings, type MobileRecording } from '../sync/mobile-library';
 import { phoneWriter } from '../sync/phone-writer';
-import { readNativeCheckpoint } from '../sync/native-recording-checkpoint';
+import { readNativeCheckpoint, type PhoneDelivery } from '../sync/native-recording-checkpoint';
 import { ShieldCheck } from '@phosphor-icons/react';
 import { Button } from './ui';
 import { FeedbackNotice } from './FeedbackNotice';
@@ -643,34 +643,38 @@ export function MobileSyncWorkspace({ email, accountLogin, mobileActive, signOut
   const directSupported = /\bLingJi-(?:Android|iOS)\b/.test(navigator.userAgent) && typeof RTCPeerConnection === 'function';
   const holdForDirect = directSupported && preferDirect;
   const iosShell = /\bLingJi-iOS\//.test(navigator.userAgent);
+  const delivery: PhoneDelivery = holdForDirect ? (legacyLive ? 'held-legacy' : 'held')
+    : legacyLive ? 'legacy' : !online || liveAudio || !ready ? 'live' : 'local';
   // QuickMobileRecording captures the callbacks from the render that starts this recording.
   let writer: ReturnType<typeof phoneWriter> | undefined;
-  const recorder = vault && unlocked && !legacyAccount ? <QuickMobileRecording key={vault.id} vaultId={vault.id} lockedSave={lockedSave}
+  const recorder = vault && unlocked && !legacyAccount ? <QuickMobileRecording key={vault.id} vaultId={vault.id} lockedSave={lockedSave} delivery={delivery}
     visible={mobilePage === 'record'}
     showRecorder={() => { setMobilePage('record'); window.scrollTo(0, 0); }}
     status={holdForDirect ? '结束后可选择发送到电脑' : !online ? '离线保存，回网自动同步' : !liveAudio ? '录音保存在本机' : liveIssue || (activeLive.current.id ? liveStatus : '') || mobileStatus}
-    append={async (entry, sequence, offset, frames) => {
+    append={async (entry, sequence, offset, frames, route = delivery) => {
       if (!secret.current) throw new Error('资料库未解锁');
       const key = secret.current.slice();
       try {
-        writer ??= phoneWriter(vault, legacyLive, holdForDirect, iosShell);
+        writer ??= phoneWriter(vault, route === 'legacy' || route === 'held-legacy', route.startsWith('held'), iosShell, route === 'local');
         await writer(key, entry, sequence, offset, frames);
-        if (!holdForDirect) dispatchEvent(new Event('lingji:live-audio-ready'));
+        if (route === 'live' || route === 'legacy') dispatchEvent(new Event('lingji:live-audio-ready'));
       } finally { key.fill(0); }
     }}
     onLiveRecording={id => {
-      if (holdForDirect) return;
+      if (holdForDirect || delivery === 'local') return;
       activeLive.current = { id, uploaded: false, received: false, complete: false, finishedAt: 0 };
       setLiveStatus(id ? '正在上传音频' : '');
       if (id) dispatchEvent(new Event('lingji:live-audio-ready'));
     }}
     onActive={mobileActive}
-    commit={async (entry, sequence) => {
+    commit={async (entry, sequence, route = delivery) => {
       if (!secret.current) throw new Error('资料库未解锁');
       const key = secret.current.slice();
       try {
-        const saved = holdForDirect ? { ...entry, directReady: true as const } : entry;
-        await queueLiveAudio(vault, key, entry.id, entry.title, { kind: 'finish', sequence }, legacyLive, holdForDirect);
+        const held = route.startsWith('held');
+        const saved = held ? { ...entry, directReady: true as const } : entry;
+        if (route !== 'local') await queueLiveAudio(vault, key, entry.id, entry.title, { kind: 'finish', sequence },
+          route === 'legacy' || route === 'held-legacy', held);
         await finishMobileRecording(vault, key, saved);
         writer = undefined;
         const capture = activeLive.current;

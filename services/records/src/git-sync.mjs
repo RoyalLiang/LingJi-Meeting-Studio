@@ -122,7 +122,16 @@ export async function createGitSync({repo,agent,extensions,localAccount=false,re
         const {rule}=await guard(job,runtime.signal);
         if(!job.modelConfigHash){const config=await readConfig(repo.root);job=await update(job.id,{modelConfigHash:modelHash(config),model:config.LLM_MODEL||'injected-test-model'});}
         const child=job.agentId?await agent.get(job.owner,job.agentId):await agent.request(job.owner,{recordIds:[job.recordId],prompt:rule.prompt,requestId:`git-sync:${digest(`${job.id}:${job.agentAttempt||0}`)}`,scopeConfirmed:true,minutesOnly:true,includeNotes:rule.includeNotes,skillId:rule.scope.skill.id,skillVersion:rule.scope.skill.version,skillIds:(rule.scope.skills||[rule.scope.skill]).map(s=>s.id),skillVersions:Object.fromEntries((rule.scope.skills||[rule.scope.skill]).map(s=>[s.id,s.version])),pluginIds:rule.scope.plugins.map(p=>p.id),pluginVersions:Object.fromEntries(rule.scope.plugins.map(p=>[p.id,p.version])),remoteToolsConfirmed:true},{jobId:job.id,managed:job.managed===true,root:rule.root,project:{id:job.project.id,path:job.project.path,defaultBranch:job.baseBranch},mode:rule.mode||"mr",directory:rule.directory||null,pendingArchive:Boolean(job.files),feedback:job.feedback||[],instruction:job.managed?'The user requirements and selected meeting/repository scope are immutable. Use the supplied write mode. Follow selected Skills for the process and archive directory within that scope. Archive only Markdown, text and JSON documents outside hidden directories. Ask the user when necessary. Use manage_git_sync to archive before completing.':'Organize the meeting according to the selected guidance; the application will perform the archive.'});
-        if(!job.agentId)job=await update(job.id,{agentId:child.id});
+        if(!job.agentId){
+          job=await update(job.id,{agentId:child.id});
+          // Cancellation may have raced the child request before its ID
+          // was durable. A paused question, unlike a cancellation, survives.
+          if(job.paused){
+            if(job.status==='cancelled'||!child.interaction)await agent.cancel(job.owner,child.id);
+            runtime.signal.throwIfAborted();
+            throw new DomainError('git_paused',409);
+          }
+        }
         if(['queued','running','cancelling'].includes(child.status)){await update(job.id,{status:child.interaction?'waiting':'running'});await runtime.sleepUntil(Date.now()+agentPollMs,{phase},taskContext);return;}
         const archived=await repo.get(job.id);if(job.managed&&archived.commit&&archived.url&&(archived.mode!=='mr'||archived.iid||archived.integrated)){await update(job.id,{status:'succeeded',phase:'done',error:null});await runtime.commit(()=>terminal({status:'completed',result:{jobId:job.id}}),taskContext);return;}
         requireThat(child.status==='completed'&&!child.stale&&child.result,child.error||'git_agent_failed',502);
@@ -366,7 +375,20 @@ return {...publicRule(await load(owner)),recent:await Promise.all((await history
       async close(){closing=true;clearInterval(timer);await operations;await harness.close(context);lock.close();}
   };
   const unregister=kernel.register('git-sync',{validate:(_owner,input)=>{requireThat(input?.confirmed===true,'git_confirmation_required',400);},sources:(_owner,input)=>[input.recordId],submit:(owner,input)=>service.start(owner,input.recordId),inspect:(owner,id)=>service.get(owner,id),cancel:(owner,id)=>service.cancel(owner,id)});
-  service.cancel=async(owner,id)=>{const current=await jobFor(owner,id);if(['succeeded','cancelled'].includes(current.status))return publicJob(current,true);await service.control(owner,id,'pause');if(current.agentId)await agent.cancel(owner,current.agentId).catch(()=>{});return enqueue(async()=>publicJob(await update(id,{paused:true,status:'cancelled'}),true));};
+  service.cancel=(owner,id)=>enqueue(async()=>{
+    const current=await jobFor(owner,id);
+    if(['succeeded','cancelled'].includes(current.status))return publicJob(current,true);
+    const paused=await update(id,{paused:true,status:'paused'});
+    // abortTask joins the invocation and can wait on agent.request. The
+    // durable pause above already fences writes until that request settles.
+    if(paused.taskId)void harness.abortTask(paused.taskId,context).catch(()=>{});
+    const latest=await jobFor(owner,id);
+    if(latest.status==='succeeded')return publicJob(latest,true);
+    if(latest.agentId)await agent.cancel(owner,latest.agentId);
+    const cancelled=await update(id,{paused:true,status:'cancelled'});
+    if(cancelled.agentId&&cancelled.agentId!==latest.agentId)await agent.cancel(owner,cancelled.agentId);
+    return publicJob(cancelled,true);
+  });
   const close=service.close;service.close=async()=>{unregister();await close();};
   return service;
  }catch(error){clearInterval(timer);await harness?.close(context);lock.close();throw error;}

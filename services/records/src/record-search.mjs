@@ -103,10 +103,25 @@ export async function createRecordSearch({ db, pool }) {
     ON record_list_projection(json_extract(data,'$.owner'),json_extract(data,'$.summary.createdAt') DESC,id DESC)
     WHERE json_extract(data,'$.deleted')=0`);
   return {
-    writeSqlite(id, text, deleted) {
+    writeSqlite(id, text, deleted, previous) {
       const row=db.prepare('SELECT rowid FROM record_list_projection WHERE id=?').get(id);
       if (deleted) db.prepare('DELETE FROM record_search_cjk WHERE rowid=?').run(row.rowid);
-      else db.prepare('INSERT OR REPLACE INTO record_search_cjk(rowid,search) VALUES(?,?)').run(row.rowid,cjkSearchTokens(text));
+      else {
+        // The projection and both FTS rows commit together. On a strict
+        // append, include the last scalar (up to two UTF-16 units) so a
+        // pair spanning the boundary is indexed, including non-BMP Han.
+        let tokens;
+        if (previous && text.startsWith(previous)) {
+          const prior = db.prepare('SELECT search FROM record_search_cjk WHERE rowid=?').get(row.rowid)?.search;
+          if (typeof prior === 'string') {
+            const tail = cjkSearchTokens(text.slice(Math.max(0, previous.length - 2)));
+            if (!tail) return;
+            tokens = [...new Set([prior,tail].filter(Boolean).join(' ').split(' '))].join(' ');
+            if (tokens === prior) return;
+          }
+        }
+        db.prepare('INSERT OR REPLACE INTO record_search_cjk(rowid,search) VALUES(?,?)').run(row.rowid, tokens ?? cjkSearchTokens(text));
+      }
     },
     async writePg(client, id, list, before) {
       // The old public snapshot is only a hint to avoid doing this work for

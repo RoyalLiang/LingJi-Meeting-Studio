@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 final class NativeMicrophone {
     private let session = AVAudioSession.sharedInstance()
@@ -7,6 +8,23 @@ final class NativeMicrophone {
     private var engine: AVAudioEngine?
     private var observers: [NSObjectProtocol] = []
     private var wantsRecording = false
+    private var draining = false
+    private var saveTask: UIBackgroundTaskIdentifier = .invalid
+
+    private func protectSave() {
+        guard saveTask == .invalid else { return }
+        saveTask = UIApplication.shared.beginBackgroundTask(withName: "Save recording") { [weak self] in
+            self?.endSave()
+        }
+    }
+
+    private func endSave() {
+        guard saveTask != .invalid else { return }
+        let task = saveTask
+        saveTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
     private let reply: (String) -> Void
 
     init(reply: @escaping (String) -> Void) {
@@ -24,6 +42,7 @@ final class NativeMicrophone {
     deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         stopEngine()
+        endSave()
     }
 
     func receive(_ command: String) {
@@ -37,14 +56,14 @@ final class NativeMicrophone {
         }
         if parts[0] == "native-attach" && parts.count == 2 {
             if capture == nil {
-                do { capture = try Capture(id: id, restoring: true) }
+                do { capture = try Capture(id: id, restoring: true); draining = true }
                 catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { send(id, "missing"); return }
                 catch { send(id, "error"); return }
             }
             guard capture?.id == id else { send(id, "error"); return }
             capture?.status { [weak self] result in
                 self?.send(id, result)
-                if self?.engine == nil { self?.send(id, "native-paused") }
+                if self?.draining == false && self?.engine == nil { self?.send(id, "native-paused") }
             }
             return
         }
@@ -55,21 +74,23 @@ final class NativeMicrophone {
             return
         }
         switch parts[0] {
-        case "native-read":
+        case "native-read", "native-read-batch":
             guard parts.count == 3, let offset = Int(parts[2]), offset >= 0, offset.isMultiple(of: 2) else { return }
-            capture.read(offset: offset) { [weak self] result in self?.send(id, "read:\(offset):" + result) }
+            capture.read(offset: offset, batch: parts[0] == "native-read-batch") { [weak self] result in self?.send(id, "read:\(offset):" + result) }
         case "native-status":
             capture.status { [weak self] result in self?.send(id, result) }
         case "native-pause":
             wantsRecording = false
             stopEngine()
         case "native-resume":
+            guard !draining else { send(id, "native-paused"); return }
             wantsRecording = true
             resume(capture)
         case "native-finish":
             finish()
         case "native-release":
-            guard !wantsRecording else { return }
+            guard !wantsRecording, draining else { return }
+            endSave()
             capture.remove()
             self.capture = nil
         default:
@@ -78,6 +99,7 @@ final class NativeMicrophone {
     }
 
     func finish() {
+        if capture != nil { draining = true; protectSave() }
         wantsRecording = false
         startingID = nil
         stopEngine()
@@ -99,6 +121,7 @@ final class NativeMicrophone {
                 do {
                     let recording = try Capture(id: id)
                     self.capture = recording
+                    self.draining = false
                     try self.startEngine(recording)
                     self.wantsRecording = true
                     recording.status { [weak self] result in self?.send(id, result) }
@@ -244,7 +267,7 @@ private final class Capture {
         }
     }
 
-    func read(offset: Int, reply: @escaping (String) -> Void) {
+    func read(offset: Int, batch: Bool = false, reply: @escaping (String) -> Void) {
         queue.async {
             let available = self.bytesWritten - offset
             let result: String
@@ -256,7 +279,7 @@ private final class Capture {
                 result = self.failed ? "interrupted" : "end"
             } else {
                 do {
-                    let count = min(available, self.chunkSize)
+                    let count = min(available, self.chunkSize * (batch && self.ended ? 8 : 1))
                     try self.file.seek(toOffset: UInt64(offset))
                     if let bytes = try self.file.read(upToCount: count), bytes.count == count {
                         result = bytes.base64EncodedString()

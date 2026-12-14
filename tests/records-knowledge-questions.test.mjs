@@ -45,9 +45,15 @@ test('knowledge answer uses exact citations, no invented actions, and invalidate
  assert.equal((await runtime.requestKnowledge('owner',input,knowledge)).id,task.id);
  await f.repo.insert(sealed(1));const refreshed=await f.repo.retrieveKnowledge('owner','all',input.question);assert.notEqual(refreshed.coverage.indexedMeetings,knowledge.coverage.indexedMeetings);assert.equal((await runtime.requestKnowledge('owner',input,refreshed)).id,task.id);
  await assert.rejects(runtime.requestKnowledge('owner',{...input,question:'changed question'},refreshed),/agent_request_conflict/);
+ const cached=await runtime.history('owner',{page:0});
+ assert.equal(cached.tasks[0].status,'completed');
  const version=(await f.repo.getRecordAccess([record.id]))[0].version;
  await f.repo.reviewKnowledge('owner','all',knowledge.entries[0].id,{status:'dismissed',revision:knowledge.entries[0].reviewRevision});
  assert.equal((await f.repo.getRecordAccess([record.id]))[0].version,version);
+ for(const row of [(await runtime.history('owner',{page:0})).tasks[0],(await runtime.list('owner',{view:'summary'}))[0]]){
+   assert.equal(row.status,'blocked');assert.equal(row.preview,'');assert.equal(row.error,'agent_knowledge_changed');
+   assert.equal(row.prompt,'');assert.deepEqual(row.sources,[]);
+ }
  const blocked=await runtime.get('owner',task.id);assert.equal(blocked.status,'blocked');assert.equal(blocked.result,undefined);assert.equal(blocked.preview,'');
 });
 test('insufficient evidence answer does not need a fabricated decision or action',async t=>{

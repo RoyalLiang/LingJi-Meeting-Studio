@@ -644,6 +644,11 @@ test("retention fences training before cleanup and preserves other sources, syml
     await writeFile(join(local,"records.json"),"frozen");
     await writeFile(join(local,"custom.json"),"keep");
     await writeFile(join(checkpoint,"model.json"),"weights");
+    const generated=["worker-bridge.log","rounds/r001/base-predictions.report.json","rounds/r001/adapter-predictions.report.json",
+      "rounds/r001/base-scores.json","rounds/r001/adapter-scores.json",
+      "rounds/r001/checkpoint/lora-training-report.json","rounds/r001/checkpoint/lora-reload-report.json"];
+    for(const file of generated)await writeFile(join(local,file),"forget");
+    await writeFile(join(local,"rounds/r001/remote-cleanup.json"),"pending");
     await symlink(outside,join(workspace,"rounds"),"dir");
     const id=trainingStateId(owner);
     await f.repo.insert({kind:"learning-training",id,owner,status:"running",fence:"active",records:[{id:first.id},{id:other.id}]});
@@ -659,6 +664,8 @@ test("retention fences training before cleanup and preserves other sources, syml
     await purgeLearningRecord(f.repo,first);
     await purgeLearningRecord(f.repo,first);
     assert.equal(await readFile(join(checkpoint,"model.json"),"utf8"),"weights");
+    for(const file of generated)await assert.rejects(readFile(join(local,file)),{code:"ENOENT"});
+    assert.equal(await readFile(join(local,"rounds/r001/remote-cleanup.json"),"utf8"),"pending");
     assert.equal(await readFile(join(local,"custom.json"),"utf8"),"keep");
     assert.deepEqual(JSON.parse(await readFile(join(outside,"records.json"),"utf8")),data);
     for(const dir of [input,scratch])assert.deepEqual(JSON.parse(await readFile(join(dir,"records.json"),"utf8")).records,[data.records[1]]);
@@ -693,7 +700,7 @@ for(const interrupted of [false,true])test("synthetic bridge blocks revoked uplo
       }
     };
     await assert.rejects(runLearningRound({workspace,inputBundle,round:"r001",host:"fixture",remoteBase:"/fixture",executeCommand}),
-      interrupted?/simulated_disconnect/:/learning_approval_changed/);
+      /learning_approval_changed/);
     assert.ok(revoked&&cleanup);
     assert.equal(sent.some(path=>path.endsWith("records.json")||path.endsWith("asr-candidates.jsonl")),false);
     assert.equal(await readFile(join(scratch,"records.json"),"utf8"),"unrelated");
@@ -1103,3 +1110,96 @@ for(const point of ["before-bridge","changed-source","before-review","during-pre
     }finally{await f.close();}
   });
 }
+
+test("failed mkdir cleanup reconciles absent rounds but never a dangling or redirected directory",{skip:process.platform==="win32"},async()=>{
+  const {runLearningRound,retryLearningCleanup}=await import("../scripts/alpha-learning/run.mjs");
+  const f=await fixture();
+  try{
+    const record=await meeting(f.repo),workspace=trainingWorkspace(f.repo,record.owner),round="r001",host="fixture";
+    const inputBundle=join(workspace,"inputs",round+"-"+randomUUID()),remoteBase=await realpath(f.root);
+    await mkdir(inputBundle,{recursive:true});
+    await writeFile(join(inputBundle,"records.json"),JSON.stringify({records:[record]}));
+    await writeFile(join(inputBundle,"registry.json"),JSON.stringify({[record.id]:{root:f.root}}));
+    await writeFile(join(inputBundle,"asr-candidates.jsonl"),"");
+    const options={workspace,round,remoteBase,host};
+    await assert.rejects(runLearningRound({...options,inputBundle,executeCommand:async(command,args)=>{
+      assert.equal(command,"ssh");if(args.at(-1).includes("mkdir -p"))throw Error("mkdir_denied");
+    }}),/mkdir_denied/);
+    const path=join(workspace,"rounds",round,"remote-cleanup.json");
+    const pending=JSON.parse(await readFile(path,"utf8"));
+    assert.equal(pending.status,"pending");assert.equal(pending.pid,null);
+    const retry=()=>retryLearningCleanup({...options,executeCommand:async(command,args)=>{
+      assert.equal(command,"ssh");
+      await promisify(execFile)("/bin/sh",["-c",args.at(-1)],{cwd:f.root});
+    }});
+    const parent=join(remoteBase,"learning");
+    await symlink(join(remoteBase,"missing"),parent);
+    await assert.rejects(retry());
+    await rm(parent);
+    assert.equal(await retry(),true);
+    await mkdir(parent);
+    await writeFile(path,JSON.stringify(pending));
+    await symlink(join(remoteBase,"missing"),pending.remoteRoot);
+    await assert.rejects(retry());
+    await rm(pending.remoteRoot);
+    assert.equal(await retry(),true);
+    assert.equal(await retry(),false);
+    assert.equal(JSON.parse(await readFile(path,"utf8")).status,"complete");
+  }finally{await f.close();}
+});
+
+test("a damaged preparation removes only its own meeting and invalidates stale training consent",async()=>{
+  const f=await fixture();
+  try {
+    const first=await meeting(f.repo),second=await meeting(f.repo);
+    for(const record of [first,second]){
+      await processLearningRecord(f.repo,record.id,{learningPreparation:opts=>prepared(f.repo,opts)});
+      const workspace=learningWorkspace(f.repo,record.id);
+      await saveReviews(workspace,"r001",reviewed(cases(await f.repo.get(record.id))));
+    }
+    const before=await trainingCorpus(f.repo,first.owner);
+    assert.equal(before.records.length,2);
+    const dir=join(learningWorkspace(f.repo,first.id),"rounds/r001");
+    const path=join(dir,"dataset/asr-candidates.jsonl");
+    for(const damaged of [null,"{","null"]){
+      if(damaged===null)await rm(path);else await writeFile(path,damaged);
+      const corpus=await trainingCorpus(f.repo,first.owner);
+      assert.equal(corpus.plan.unavailableMeetings,1);
+      assert.deepEqual(corpus.records.map(row=>row.id),[second.id]);
+      assert.ok(corpus.plan.ready);
+      assert.notEqual(corpus.plan.planHash,before.plan.planHash);
+      await assert.rejects(queueHumanTraining(f.repo,first.owner,{confirmed:true,planHash:before.plan.planHash}),{code:"human_review_required"});
+    }
+  }finally{await f.close();}
+});
+
+test("the bridge waits for brief SQLite writer locks on snapshots and header projections",{timeout:12000},async()=>{
+  const {runLearningRound}=await import("../scripts/alpha-learning/run.mjs");
+  const {DatabaseSync}=await import("node:sqlite");
+  const f=await fixture();
+  try{
+    const record=await meeting(f.repo),workspace=trainingWorkspace(f.repo,record.owner),round="r001";
+    const inputBundle=join(workspace,"inputs",round+"-"+randomUUID());
+    await mkdir(inputBundle,{recursive:true});
+    const db=new DatabaseSync(join(f.root,"records.sqlite"));
+    const path=join(inputBundle,"records.sqlite");
+    try {db.prepare("VACUUM INTO ?").run(path);} finally {db.close();}
+    await writeFile(join(inputBundle,"records.json"),JSON.stringify({records:[record]}));
+    await writeFile(join(inputBundle,"registry.json"),JSON.stringify({[record.id]:{root:inputBundle}}));
+    await writeFile(join(inputBundle,"asr-candidates.jsonl"),"");
+    let locks=0;
+    const lock=()=>new Promise((resolve,reject)=>{
+      const script="import {DatabaseSync} from 'node:sqlite';const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');process.stdout.write('ready');setTimeout(()=>db.close(),160);";
+      const child=spawn(process.execPath,["--input-type=module","-e",script,path],{stdio:["ignore","pipe","ignore"]});
+      child.once("error",reject);
+      child.once("exit",code=>{if(code)reject(Error("lock failed"));});
+      child.stdout.once("data",()=>{locks++;resolve();});
+    });
+    await assert.rejects(runLearningRound({workspace,inputBundle,round,host:"fixture",remoteBase:"/fixture",executeCommand:async(command,args)=>{
+      if(command==="ssh"&&args.at(-1).startsWith("test -x "))await lock();
+      if(command==="scp"&&args.at(-2).endsWith("/runtime-manifest.json"))await lock();
+      if(command==="scp"&&args.at(-2).endsWith("/records.json"))throw Error("source_rechecked");
+    }}),/source_rechecked/);
+    assert.equal(locks,2);
+  }finally{await f.close();}
+});

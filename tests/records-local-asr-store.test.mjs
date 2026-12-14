@@ -6,6 +6,29 @@ import { join } from 'node:path';
 import { createRepository } from '../services/records/src/repository.mjs';
 import { createRecord, addSource, acknowledge, digest, publicRecord, emit } from '../packages/records/src/record.mjs';
 
+test('ASR read paths request consistent snapshots and skip fully completed sources only',async()=>{
+ const {createLocalAsrStore}=await import('../services/records/src/local-asr-store.mjs');
+ const reads=[],sources=[];
+ const store=await createLocalAsrStore({db:{exec(){}},
+  select:(sql,params)=>({sql,params}),
+  getHeader:function*(){return {kind:'record',$collections:2,$audioVersion:2,$audio:{},sources:[
+   {id:'finished',stopped:true,asr:{state:'completed'},watermark:2,lastSequence:2},
+   {id:'tail',stopped:true,asr:{state:'completed'},watermark:1,lastSequence:2},
+   {id:'live',stopped:false,asr:{state:'running'}}]};},
+  transaction(operation,readOnly){
+   reads.push(readOnly);
+   let step=operation.next();
+   while(!step.done){
+    if(step.value.sql.includes("field='chunks'")&&step.value.params.length===3)sources.push(step.value.params[1]);
+    step=operation.next([]);
+   }
+   return step.value;
+  }});
+ await store.inspectLocalAsr('r');await store.localAsrTail('r');await store.localAsrNeedsCleanup({id:'r',createdAt:new Date(0).toISOString()});
+ assert.deepEqual(reads,[true,true,true]);
+ assert.deepEqual(sources,['tail','live']);
+});
+
 for (const driver of ['sqlite','postgres']) test(`${driver} bounded ASR preserves other-source deadlines and partial feed receipts`, {skip:driver==='postgres'&&!process.env.RECORD_TEST_DATABASE_URL}, async t=>{
  const root=await mkdtemp(join(tmpdir(),'lingji-local-asr-store-'));
  const databaseUrl=driver==='postgres'?process.env.RECORD_TEST_DATABASE_URL:undefined;

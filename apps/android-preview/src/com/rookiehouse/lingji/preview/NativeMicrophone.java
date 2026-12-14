@@ -31,7 +31,9 @@ final class NativeMicrophone {
     final String id;
     volatile boolean paused, ending, ready, done;
     private RandomAccessFile reader;
+    private final Object pauseMonitor = new Object();
     private boolean retired;
+    private volatile boolean ownsFile;
     private volatile long available;
     private volatile double level;
     private volatile boolean failed, silenced;
@@ -40,6 +42,41 @@ final class NativeMicrophone {
     private MeetingCipher cipher;
     private boolean wroteMeeting;
     private File stagedHeader;
+    private ManualSpool manual;
+    private static boolean swept;
+    private static final java.util.Set<String> deferred = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    // Explicit, process-local deferral. Revalidate before hiding the handle.
+    // Neither the file nor a pending outbox copy is removed.
+    static boolean deferDamaged(Context context, String owner, String id) {
+        if (owner == null || deferred.size() >= 16) return false;
+        NativeMicrophone candidate = new NativeMicrophone(context, id, owner);
+        if (!"damaged".equals(candidate.restore())) return false;
+        deferred.add(candidate.file.getName());
+        return true;
+    }
+
+    private static synchronized void sweepUnpublishedHeaders(File directory) {
+        if (swept) return;
+        swept = true;
+        File[] files = directory.listFiles();
+        if (files == null) return;
+        for (File candidate : files) {
+            // Only this process creates these names. This runs before the
+            // first allocation, so no current staging file is a candidate.
+            if (candidate.getName().matches("[.]meeting-[0-9]+[.]pending") && candidate.isFile()
+                    && candidate.length() <= MeetingCipher.HEADER) candidate.delete();
+        }
+    }
+
+    private static void syncDirectory(File directory) throws IOException {
+        try {
+            java.io.FileDescriptor fd = android.system.Os.open(directory.getPath(),
+                android.system.OsConstants.O_RDONLY, 0);
+            try { android.system.Os.fsync(fd); }
+            finally { android.system.Os.close(fd); }
+        } catch (android.system.ErrnoException error) { throw new IOException("Recording directory sync failed", error); }
+    }
 
     static File meetingFile(Context context, String owner, String id) {
         String stem = "meeting-" + owner + "-" + id;
@@ -54,7 +91,7 @@ final class NativeMicrophone {
         File[] files = context.getNoBackupFilesDir().listFiles();
         if (files != null) for (File file : files) {
             String name = file.getName();
-            if (!name.startsWith(prefix) || !file.isFile()) continue;
+            if (!name.startsWith(prefix) || !file.isFile() || deferred.contains(name)) continue;
             String suffix = name.substring(prefix.length());
             if (suffix.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[.](?:pcm|lgm1)")) {
                 if (MeetingCipher.incompleteHeader(file)) continue;
@@ -74,8 +111,10 @@ final class NativeMicrophone {
     NativeMicrophone(Context context, String id, String owner) {
         this.owner = owner;
         this.id = id;
-        file = owner == null ? new File(context.getNoBackupFilesDir(), "recording-" + id + ".pcm")
-            : meetingFile(context, owner, id);
+        if (owner == null) {
+            File old = new File(context.getNoBackupFilesDir(), "recording-" + id + ".pcm");
+            file = old.exists() ? old : new File(context.getNoBackupFilesDir(), "recording-" + id + ManualSpool.EXTENSION);
+        } else file = meetingFile(context, owner, id);
         lock = context.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LingJi:recording");
         lock.setReferenceCounted(false);
     }
@@ -85,6 +124,11 @@ final class NativeMicrophone {
             throw new IOException("Unsafe meeting target");
         }
         if (stagedHeader != null) throw new IOException("Meeting already prepared");
+        prepareHeader();
+    }
+
+    private void prepareHeader() throws IOException {
+        sweepUnpublishedHeaders(file.getParentFile());
         cipher = MeetingCipher.create(file);
         // Sync only the wrapped key here, before taking either service lock.
         // A crash before publication leaves no discoverable recording.
@@ -108,14 +152,22 @@ final class NativeMicrophone {
     String restore() {
         long length = MeetingCipher.length(file);
         if (!file.exists() || MeetingCipher.incompleteHeader(file)) return "missing";
-        if (!file.isFile() || !file.canRead() || length > WAV_LIMIT + 1) return "error";
-        if (file.getName().endsWith(MeetingCipher.EXTENSION)) {
-            try { cipher = MeetingCipher.restore(file); }
+        if (!file.isFile() || !file.canRead()) return "error";
+        boolean isManual = file.getName().endsWith(ManualSpool.EXTENSION);
+        if (isManual || file.getName().endsWith(MeetingCipher.EXTENSION)) {
+            try {
+                cipher = MeetingCipher.restore(file);
+                if (isManual) {
+                    manual = new ManualSpool(cipher);
+                    length = manual.restore(file);
+                    failed = manual.partial;
+                } else failed = MeetingCipher.partial(file);
+            } catch (MeetingCipher.InvalidHeader failure) { return "damaged"; }
             catch (IOException failure) { return "locked"; }
-            failed = MeetingCipher.partial(file);
         }
+        if (length > WAV_LIMIT + 1) return "error";
         available = length & ~1L; // A torn last sample does not invalidate the whole recording.
-        done = ready = true;
+        ownsFile = done = ready = true;
         return status();
     }
 
@@ -147,29 +199,66 @@ final class NativeMicrophone {
     }
 
     // Keep periodic fsync off the audio callback. At most one sync can be in flight.
-    private static final class Checkpoints implements AutoCloseable {
-        private final FileOutputStream output;
+    static final class Checkpoints implements AutoCloseable {
+        interface Sync { void run() throws IOException; }
+        private final Sync sync;
         private CompletableFuture<Void> pending = CompletableFuture.completedFuture(null);
         private long synced;
-        Checkpoints(FileOutputStream output) { this.output = output; }
+        Checkpoints(FileOutputStream output) { this(() -> output.getFD().sync()); }
+        Checkpoints(Sync sync) { this.sync = sync; }
 
-        void update(long length) {
+        private void awaitSync() throws IOException {
+            try { pending.join(); }
+            catch (java.util.concurrent.CompletionException failure) {
+                throw new IOException("Recording checkpoint failed", failure.getCause());
+            }
+        }
+
+        void update(long length) throws IOException {
             if (length - synced < 1_048_576 || !pending.isDone()) return;
-            pending.join();
+            awaitSync();
             pending = CompletableFuture.runAsync(() -> {
-                try { output.getFD().sync(); }
+                try { sync.run(); }
                 catch (IOException failure) { throw new java.util.concurrent.CompletionException(failure); }
             });
             synced = length;
         }
 
         void flush() throws IOException {
-            pending.join();
-            output.getFD().sync();
+            IOException prior = null;
+            try { awaitSync(); } catch (IOException failure) { prior = failure; }
+            try { sync.run(); }
+            catch (IOException failure) {
+                if (prior == null) throw failure;
+                prior.addSuppressed(failure);
+            }
+            if (prior != null) throw prior;
         }
 
         @Override public void close() throws IOException { flush(); }
     }
+
+    private FileOutputStream publishHeader() throws IOException {
+        FileOutputStream opened = null;
+        try {
+            opened = new FileOutputStream(stagedHeader, true);
+            if (opened.getChannel().size() != cipher.header.length) throw new IOException("Incomplete meeting header");
+            // A same-directory move uses rename on Android. Serialize the
+            // no-replace check across all writers in this app process.
+            synchronized (NativeMicrophone.class) {
+                Files.move(stagedHeader.toPath(), file.toPath());
+                ownsFile = true;
+            }
+            stagedHeader = null;
+            return opened;
+        } catch (IOException | RuntimeException failure) {
+            if (opened != null) try { opened.close(); } catch (IOException ignored) {}
+            throw failure;
+        } finally {
+            discardHeader();
+        }
+    }
+
 
     // A meeting already owns its AudioRecord. Publish only complete writes to
     // the same offset-based reader used by manual recordings.
@@ -181,24 +270,8 @@ final class NativeMicrophone {
             if (cipher == null) prepareMeeting();
             if (wroteMeeting || ready || done || stagedHeader == null) throw new IOException("Recording already exists");
             wroteMeeting = true;
-            FileOutputStream opened = null;
-            try {
-                opened = new FileOutputStream(stagedHeader, true);
-                if (opened.getChannel().size() != cipher.header.length) throw new IOException("Incomplete meeting header");
-                // A same-directory move uses rename on Android. Serialize the
-                // no-replace check across all writers in this app process.
-                synchronized (NativeMicrophone.class) {
-                    Files.move(stagedHeader.toPath(), file.toPath());
-                }
-                stagedHeader = null;
-                output = opened;
-                checkpoints = new Checkpoints(output);
-            } catch (IOException failure) {
-                if (opened != null) try { opened.close(); } catch (IOException ignored) {}
-                throw failure;
-            } finally {
-                discardHeader();
-            }
+            output = publishHeader();
+            checkpoints = new Checkpoints(output);
         }
 
         void append(byte[] pcm) throws IOException {
@@ -211,6 +284,7 @@ final class NativeMicrophone {
             }
             level = Math.sqrt((double)energy * 2 / pcm.length) / 32768;
             available += pcm.length;
+            if (!ready) syncDirectory(file.getParentFile());
             ready = true;
             checkpoints.update(available);
         }
@@ -223,9 +297,12 @@ final class NativeMicrophone {
         @Override public void close() throws IOException {
             try (FileOutputStream stream = output) {
                 checkpoints.close();
+            } catch (IOException error) {
+                failed = true;
+                throw error;
             } finally {
                 available = MeetingCipher.length(file);
-                failed = MeetingCipher.partial(file);
+                failed |= MeetingCipher.partial(file);
                 ready = done = true;
             }
         }
@@ -237,13 +314,16 @@ final class NativeMicrophone {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
             lock.acquire();
-            if (!file.createNewFile()) throw new IOException("Recording already exists");
+            if (file.exists() || !file.getName().endsWith(ManualSpool.EXTENSION)) throw new IOException("Recording already exists");
+            prepareHeader();
+            manual = new ManualSpool(cipher);
         } catch (IOException | RuntimeException failure) {
             failed = done = true;
             if (lock.isHeld()) lock.release();
             return;
         }
-        try (FileOutputStream output = new FileOutputStream(file); Checkpoints checkpoint = new Checkpoints(output)) {
+        try (FileOutputStream output = publishHeader(); Checkpoints checkpoint = new Checkpoints(output)) {
+            syncDirectory(file.getParentFile());
             recorder = openMicrophone(manager);
             if (NoiseSuppressor.isAvailable()) {
                 try {
@@ -266,12 +346,12 @@ final class NativeMicrophone {
                     previous = filtered = right = level = 0;
                     silenced = false;
                     checkpoint.flush();
-                    synchronized (this) {
-                        if (lock.isHeld()) lock.release();
-                        while (paused && !ending) wait();
-                        if (ending) break;
-                        lock.acquire();
+                    if (lock.isHeld()) lock.release();
+                    synchronized (pauseMonitor) {
+                        while (paused && !ending) pauseMonitor.wait();
                     }
+                    if (ending) break;
+                    lock.acquire();
                     recorder.startRecording();
                     if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Cannot resume microphone");
                 }
@@ -306,7 +386,7 @@ final class NativeMicrophone {
                     pcm[i * 2 + 1] = (byte)(value >> 8);
                     energy += (long)value * value;
                 }
-                output.write(pcm, 0, frames * 2);
+                manual.append(output, pcm, frames * 2);
                 level = frames == 0 ? 0 : Math.sqrt((double)energy / frames) / 32768;
                 available += frames * 2;
                 checkpoint.update(available);
@@ -325,12 +405,14 @@ final class NativeMicrophone {
         return ready ? "status:" + available + ":" + level + (silenced ? ":silenced" : ":active") : "status:starting";
     }
 
-    synchronized String read(long offset) {
+    String read(long offset) { return read(offset, false); }
+
+    synchronized String read(long offset, boolean batch) {
         if (retired) return "error";
         boolean complete = done;
         long length = available;
         if (offset < 0 || offset > length || offset % 2 != 0) return "error";
-        int size = (int)Math.min(length - offset, RATE * 2);
+        int size = (int)Math.min(length - offset, RATE * 2 * (batch && complete ? 8 : 1));
         if (!complete && size != RATE * 2) return ready ? "wait" : "starting";
         if (size == 0) {
             readToEnd = true;
@@ -339,7 +421,8 @@ final class NativeMicrophone {
         byte[] bytes = new byte[size];
         try {
             if (reader == null) reader = new RandomAccessFile(file, "r");
-            if (cipher != null) cipher.read(reader, offset, bytes);
+            if (manual != null) manual.read(reader, offset, bytes);
+            else if (cipher != null) cipher.read(reader, offset, bytes);
             else {
                 reader.seek(offset);
                 reader.readFully(bytes);
@@ -350,15 +433,15 @@ final class NativeMicrophone {
         } finally { java.util.Arrays.fill(bytes, (byte)0); }
     }
 
-    synchronized void pause(boolean value) {
+    void pause(boolean value) {
         paused = value;
-        notifyAll();
+        synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
     }
 
-    synchronized void stop() {
+    void stop() {
         // The audio thread owns all JNI calls. A read covers at most one block.
         ending = true;
-        notifyAll();
+        synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
     }
 
     synchronized void closeReader() {
@@ -374,6 +457,7 @@ final class NativeMicrophone {
 
     synchronized boolean release() {
         if (!done) return false;
+        if (!ownsFile) return !file.exists();
         // Android permits unlinking an open file. If cleanup fails the user
         // must still be able to reattach and read it in this process.
         if (file.exists() && !file.delete()) return false;

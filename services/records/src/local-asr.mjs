@@ -16,10 +16,11 @@ const worker = fileURLToPath(new URL('./local-asr-worker.mjs', import.meta.url))
 const clients = new Map();
 const capabilityCache = new Map();
 function localModels(config) {
-  if (!localAsrConfigured(config)) return {};
+  if (!config.LINGJI_LOCAL_ASR_DIR) return {};
   const path = join(config.LINGJI_LOCAL_ASR_DIR, 'manifest.json');
   try {
-    const version = statSync(path).mtimeMs, cached = capabilityCache.get(path);
+    const stat = statSync(path);
+    const version = stat.ino + ':' + stat.size + ':' + stat.mtimeMs, cached = capabilityCache.get(path);
     if (cached?.version === version) return cached.models;
     const manifest = JSON.parse(readFileSync(path, 'utf8'));
     const models = { streaming: manifest.streamingModel?.model, speakers: manifest.speakerModels?.model };
@@ -152,9 +153,22 @@ export class LocalAsrClient {
     finally { this.#starting = undefined; }
   }
   transcribe(bytes, { metadata = false, context, diarize = false, embedding = false } = {}) {
-    requireThat(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 960000 && bytes.length % 2 === 0, 'invalid_funasr_audio', 422);
+    const fragmented = Array.isArray(bytes);
+    if (fragmented) requireThat(context && this.model === LOCAL_STREAMING_ASR_MODEL && bytes.length <= 128
+      && bytes.every(part => Buffer.isBuffer(part) && part.length > 0 && part.length % 2 === 0), 'invalid_funasr_audio', 422);
+    const length = fragmented ? bytes.reduce((n, part) => n + part.length, 0) : Buffer.isBuffer(bytes) ? bytes.length : 0;
+    requireThat(length > 0 && length <= 960000 && length % 2 === 0, 'invalid_funasr_audio', 422);
+    // Existing online streams usually need just the last packet. Materialize
+    // the entire window only on first use or a decoder reset.
+    function tail(start) {
+      if (!fragmented) return bytes.subarray(start);
+      let i = 0;
+      while (start >= bytes[i].length) start -= bytes[i++].length;
+      const first = bytes[i].subarray(start);
+      return i === bytes.length - 1 ? first : Buffer.concat([first, ...bytes.slice(i + 1)]);
+    }
     requireThat(typeof diarize === 'boolean' && typeof embedding === 'boolean' && !(diarize && embedding), 'invalid_local_asr_audio', 422);
-    if (context) requireThat(typeof context.key === 'string' && context.key.length > 0 && context.key.length <= 200 && Number.isSafeInteger(context.sampleOffset) && context.sampleOffset >= 0 && Number.isSafeInteger(context.sampleOffset + bytes.length / 2) && typeof context.final === 'boolean', 'invalid_local_asr_audio', 422);
+    if (context) requireThat(typeof context.key === 'string' && context.key.length > 0 && context.key.length <= 200 && Number.isSafeInteger(context.sampleOffset) && context.sampleOffset >= 0 && Number.isSafeInteger(context.sampleOffset + length / 2) && typeof context.final === 'boolean', 'invalid_local_asr_audio', 422);
     if (this.#stopped) return Promise.reject(failure('local_asr_shutdown'));
     clearTimeout(this.#idle); this.#queued++;
     const result = this.#queue.then(async () => {
@@ -162,14 +176,14 @@ export class LocalAsrClient {
       if (this.#stopped) throw failure('local_asr_shutdown');
       const online = context && this.model === LOCAL_STREAMING_ASR_MODEL;
       const previous = online && this.#streams.get(context.key);
-      const end = online && context.sampleOffset + bytes.length / 2;
+      const end = online && context.sampleOffset + length / 2;
       const send = (pcm, requestContext) => new Promise((resolveRequest, rejectRequest) => {
         const id = ++this.#sequence;
         const timer = setTimeout(() => {
           if (this.#child === child) this.#child = undefined;
           stopWorker(child); this.#pending.delete(id); rejectRequest(failure('local_asr_timeout'));
         }, this.timeoutMs); timer.unref();
-        this.#pending.set(id, { resolve: resolveRequest, reject: rejectRequest, timer, diarize, embedding, durationMs: bytes.length / 32, ...(context ? { context: { sampleOffset: context.sampleOffset, endSample: context.sampleOffset + bytes.length / 2 } } : {}) });
+        this.#pending.set(id, { resolve: resolveRequest, reject: rejectRequest, timer, diarize, embedding, durationMs: length / 32, ...(context ? { context: { sampleOffset: context.sampleOffset, endSample: context.sampleOffset + length / 2 } } : {}) });
         child.stdin.write(JSON.stringify({ id, pcm: pcm.toString('base64'), ...(diarize ? { diarize: true } : {}), ...(embedding ? { embedding: true } : {}),...(requestContext?{context:requestContext}:{}) }) + '\n', error => {
           if (error) { clearTimeout(timer); this.#pending.delete(id); rejectRequest(failure('local_asr_unavailable')); }
         });
@@ -180,12 +194,12 @@ export class LocalAsrClient {
       let value;
       if (previous && previous.start === context.sampleOffset && previous.end < end) {
         try {
-          value = await send(bytes.subarray((previous.end - context.sampleOffset) * 2), { ...interval, appendOffset: previous.end });
+          value = await send(tail((previous.end - context.sampleOffset) * 2), { ...interval, appendOffset: previous.end });
         } catch (error) {
           if (error.code !== 'local_asr_stream_reset' || this.#child !== child) throw error;
         }
       }
-      value ??= await send(bytes, interval);
+      value ??= await send(tail(0), interval);
       if (!context.final && this.#child === child) {
         if (this.#streams.size >= 32) this.#streams.delete(this.#streams.keys().next().value);
         this.#streams.set(context.key, { start: context.sampleOffset, end });

@@ -95,7 +95,16 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
     }
   }
   const [changeRate]=useState(()=>(next:string)=>{const value=Number(next);transport.setRate(value);setRate(value);paint();});
-  const [scrub] = useState(() => new PlaybackScrub(transport, position=>{progressClock.reset(position,nowMs());paint(position);setTime(position);}));
+  const drag = useRef<{input:HTMLInputElement; left:number; width:number} | null>(null);
+  const [scrub] = useState(() => new PlaybackScrub(transport, position=>{
+    progressClock.reset(position,nowMs());
+    paint(position);
+    const input = drag.current?.input;
+    if (input) {
+      input.value = String(position);
+      input.setAttribute?.('aria-valuetext', `${clock(position)}，共 ${clock(transport.duration)}`);
+    } else setTime(position);
+  }));
 
   useEffect(() => () => { operation.current++; scrub.finish(false, false); transport.pause(); }, [transport, scrub]);
 
@@ -152,14 +161,15 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
   const pause = () => { operation.current++; transport.pause(); setStarting(false); sync(); };
   const beginScrub = () => { operation.current++; setStarting(false); scrub.begin(); setScrubbing(scrub.active); sync(); };
   const finishScrub = (commit = true) => {
+    drag.current = null;
     const resume=scrub.finish(commit);
     setScrubbing(false);
     if (resume) void run(() => transport.play());
     else sync();
   };
   const previewPointer = (event: ReactPointerEvent<HTMLInputElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    scrub.move(waveformSeekTime(event.clientX, rect.left, rect.width, duration)); sync();
+    const bounds = drag.current;
+    if (bounds) scrub.move(waveformSeekTime(event.clientX, bounds.left, bounds.width, duration));
   };
 
   const request=dock?.seek;
@@ -192,9 +202,12 @@ function PlaybackControls({ dock, sources, durationMs = 0, onError }: Props) {
         {peaks.length > 0 ? <SavedWaveform peaks={peaks} reveal={reveal} compact={Boolean(dock && !dock.expanded)}/> : <span className="player-wave-status" role="status">{waveState === 'error' ? '波形暂不可用，仍可定位播放' : '正在读取录音波形…'}</span>}
         <span className="player-wave-progress" aria-hidden="true"><span className="player-wave-cursor" ref={cursor}/></span>
         <span className="player-wave-position" ref={positionLabel} aria-hidden="true"><span>00:00</span></span>
-    <input className="player-seek" type="range" min={0} max={duration || 1} step="any" value={Math.min(time, duration || 0)} disabled={!duration}
+    <input className="player-seek" type="range" min={0} max={duration || 1} step="any" value={drag.current ? Number(drag.current.input.value) : Math.min(time, duration || 0)} disabled={!duration}
       aria-label="录音进度" aria-valuetext={duration ? `${clock(time)}，共 ${clock(duration)}` : '正在读取录音时长'}
-      onPointerDown={event => { if (!event.isPrimary || event.button !== 0) return; event.preventDefault(); event.currentTarget.focus({preventScroll:true}); event.currentTarget.setPointerCapture(event.pointerId); beginScrub(); previewPointer(event); }}
+      onPointerDown={event => { if (!event.isPrimary || event.button !== 0) return; event.preventDefault(); event.currentTarget.focus({preventScroll:true}); event.currentTarget.setPointerCapture(event.pointerId);
+        const {left, width} = event.currentTarget.getBoundingClientRect();
+        drag.current = {input:event.currentTarget,left,width};
+        beginScrub(); previewPointer(event); }}
         onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) previewPointer(event); }}
       onChange={event => { const immediate = !scrub.active; if (immediate) beginScrub(); scrub.move(Number(event.currentTarget.value)); if (immediate) finishScrub(); }}
       onPointerUp={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; previewPointer(event); finishScrub(); event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => finishScrub(false)} onLostPointerCapture={() => finishScrub(false)}

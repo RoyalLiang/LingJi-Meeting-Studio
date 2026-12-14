@@ -40,3 +40,17 @@ test('a waiting task cannot continue with changed model prices or output limits'
  for(let i=0;i<200;i++){state=await agent.get('owner',task.id);if(state.status==='failed')break;await new Promise(resolve=>setTimeout(resolve,5));}
  assert.equal(state.error,'agent_model_changed');assert.equal(calls,2,'new expensive model configuration is blocked before provider invocation');
 });
+
+test('admission probe failure rejects pending callers and cannot reserve a phantom capacity slot',async t=>{
+  const probe=Promise.withResolvers();
+  const repo={recordingActive:()=>probe.promise};
+  const kernel=meetingTasks(repo,{maxConcurrent:1});
+  t.after(()=>kernel.close());
+  const first=kernel.capacity('owner');
+  probe.reject(Error('probe temporarily unavailable'));
+  await assert.rejects(first,/probe temporarily unavailable/);
+  assert.deepEqual(kernel.resources(),{queued:0,active:0,handles:0});
+  repo.recordingActive=async()=>false;
+  const release=await kernel.capacity('owner');release();
+  assert.equal(kernel.resources().active,0);
+});

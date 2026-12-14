@@ -20,7 +20,7 @@ export function encodeStorage(input) {
 // processed outside those transactions and can use the libuv worker pool.
 export async function encodeAudioStorage(bytes, digest) {
   if (bytes.length < 1024 || bytes.length > maxBytes) return { bytes, compressed: false };
-  return packaged(bytes, await compress(bytes, { level: 1 }), digest);
+  return packaged(bytes, await compress(bytes, { level: 3 }), digest);
 }
 
 function packaged(bytes, compressed, digest) {
@@ -58,9 +58,11 @@ export function decodeStorage(input, expectedHash) {
 
 export async function decodeAudioStorage(bytes, expectedHash) {
   const size = declaredSize(bytes);
-  if (size) {
+  // The object key authenticates the advertised digest before allocating
+  // an output buffer. A raw PCM collision must not inflate arbitrary data.
+  if (size && (!expectedHash || bytes.toString('hex', 9, headerBytes) === expectedHash)) {
     try {
-      const decoded = await decompress(bytes.subarray(headerBytes), { maxOutputLength: Math.min(size, 1_048_576) });
+      const decoded = await decompress(bytes.subarray(headerBytes), { maxOutputLength: size });
       if (validDecoded(bytes, decoded, size, expectedHash)) return decoded;
     } catch { /* Never reject raw PCM only because the first bytes spell LJZ1. */ }
   }

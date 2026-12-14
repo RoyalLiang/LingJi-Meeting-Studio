@@ -153,7 +153,7 @@ export async function createRepository(options = {}) {
     db.prepare('INSERT INTO record_list_projection(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE record_list_projection.data<>excluded.data').run(value.id,JSON.stringify(projection.list));
     const searchChanged = !previousSearch || previousSearch.search !== projection.list.search
       || Boolean(previousSearch.deleted) !== Boolean(value.deleted);
-    if (searchChanged) recordSearch.writeSqlite(value.id,projection.list.search,value.deleted);
+    if (searchChanged) recordSearch.writeSqlite(value.id,projection.list.search,value.deleted,previousSearch?.deleted ? undefined : previousSearch?.search);
     if(value.deleted)db.prepare('DELETE FROM record_search WHERE rowid=?').run(previousSearch?.rowid??-1);
     else if(searchChanged)db.prepare('INSERT OR REPLACE INTO record_search(rowid,search) VALUES((SELECT rowid FROM record_list_projection WHERE id=?),?)').run(value.id,projection.list.search);
     db.prepare('INSERT INTO record_feed_meta(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(value.id,JSON.stringify(projection.meta));
@@ -346,13 +346,22 @@ export async function createRepository(options = {}) {
         return values;
       } catch(error) { if(ownsRead)db.exec('ROLLBACK');throw error; }
     },
-    async *recoveryRecords() {
+    async *recoveryRecords({ failedFunasrOnly = false } = {}) {
       // Walk a stable primary-key cursor. Never hold a read transaction while repairing a record.
       let after = '';
       for (;;) {
         const rows = pool
-          ? (await pool.query("SELECT id FROM record_aggregates WHERE data->>'kind'='record' AND id>$1 ORDER BY id LIMIT 32",[after])).rows
-          : db.prepare("SELECT id FROM aggregates WHERE json_extract(data,'$.kind')='record' AND id>? ORDER BY id LIMIT 32").all(after);
+          ? (await pool.query(`SELECT id FROM record_aggregates WHERE data->>'kind'='record' AND id>$1
+            AND data->>'deleted' IS DISTINCT FROM 'true'
+            ${failedFunasrOnly ? `AND (jsonb_typeof(data->'sources') IS DISTINCT FROM 'array'
+              OR data->'sources' @> '[{"asr":{"provider":"funasr","state":"failed"}}]'::jsonb)` : ''}
+            ORDER BY id LIMIT 32`,[after])).rows
+          : db.prepare(`SELECT id FROM aggregates WHERE json_extract(data,'$.kind')='record' AND id>?
+            AND json_extract(data,'$.deleted') IS NOT 1
+            ${failedFunasrOnly ? `AND (json_type(data,'$.sources') IS NOT 'array'
+              OR EXISTS(SELECT 1 FROM json_each(aggregates.data,'$.sources') s WHERE json_extract(s.value,'$.asr.provider')='funasr'
+                AND json_extract(s.value,'$.asr.state')='failed'))` : ''}
+            ORDER BY id LIMIT 32`).all(after);
         if (!rows.length) break;
         for (const {id} of rows) {
           after=id;
@@ -368,10 +377,15 @@ export async function createRepository(options = {}) {
       else db.prepare("DELETE FROM aggregates WHERE id>=? AND id<? AND json_extract(data,'$.recordId')=? AND json_extract(data,'$.kind') IN ('meeting-screenshots','meeting-screenshot-frame')").run(id,id+';',recordId);
     },
     async listAnalysisInputs(owner) {
+      // The feed contains segment metadata unrelated to directory analysis.
+      // Keep the original row for legacy records until they have a projection.
+      const fields=pool
+        ? "CASE WHEN jsonb_typeof(data->'analysisInput')='object' THEN jsonb_build_object('id',id,'deleted',data->'deleted','deleteAt',data->'deleteAt','analysisInput',data->'analysisInput') ELSE data END AS data"
+        : "CASE WHEN json_type(data,'$.analysisInput')='object' THEN json_object('id',id,'deleted',json_extract(data,'$.deleted'),'deleteAt',json_extract(data,'$.deleteAt'),'analysisInput',json_extract(data,'$.analysisInput')) ELSE data END AS data";
       const rows = owner === undefined
-        ? pool ? (await pool.query('SELECT data FROM record_feed_meta')).rows : db.prepare('SELECT data FROM record_feed_meta').all()
-        : pool ? (await pool.query("SELECT data FROM record_feed_meta WHERE data->>'owner'=$1",[owner])).rows
-          : db.prepare("SELECT data FROM record_feed_meta WHERE json_extract(data,'$.owner')=?").all(owner);
+        ? pool ? (await pool.query(`SELECT ${fields} FROM record_feed_meta`)).rows : db.prepare(`SELECT ${fields} FROM record_feed_meta`).all()
+        : pool ? (await pool.query(`SELECT ${fields} FROM record_feed_meta WHERE data->>'owner'=$1`,[owner])).rows
+          : db.prepare(`SELECT ${fields} FROM record_feed_meta WHERE json_extract(data,'$.owner')=?`).all(owner);
       const inputs = [], present = new Set();
       for (const row of rows) {
         const meta = decode(row); present.add(meta.id);

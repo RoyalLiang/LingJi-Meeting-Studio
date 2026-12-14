@@ -89,12 +89,18 @@ export async function purgeLearningRecord(repo,record) {
   const local=learningWorkspace(repo,record.id);
   if(await safeDir(join(repo.root,"learning"))&&await safeDir(local)){
     // Only the generated single-meeting preparation workspace may be discarded.
-    // Retain any checkpoint or unrecognized nested folder for manual review.
+    // Retain weights and unknown files. Only recognized reports may be
+    // removed from an ordinary checkpoint directory in this single meeting.
+    const reports=/^(?:base|adapter)-(?:scores|predictions\.report)\.json$/;
     const removePrepared=async dir=>{
       for(const entry of await readdir(dir,{withFileTypes:true})){
         const path=join(dir,entry.name);
         if(entry.isDirectory()&&/^(?:rounds|r\d{3,6}|intake-r\d{3,6}|asr-r\d{3,6}|prelabel|dataset)$/.test(entry.name))await removePrepared(path);
-        else if(entry.isFile()&&/^(?:(?:manifest|records|registry|round-report|round|runtime-manifest|split-map|split-r\d{3,6})\.json|(?:adapter-predictions|annotation-results|asr-candidates|base-predictions|candidates|review-history|reviews-input|reviews|teacher|cases|train|dev|test|weak-test|review|label-audit|effective-reviews|asr-supervision)\.jsonl|bridge\.log)$/.test(entry.name))await rm(path,{force:true});
+        else if(entry.isDirectory()&&entry.name==="checkpoint"){
+          for(const file of await readdir(path,{withFileTypes:true}))
+            if(file.isFile()&&/^lora-(?:training|reload)-report\.json$/.test(file.name))await rm(join(path,file.name),{force:true});
+        }
+        else if(entry.isFile()&&(reports.test(entry.name)||/^(?:(?:manifest|records|registry|round-report|round|runtime-manifest|split-map|split-r\d{3,6})\.json|(?:adapter-predictions|annotation-results|asr-candidates|base-predictions|candidates|review-history|reviews-input|reviews|teacher|cases|train|dev|test|weak-test|review|label-audit|effective-reviews|asr-supervision)\.jsonl|(?:worker-)?bridge\.log)$/.test(entry.name)))await rm(path,{force:true});
       }
     };
     await removePrepared(local);
@@ -329,6 +335,7 @@ export async function trainingCorpus(repo, owner) {
     asr = [],
     registry = {},
     reviews = [];
+  let unavailableMeetings=0;
   const cache = new Map();
   const loaded = async (workspace, round) => {
     const key = workspace + "/" + round;
@@ -359,15 +366,6 @@ export async function trainingCorpus(repo, owner) {
           round: record.learning.history.at(-1)?.round,
         };
     if (!location.round) continue;
-    const data = await loaded(location.workspace, location.round),
-      dir = roundDirectory(location.workspace, location.round);
-    const snapshot = await readJson(join(dir, "records.json"));
-    const original = snapshot.records.find((value) => value.id === record.id);
-    if (!original) continue;
-    const candidates = await readLines(
-      join(dir, "dataset/asr-candidates.jsonl"),
-    );
-    const feedback = new Map();
     const locations = [
       ...(record.learning.history || [])
         .filter((entry) => entry.fingerprint === record.learning.fingerprint)
@@ -388,8 +386,31 @@ export async function trainingCorpus(repo, owner) {
           round: entry.round,
         })),
     ];
-    for (const source of locations)
-      for (const row of (await loaded(source.workspace, source.round)).cases) {
+    // Treat a broken meeting as unavailable, never substitute an older
+    // approval. The surviving source set is bound to the new plan hash.
+    let data,original,candidates,history;
+    try {
+      data=await loaded(location.workspace,location.round);
+      const dir=roundDirectory(location.workspace,location.round);
+      const snapshot=await readJson(join(dir,"records.json"));
+      original=snapshot.records.find(value=>value.id===record.id);
+      candidates=await readLines(join(dir,"dataset/asr-candidates.jsonl"));
+      history=[];
+      for(const source of locations)history.push(await loaded(source.workspace,source.round));
+    } catch (error) {
+      if(error.code!=="ENOENT"&&!(error instanceof SyntaxError)&&!(error instanceof TypeError))throw error;
+      unavailableMeetings++;
+      continue;
+    }
+    if(!original||candidates.some(row=>typeof row?.recordId!=="string")||
+      history.some(batch=>batch.cases.some(row=>!row?.source?.recordId||typeof row.sample_id!=="string"||
+        typeof row.input_hash!=="string"||(row.reviewer!=null&&typeof row.reviewer!=="string")))){
+      unavailableMeetings++;
+      continue;
+    }
+    const feedback = new Map();
+    for (const batch of history)
+      for (const row of batch.cases) {
         if (row.source.recordId !== record.id || !row.reviewer || !row.target)
           continue;
         const key = row.sample_id + ":" + row.input_hash;
@@ -458,6 +479,7 @@ export async function trainingCorpus(repo, owner) {
     });
   }
   const plan = trainingPlan(cases);
+  if(unavailableMeetings)plan.unavailableMeetings=unavailableMeetings;
   plan.planHash = hash({
     labels: plan.labels,
     sources,

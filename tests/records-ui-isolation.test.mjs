@@ -123,10 +123,10 @@ test('browser screenshots compare only thumbnails, retry throttled frames and re
   const track={readyState:'live',muted:false,getSettings:()=>({displaySurface:'window'}),addEventListener(){},stop(){stopped=true;}};
   const stream={getVideoTracks:()=>[track],getTracks:()=>[track]};
   const video={videoWidth:1920,videoHeight:1080,readyState:4,play:async()=>{},pause(){this.paused=true;}};
-  let pixels=3;
+  let pixels=3,bytes=10,encodes=0;
   const document={createElement:name=>name==='video'?video:{
     getContext:(_kind,opts)=>({getImageData:()=>({data:Uint8ClampedArray.of(pixels,pixels,pixels,255)}),drawImage(){if(!opts)drawCount++;}}),
-    toBlob:done=>done({size:10})
+    toBlob:done=>{encodes++;done({size:bytes});}
   }};
   const {useMeetingScreenshots}=await component('audio/meeting-screenshots.ts',{
     react:{useEffect:f=>f(),useState:value=>[value,next=>{if(typeof next==='string')issue=next;}],useCallback:f=>f,useRef:current=>({current})},
@@ -139,9 +139,12 @@ test('browser screenshots compare only thumbnails, retry throttled frames and re
     AbortController,DOMException,window:{setTimeout,clearTimeout,setInterval:f=>{capture=f;},clearInterval(){}}});
   const screen=useMeetingScreenshots('m','s',true);
   const tick=()=>new Promise(resolve=>setImmediate(resolve));
-  await screen.start();await tick();assert.equal(uploads,1);
-  now=4500;capture();await tick();assert.equal(uploads,2,'throttled frame must retry');
-  now=21000;capture();await tick();assert.equal(drawCount,2,'unchanged thumbnail skips the full-resolution canvas');
+  bytes=300000;await screen.start();await tick();assert.equal(encodes,2);
+  now+=4500;capture();await tick();assert.equal(encodes,2,'unchanged oversized thumbnail skips repeat encoding');
+  assert.equal(uploads,0);assert.match(issue,/过大/);
+  bytes=10;pixels=50;now+=4500;capture();await tick();assert.equal(uploads,1);
+  now+=4500;capture();await tick();assert.equal(uploads,2,'throttled frame must retry');
+  now+=16000;capture();await tick();assert.equal(drawCount,3,'unchanged thumbnail skips the full-resolution canvas');
   pixels=90;capture();await tick();assert.equal(uploads,3);
   await screen.stop();assert.ok(signal.aborted);assert.ok(video.paused);assert.equal(video.srcObject,null);assert.ok(stopped);assert.equal(issue,'');
 });

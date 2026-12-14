@@ -138,3 +138,19 @@ test('independent model fact writers merge observations without stale reads',asy
  await Promise.all([{contextLimit:16000},{contextLimit:32000},{reasoningUnsupported:true}].map(value=>promisify(execFile)(process.execPath,['--input-type=module','-e',script,root,JSON.stringify(value)])));
  const facts=await readModelFacts(root,config);assert.equal(facts.contextLimit,16000);assert.equal(facts.reasoningUnsupported,true);
 });
+
+test('optional model discovery tolerates cache lock contention without replacing observed limits',async t=>{
+ const {mkdtemp,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const {DatabaseSync}=await import('node:sqlite');
+ const {readModelFacts,discoverModelFacts,observeModelFacts}=await import('../services/records/src/model-facts.mjs');
+ const root=await mkdtemp(join(tmpdir(),'lingji-model-conflict-'));
+ const original=globalThis.fetch,config={...env,LLM_API_URL:'https://gateway.example/v1'};
+ const db=new DatabaseSync(join(root,'model-facts.json.lock.sqlite'));
+ t.after(async()=>{db.close();globalThis.fetch=original;await rm(root,{recursive:true,force:true});});
+ await observeModelFacts(root,config,{contextLimit:16384});
+ db.exec('BEGIN IMMEDIATE');
+ globalThis.fetch=async()=>Response.json({data:[{id:'fixture',context_length:131072}]});
+ await discoverModelFacts(root,config);
+ const facts=await readModelFacts(root,config);
+ assert.equal(facts.contextLimit,16384);assert.equal(facts.checkedAt,undefined);
+});

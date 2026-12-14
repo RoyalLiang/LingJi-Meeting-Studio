@@ -18,6 +18,13 @@ const publicLink = value => ({ id: value.id, requestId: value.requestId, fingerp
 } : {}), url: value.expires && activeShare(value) && !value.cancellationPending ? `${value.origin}/s/${value.token}#${value.key}` : undefined });
 export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https://rookiecode.com' } = {}) {
   const working = new Map();
+  // Reserve the lane before the first await, including for DELETE. A failed
+  // upload may have committed remotely, so cancellation must still run.
+  function serialize(id, operation) {
+    const next = (working.get(id) ?? Promise.resolve()).then(operation, operation);
+    working.set(id, next);
+    return next.finally(() => { if (working.get(id) === next) working.delete(id); });
+  }
   let secretStore;
   async function secrets() {
     return (secretStore ??= createSecretStore(repo.root).catch(error => { secretStore = undefined; throw error; }));
@@ -49,10 +56,6 @@ export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https:
     catch (error) {
       if (error.code === 'encrypted_share_check_required') {
         await repo.change(value.id, current => { if (!current.revoked) current.needsCheck = true; });
-      } else if (method === 'DELETE' && value.needsCheck && !value.expires && error.code === 'encrypted_share_limit') {
-        // A previous challenge may still be marked locally when the relay
-        // has already accepted its proof and now rejects the tombstone.
-        await repo.change(value.id, cancelPendingUpload);
       }
       throw error;
     }
@@ -70,8 +73,7 @@ export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https:
       requireThat(['minutes', 'full'].includes(input.scope) && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.requestId), 'invalid_share_scope', 400);
       const id = `encrypted-share:${input.requestId}`;
       requireThat(typeof input.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(input.fingerprint), 'share_content_changed', 409);
-      if (working.has(id)) { await working.get(id); const value = await owned(owner, record.id, id); requireThat(value.scope === input.scope && value.fingerprint === input.fingerprint, 'share_content_changed', 409); return publicLink(value); }
-      const upload = (async () => {
+      return serialize(id, async () => {
         let value = await repo.get(id);
         if (value) { value = await owned(owner, record.id, id); requireThat(value.scope === input.scope && value.fingerprint === input.fingerprint, 'share_content_changed', 409); }
         else {
@@ -109,19 +111,18 @@ export function createEncryptedSharing(repo, { fetcher = fetch, origin = 'https:
         requireThat(result.path === `/s/${value.token}` && typeof result.id === 'string' && Number.isFinite(result.expires) && result.expires > Date.now() && result.expires <= Date.now() + 86460000, 'encrypted_share_unavailable', 503);
         const saved = await repo.change(id, current => { delete current.needsCheck; current.expires = result.expires; current.remoteId = result.id; delete current.envelope; });
         return publicLink({ ...saved, key: value.key });
-      })();
-      working.set(id, upload);
-      try { return await upload; } finally { if (working.get(id) === upload) working.delete(id); }
+      });
     },
-    async revoke(owner, recordId, id) {
-      if (working.has(id)) await working.get(id).catch(() => {}); // An upload failure can still mean the relay committed.
-      const value = await owned(owner, recordId, id);
-      if (value.revoked) return { revoked: true };
-      if (!value.expires && !value.needsCheck) await repo.change(id, cancelPendingUpload);
-      const result = await publishRequest(value, `/api/encrypted-shares/${value.token}`, { requestId: value.requestId, revokeToken: value.revokeToken }, 'DELETE');
-      requireThat(result.revoked === true, 'encrypted_share_unavailable', 503);
-      await repo.change(id, current => { current.revoked = true; delete current.cancellationPending; delete current.needsCheck; delete current.envelope; delete current.sealedKeys; delete current.key; delete current.revokeToken; });
-      return { revoked: true };
+    revoke(owner, recordId, id) {
+      return serialize(id, async () => {
+        const value = await owned(owner, recordId, id);
+        if (value.revoked) return { revoked: true };
+        if (!value.expires) await repo.change(id, cancelPendingUpload);
+        const result = await publishRequest(value, `/api/encrypted-shares/${value.token}`, { requestId: value.requestId, revokeToken: value.revokeToken }, 'DELETE');
+        requireThat(result.revoked === true, 'encrypted_share_unavailable', 503);
+        await repo.change(id, current => { current.revoked = true; delete current.cancellationPending; delete current.needsCheck; delete current.envelope; delete current.sealedKeys; delete current.key; delete current.revokeToken; });
+        return { revoked: true };
+      });
     }
   };
 }

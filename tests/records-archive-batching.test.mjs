@@ -83,3 +83,20 @@ test('Postgres batches 600 archive offsets and same-turn reads without stale hit
     assert.equal(await archive.read(record.chunks[1].object),null);
   } finally {await archive.close();}
 });
+
+test('a missing archive read retains ENOENT during eviction and does not block row removal', async t => {
+  const {root,record}=await fixture(t);
+  const db=new DatabaseSync(':memory:');
+  const archive=await createAudioArchive({root,db});
+  const object=record.id+'/'+digest(Buffer.alloc(8)),path=record.id+'/archive-'+randomUUID()+'.pcm.pack';
+  try {
+    db.prepare('INSERT INTO record_audio_archive_offsets VALUES(?,?,?,?,?,?,?,?)').run(object,record.id,'mic','one',0,path,0,8);
+    const files=await archive.liveFiles(record.id,new Set());
+    const read=assert.rejects(archive.read(object),{code:'ENOENT'});
+    await Promise.resolve();
+    await Promise.resolve();
+    await files.remove(path);
+    await read;
+    assert.equal(await archive.read(object),null);
+  } finally {await archive.close();db.close();}
+});

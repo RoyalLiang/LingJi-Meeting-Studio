@@ -27,7 +27,7 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
       publishing = true;
       void appearance.current?.set(document.documentElement.dataset.theme).catch(()=>{});
       try {
-        const pending = await pendingCount();
+        const pending = await pendingCount(undefined, !monitoring);
         if (live) {
           const {theme,...report}=latest.current.state;
           await invoke('client_status', { report: { ...report, pendingCount: pending } });

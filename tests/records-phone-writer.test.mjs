@@ -77,3 +77,62 @@ test('identical silence is compressed once per batch, never across recordings or
   const wav=await mobile.mobilePlayback(vault,root,entry.id);
   assert.deepEqual(Buffer.from(await wav.arrayBuffer()).subarray(44),Buffer.alloc(16*32000));
 });
+
+test('local-only recording skips the outbox, preserves playback and compresses each unique frame at most once', async t => {
+  const {vault,root}=await mobile.createVault(),frames=samples();
+  const entry={id:randomUUID(),at:1700000000000,seconds:7,title:'仅本机',marks:[]};
+  const gzip=t.mock.method(globalThis,'CompressionStream');
+  const send=t.mock.method(globalThis,'fetch',async()=>{throw new Error('unexpected network');});
+  await mobile.phoneWriter(vault,false,false,false,true)(root,entry,0,0,frames);
+  assert.ok(gzip.mock.callCount() > 0 && gzip.mock.callCount() <= frames.length);
+  const playback=await mobile.mobilePlayback(vault,root,entry.id);
+  assert.deepEqual(Buffer.from(await playback.arrayBuffer()).subarray(44),Buffer.concat(frames));
+  for (const lane of ['phone','phone-v2']) await mobile.pushLiveAudio(vault,lane,new AbortController().signal);
+  assert.equal(send.mock.callCount(),0);
+  assert.equal(await mobile.hasHeldAudio(vault,entry.id),false);
+});
+
+test('phone packing overlaps within a bounded batch, drains on compression failure and keeps the source for retry', async t => {
+  const {vault,root}=await mobile.createVault(), frames=samples(), raw=Buffer.concat(frames);
+  const entry={id:randomUUID(),at:1700000000000,seconds:7,title:'压缩重试',marks:[]};
+  const writer=mobile.phoneWriter(vault,false,true,true);
+  const original=Response.prototype.arrayBuffer;
+  let active=0, peak=0, attempts=0;
+  const stall=t.mock.method(Response.prototype,'arrayBuffer',async function(){
+    const id=++attempts;
+    peak=Math.max(peak,++active);
+    try {
+      if(id===2)throw Error('compression failed');
+      await new Promise(resolve=>setImmediate(resolve));
+      return await original.call(this);
+    } finally {active--;}
+  });
+  try { await assert.rejects(writer(root,entry,0,0,frames),/compression failed/); }
+  finally { stall.mock.restore(); }
+  assert.equal(active,0);
+  assert.ok(peak>1 && peak<=8);
+  assert.equal(await mobile.hasHeldAudio(vault,entry.id),false);
+  assert.deepEqual(Buffer.concat(frames),raw);
+  await writer(root,entry,0,0,frames);
+  const playback=await mobile.mobilePlayback(vault,root,entry.id);
+  assert.deepEqual(Buffer.from(await playback.arrayBuffer()).subarray(44),raw);
+});
+
+test('a failed playback transaction cannot expose a parallel outbox operation, and retry keeps every byte', async t => {
+  const {vault,root}=await mobile.createVault(),frames=samples(),raw=Buffer.concat(frames);
+  const entry={id:randomUUID(),at:1700000000000,seconds:7,title:'写入失败',marks:[]};
+  const writer=mobile.phoneWriter(vault,false,true,false);
+  const original=IDBDatabase.prototype.transaction;
+  const fail=t.mock.method(IDBDatabase.prototype,'transaction',function(stores,...args) {
+    if (Array.isArray(stores) && stores.includes('recordings') && args[0]==='readwrite') throw new Error('injected write failure');
+    return original.call(this,stores,...args);
+  });
+  try { await assert.rejects(writer(root,entry,0,0,frames),/injected write failure/); }
+  finally { fail.mock.restore(); }
+  assert.equal(await mobile.hasHeldAudio(vault,entry.id),false);
+  assert.deepEqual(Buffer.concat(frames),raw);
+  await writer(root,entry,0,0,frames);
+  assert.equal(await mobile.hasHeldAudio(vault,entry.id),true);
+  const playback=await mobile.mobilePlayback(vault,root,entry.id);
+  assert.deepEqual(Buffer.from(await playback.arrayBuffer()).subarray(44),raw);
+});

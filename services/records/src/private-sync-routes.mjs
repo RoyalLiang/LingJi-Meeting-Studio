@@ -149,12 +149,12 @@ export function createPrivateSyncRoutes({ store, origin, repo, auth, iceEnv = pr
       send(res, 200, { vault, account, legacy: !user.opaqueRecord, ...(hasPasskey ? { hasPasskey } : {}), ...(emptyUpgrade ? { emptyUpgrade } : {}), liveAudio: true, liveAudioV2: true,
         ...(url.searchParams.get('claims') === '1' ? {importClaims: true} : {}) });
     } else if (route === 'import-claim' && method === 'POST') {
-      const { vault, item, finish = false, inspect = false, prepare = false } = await readBody(req, 512);
+      const { vault, item, finish = false, inspect = false, prepare = false, release = false } = await readBody(req, 512);
       const device = req.headers['x-lingji-device-id'];
       requireThat(validId(device) && validId(vault) && base64url(item, 43) && typeof finish === 'boolean'
-        && typeof inspect === 'boolean' && typeof prepare === 'boolean'
-        && Number(finish) + Number(inspect) + Number(prepare) <= 1, 'sync_invalid_recording', 400);
-      send(res, 200, await store.claimImport(owner, vault, item, device, finish, time(), inspect, prepare));
+        && typeof inspect === 'boolean' && typeof prepare === 'boolean' && typeof release === 'boolean'
+        && Number(finish) + Number(inspect) + Number(prepare) + Number(release) <= 1, 'sync_invalid_recording', 400);
+      send(res, 200, await store.claimImport(owner, vault, item, device, finish, time(), inspect, prepare, release));
     } else if (route === 'vault' && method === 'PUT') {
       requireThat(!user.replacementVault, 'sync_vault_exists', 409);
       const { account, ...descriptor } = await readBody(req, 1024);

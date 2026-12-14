@@ -171,7 +171,12 @@ def apply_corrections(records, asr_rows, cases, reviews, budget):
         if len(text)>2000 or not str(review.get('reviewer','')).strip():
             raise ValueError('Correction needs reviewer and at most 2000 characters')
         source=case['source']; row=next(r for r in rows if r['recordId']==source['recordId'] and r['segmentId']==source['focus']['segmentId'])
-        texts=[candidate['text'].strip() for candidate in row['candidates']]
+        # Keep the same first-occurrence indices as the choices shown by asr_case.
+        unique = {}
+        for candidate in row['candidates']:
+            unique.setdefault(candidate['text'].strip(), candidate)
+        row['candidates'] = list(unique.values())
+        texts = list(unique)
         if text not in texts:
             if len(texts)>=4:
                 eligible=[i for i,candidate in enumerate(row['candidates'])

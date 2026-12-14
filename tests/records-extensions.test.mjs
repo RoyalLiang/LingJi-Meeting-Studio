@@ -189,3 +189,46 @@ test('MCP reuses a session only for the same live job and unchanged grant',async
     assert.equal(counts('DELETE'),3);
   }finally{await scope.close();await other.close();await repo.close();await rm(root,{recursive:true,force:true});}
 });
+
+test('a pooled MCP 404 renegotiates a read-only call once and rechecks its grant', async t=>{
+  const root=await mkdtemp(join(tmpdir(),'lingji-mcp-expiry-')), repo=await createRepository({root,databaseUrl:''});
+  t.after(async()=>{await repo.close();await rm(root,{recursive:true,force:true});});
+  const fixture=remote();
+  let generation=0, rejected=0, calls=0;
+  const request=async (url,options)=>{
+    const method=options.body && JSON.parse(options.body).method;
+    if (method==='initialize') {
+      assert.equal(options.headers['Mcp-Session-Id'],undefined);
+      generation++;
+    }
+    if (method==='tools/call') {
+      assert.equal(options.headers['Mcp-Session-Id'],'session-'+generation);
+      calls++;
+      if (rejected>0) { rejected--; return {status:404,headers:{},text:''}; }
+    }
+    const result=await fixture.request(url,options);
+    result.headers['mcp-session-id']='session-'+generation;
+    return result;
+  };
+  const extensions=await createExtensions(repo,{request}),scope=extensions.createMcpScope();
+  t.after(()=>scope.close());
+  const plugin=await extensions.installPlugin('owner',{name:'Search',url:'https://mcp.example.test/mcp',confirmed:true});
+  await extensions.change('owner',plugin.id,{enabled:true,expectedVersion:plugin.version,approvedTools:['search']});
+  const snapshot=await extensions.snapshot('owner',{pluginIds:[plugin.id],pluginVersions:{[plugin.id]:plugin.version},remoteToolsConfirmed:true});
+  const call=before=>extensions.call('owner',snapshot,{pluginId:plugin.id,toolName:'search',arguments:{query:'fixture'}},undefined,before,scope);
+  await call();
+  rejected=1;
+  assert.match(await call(), /Remote reference/);
+  assert.equal(generation,3);
+  assert.equal(calls,3);
+  rejected=2;
+  await assert.rejects(call(), {code:'mcp_connection_failed'});
+  assert.equal(calls,5);
+  await call();
+  rejected=1;
+  let checks=0;
+  await assert.rejects(call(async()=>{
+    if (++checks===2) await extensions.change('owner',plugin.id,{enabled:false});
+  }), {code:'extension_version_changed'});
+  assert.equal(calls,7);
+});

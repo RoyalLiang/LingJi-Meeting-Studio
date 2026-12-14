@@ -10,6 +10,19 @@ test('JSON transport compresses losslessly, respects opt-out and coalesces concu
  assert.equal((await raw(server,'*;q=.5')).headers['content-encoding'],'gzip');const head=await raw(server,'gzip','HEAD');assert.equal(head.body.length,0);assert.equal(head.headers['content-length'],replies[0].headers['content-length']);
  console.log(JSON.stringify({httpCompression:{identityBytes:payload.length,gzipBytes:replies[0].body.length}}));
 });
+test('sequential cache hits reuse a compressed buffer and a new buffer gets fresh bytes',async()=>{
+ const send=async payload=>{
+  let body;
+  await sendHttpPayload({req:{headers:{'accept-encoding':'gzip'}},writeHead(){},end(data){body=data;}},200,payload,{'Content-Type':'application/json'});
+  return body;
+ };
+ const payload=Buffer.from('abc'.repeat(3000));
+ const first=await send(payload);
+ assert.equal(first,await send(payload));
+ const newer=Buffer.from('XYZ'.repeat(3000));
+ assert.deepEqual(gunzipSync(await send(newer)),newer);
+});
+
 test('production static cache serves compressed HTML and notices edited files',async t=>{
  const root=await mkdtemp(join(tmpdir(),'lingji-http-'));t.after(()=>rm(root,{recursive:true,force:true}));await writeFile(join(root,'index.html'),'<main>原始页面</main>'.repeat(1000));
  const server=createProductionServer({root});await listen(server);t.after(()=>server.close());const first=await raw(server);assert.equal(first.headers['content-encoding'],'gzip');assert.match(gunzipSync(first.body).toString(),/原始页面/);assert.match(first.headers.vary,/Accept-Encoding/);

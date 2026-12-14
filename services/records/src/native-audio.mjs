@@ -48,7 +48,10 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
       const handle = watch(directoryFor(lease), (_event, name) => {
         if (!name || packetName.test(String(name)) || name === 'stop.json' || name === 'control.json') wake(lease.token);
       });
-      handle.on('error', () => { handle.close(); leaseWatchers.delete(lease.token); });
+      handle.on('error', () => {
+        handle.close(); leaseWatchers.delete(lease.token);
+        clearTimeout(timer); timer = undefined; scheduleRecovery();
+      });
       handle.unref(); leaseWatchers.set(lease.token, handle);
     } catch { /* Active leases also have a recovery poll. */ }
   }
@@ -70,10 +73,16 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
       sampleEnd: lease.acceptedSampleEnd || 0, finished, error, ...(purged ? {purged:true} : {})
     };
     const fingerprint = JSON.stringify(value);
-    if (publishedReceipts.get(lease.token) === fingerprint) return;
+    const prior = publishedReceipts.get(lease.token);
+    if (prior?.fingerprint === fingerprint) return;
+    // PCM and the lease watermark are already durable. Only the producer's
+    // progress display may trail by one packet. Always publish state changes.
+    const progress = lease.state === 'recording' && !lease.stop && !finished && !error && !purged;
+    if (progress && prior?.progress && value.watermark === prior.watermark + 1
+      && performance.now() - prior.at < 2000) return;
     await atomicNativeJson(directoryFor(lease), 'receipt.json', value);
     if (publishedReceipts.size >= 256) publishedReceipts.delete(publishedReceipts.keys().next().value);
-    publishedReceipts.set(lease.token, fingerprint);
+    publishedReceipts.set(lease.token, {fingerprint, progress, watermark:value.watermark, at:performance.now()});
   }
   async function finishSource(lease, stop) {
     requireThat(stop && stop.schema === 1 && Number.isSafeInteger(stop.lastSequence) && stop.lastSequence >= -1 && stop.lastSequence < 1000000 && Number.isSafeInteger(stop.sampleEnd) && stop.sampleEnd >= 0 && ['source','pause','seal'].includes(stop.action), 'invalid_manifest', 400);
@@ -245,16 +254,21 @@ export async function createNativeAudio(repo, { instanceId, recoveryIntervalMs =
     }
   }
   function wake(token) { if (closing || !/^[a-f0-9]{64}$/.test(token)) return; if (working.has(token)) again.add(token); else pending.add(token); pump(); }
-  let recoveryAt = Date.now() + recoveryIntervalMs;
+  let recoveryAt = Date.now() + recoveryIntervalMs, scheduledAt = Infinity;
   function scheduleRecovery() {
-    if (timer || closing || !active.size) return;
+    if (closing || !active.size) return;
+    // Only leases without a working watcher need a short fallback poll.
+    const next = [...active].some(token => !leaseWatchers.has(token)) ? Math.min(Date.now()+500,recoveryAt) : recoveryAt;
+    if (timer && scheduledAt <= next) return;
+    clearTimeout(timer);
+    scheduledAt = next;
     timer = setTimeout(() => {
       const recovery = Date.now() >= recoveryAt;
       for (const token of active) if (recovery || !leaseWatchers.has(token)) wake(token);
       if (recovery) recoveryAt = Date.now() + recoveryIntervalMs;
       timer = undefined;
       scheduleRecovery();
-    }, Math.min(500, recoveryIntervalMs));
+    }, Math.max(1, next-Date.now()));
     timer.unref();
   }
   for (const lease of await repo.list('native-capture')) { const tokens = recordsToLeases.get(lease.recordId) || new Set(); tokens.add(lease.token); recordsToLeases.set(lease.recordId, tokens); active.add(lease.token); wake(lease.token); }

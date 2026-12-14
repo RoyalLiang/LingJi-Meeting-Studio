@@ -7,17 +7,88 @@ import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, writeFile, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { ProxyAgent } from 'proxy-agent';
-import { Agent, Dispatcher, buildConnector, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
+import { Agent, Dispatcher, ProxyAgent as ForwardProxyAgent, buildConnector, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { DomainError, requireThat } from '../../../packages/records/src/record.mjs';
+
+// pac-proxy-agent 9 starts QuickJS and the download together. A 304, stalled
+// download or failure can strand the new VM. Only compile after a changed
+// document arrives. A retiring resolver may still be running asynchronous DNS.
+const managedPac = new WeakSet();
+function managePac(agent) {
+  if (managedPac.has(agent)) return;
+  managedPac.add(agent);
+  const destroy = agent.destroy.bind(agent);
+  let current, pending, expires = 0, closed = false;
+  function retire(entry) {
+    if (!entry) return;
+    entry.retired = true;
+    if (!entry.readers) entry.vm.dispose();
+  }
+  async function refresh() {
+    let source;
+    try { source = await agent.loadPacFile(); }
+    catch (error) {
+      if (current && error.code === 'ENOTMODIFIED') return;
+      throw error;
+    }
+    if (closed) throw new Error('proxy_closed');
+    if (source === current?.source) return;
+    // Use the dependency's own compiler and sandbox without re-fetching.
+    const compiler = new agent.constructor(agent.uri, agent.opts);
+    compiler.loadPacFile = async () => source;
+    try {
+      const resolve = await compiler.getResolver();
+      if (closed) throw new Error('proxy_closed');
+      retire(current);
+      current = {source, resolve, vm:compiler.qjs, readers:0};
+    } catch (error) { compiler.qjs?.dispose(); throw error; }
+  }
+  agent.getResolver = async () => {
+    if (closed) throw new Error('proxy_closed');
+    if (!current || Date.now() >= expires) {
+      pending ??= refresh().then(() => { expires = Date.now() + 15000; }).finally(() => { pending = undefined; });
+      await pending;
+    }
+    return async (...args) => {
+      if (closed) throw new Error('proxy_closed');
+      const entry = current;
+      entry.readers++;
+      try { return await entry.resolve(...args); }
+      finally { if (--entry.readers === 0 && entry.retired) entry.vm.dispose(); }
+    };
+  };
+  agent.destroy = () => {
+    if (closed) return;
+    closed = true;
+    retire(current);
+    current = undefined;
+    destroy();
+  };
+}
 
 class ApplicationProxyAgent extends ProxyAgent {
   // Node clones globalAgent.constructor for agent:false; that clone must stay direct.
   constructor(options = {}) { super({ getProxyForUrl: () => '', ...options }); }
+  async connect(request, options) {
+    let route = await super.connect(request, options);
+    if (this.retired) { this.cache.clear(); throw new Error('proxy_closed'); }
+    if (typeof route.loadPacFile === 'function') {
+      // Concurrent first connections can each construct an agent before
+      // proxy-agent's lazy import resolves. Use only the surviving cache entry.
+      route = [...this.cache.values()].find(item => item.uri?.href === route.uri.href);
+      if (!route) throw new Error('proxy_closed');
+      managePac(route);
+    }
+    // HTTP proxy agents rewrite queued origin-form headers only when opening
+    // a socket. Reuse on this path can omit both the proxy URL and credentials.
+    if (typeof route.setRequestProps === 'function') route.keepAlive = false;
+    return route;
+  }
   // ProxyAgent delegates direct sockets to separate pools that its destroy() leaves open.
-  destroy() { this.cache.clear(); super.destroy(); this.httpAgent.destroy(); this.httpsAgent.destroy(); }
+  destroy() { this.retired = true; this.cache.clear(); super.destroy(); this.httpAgent.destroy(); this.httpsAgent.destroy(); }
 }
 
 const execute = promisify(execFile);
@@ -252,22 +323,16 @@ export function createProxyDispatcher(resolveProxy) {
   // An owned DIRECT agent also closes unfinished PAC downloads during shutdown.
   const directAgent = new ApplicationProxyAgent({ getProxyForUrl: () => '' });
   const agents = new Map();
-  let pacAgent, pacUrl, pacResolver, pacExpires = 0, revision = 0;
+  let pacAgent, pacUrl, revision = 0;
   async function evaluatePac(proxy,target) {
     if (!pacAgent || pacUrl!==proxy) {
       pacAgent?.destroy();
       pacUrl=proxy;
       pacAgent=new ApplicationProxyAgent({agent:directAgent,getProxyForUrl:()=>proxy});
-      pacResolver=null;
     }
-    if (!pacResolver || Date.now()>=pacExpires) {
-      const url=new URL(target);
-      const pending=pacAgent.connect({path:url.pathname+url.search,getHeader:name=>name==='host'?url.host:undefined},{secureEndpoint:true})
-        .then(agent=>agent.getResolver());
-      pacResolver=pending; pacExpires=Date.now()+15000;
-      pending.catch(()=>{if(pacResolver===pending)pacResolver=null;});
-    }
-    return String(await (await pacResolver)(target));
+    const url = new URL(target);
+    const route = await pacAgent.connect({path:url.pathname+url.search, getHeader:name=>name==='host'?url.host:undefined},{secureEndpoint:true});
+    return String(await (await route.getResolver())(target));
   }
   function detachRoutes() {
     revision++;
@@ -276,7 +341,7 @@ export function createProxyDispatcher(resolveProxy) {
     // A closed dispatcher can remain referenced by its owner. Release the last
     // compiled PAC and route pools without touching a VM during evaluation.
     pacAgent?.destroy();
-    pacAgent = pacResolver = pacUrl = undefined;
+    pacAgent = pacUrl = undefined;
     return entries;
   }
   let closed = false;
@@ -308,11 +373,14 @@ export function createProxyDispatcher(resolveProxy) {
         // PAC must see the full path, while sockets may be reused for equal routes.
         const routes=proxy.startsWith('pac+')?await evaluatePac(proxy,target):undefined;
         if (closed || version!==revision) throw new Error('proxy_closed');
-        const key = JSON.stringify([proxy,routes]);
+        // Plain HTTP via an HTTP gateway uses absolute-form requests. TLS,
+        // native tunnels, SOCKS and ordered PAC fallback retain their routing.
+        const forward = target.startsWith('http:') && proxy.startsWith('http://');
+        const key = JSON.stringify([proxy,routes,forward]);
         let entry = agents.get(key);
         if (!entry) {
           const routing = new ApplicationProxyAgent({ agent: directAgent, getProxyForUrl: () => proxy });
-          const agent = new Agent({ connect: (options, callback) => {
+          const agent = forward ? new ForwardProxyAgent({uri:proxy, proxyTunnel:false}) : new Agent({ connect: (options, callback) => {
             const origin = `${options.protocol}//${options.hostname.includes(':') ? `[${options.hostname}]` : options.hostname}:${options.port}`;
             tunnel(routing, origin, options.protocol === 'https:', routes).then(socket => {
               if (aborted) {
@@ -345,12 +413,15 @@ export function createProxyDispatcher(resolveProxy) {
   }();
 }
 
-export function installNetworkProxy(root) {
+const installations = [];
+export function installNetworkProxy(root = resolve(process.env.RECORD_DATA_DIR || '.data/records')) {
   const directAgent = new ApplicationProxyAgent({ getProxyForUrl: () => '' });
   const resolveProxy = createProxyResolver(root), agent = new ApplicationProxyAgent({ agent: directAgent, getProxyForUrl: resolveProxy, keepAlive: true });
   const previous = { http: http.globalAgent, https: https.globalAgent, dispatcher: getGlobalDispatcher() };
   const dispatcher = createProxyDispatcher(resolveProxy);
-  const previousAgent = activeAgent;
+  previous.agent = activeAgent;
+  installations.push(previous);
+  let closing;
   const invalidate=()=>{ agent.cache.clear(); dispatcher.invalidate(); };
   if(!resetPools.has(root))resetPools.set(root,new Set());
   resetPools.get(root).add(invalidate);
@@ -358,11 +429,28 @@ export function installNetworkProxy(root) {
   http.globalAgent = https.globalAgent = agent;
   setGlobalDispatcher(dispatcher);
   return {
-    async close() {
+    close() {
+      if (closing) return closing;
       const listeners=resetPools.get(root);
       listeners?.delete(invalidate);
       if (!listeners?.size) resetPools.delete(root);
-      activeAgent = previousAgent; http.globalAgent = previous.http; https.globalAgent = previous.https; setGlobalDispatcher(previous.dispatcher); directAgent.destroy(); agent.destroy(); await dispatcher.destroy(); },
+      const index = installations.indexOf(previous);
+      const next = installations[index + 1];
+      installations.splice(index, 1);
+      // If an older owner closes first, its successor must restore the
+      // original agents, never the retired pools.
+      if (next) Object.assign(next, previous);
+      else {
+        activeAgent = previous.agent;
+        http.globalAgent = previous.http;
+        https.globalAgent = previous.https;
+        setGlobalDispatcher(previous.dispatcher);
+      }
+      directAgent.destroy();
+      agent.destroy();
+      closing = dispatcher.destroy();
+      return closing;
+    },
     attachNativeTunnel(server, secret) {
       const expected = Buffer.from('Basic ' + Buffer.from('lingji:' + secret).toString('base64'));
       const sockets = new Set();

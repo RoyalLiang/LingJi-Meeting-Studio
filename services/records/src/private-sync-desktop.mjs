@@ -77,8 +77,10 @@ export function createDesktopPrivateSync({ origin = PRIVATE_SYNC_COMPANION, fetc
   }
   async function remote(path, method, body, auth, traceId) {
     try {
-      return await fetcher(new URL(path, origin), {
-        method, redirect: 'error', signal: AbortSignal.timeout(15000),
+      const target = new URL(path, origin);
+      const large = target.pathname === '/api/private-sync/delta-large' || target.pathname === '/api/private-sync/usage/reclaim-audio';
+      return await fetcher(target, {
+        method, redirect: 'error', signal: AbortSignal.timeout(large ? 90000 : 15000),
         headers: {
           Origin: origin,
           ...(traceId ? { 'X-Record-Trace': traceId } : {}),

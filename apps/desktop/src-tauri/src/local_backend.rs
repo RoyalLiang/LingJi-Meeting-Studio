@@ -113,13 +113,19 @@ impl LocalBackend {
             thread::spawn(move || {
                 let mut bytes = log_file.metadata().map(|m| m.len()).unwrap_or(0);
                 let mut writer = Some(log_file);
+                let mut retry_rotation = std::time::Instant::now();
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     let message: String = line.chars().take(512).collect();
                     if bytes + message.len() as u64 + 1 > 2 * 1024 * 1024 {
+                        if std::time::Instant::now() < retry_rotation { continue; }
                         writer.take();
                         let archived = fs::rename(&log, log.with_file_name("runtime.prev.log")).is_ok();
                         writer = log_options.open(&log).ok();
-                        if archived { bytes = 0; }
+                        if !archived {
+                            retry_rotation = std::time::Instant::now() + Duration::from_secs(10);
+                            continue;
+                        }
+                        bytes = 0;
                     }
                     if let Some(file) = writer.as_mut() {
                         if writeln!(file, "{message}").is_err() { continue; }

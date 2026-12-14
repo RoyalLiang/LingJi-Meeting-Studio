@@ -8,10 +8,9 @@ export const LARGE_SYNC_BYTES = 4 * 1024 * 1024;
 const PAGE_OPERATIONS = 64;
 const VAULT_QUOTA = 1024 * 1024 * 1024;
 const LIVE_RECEIPT_QUOTA = 1024 * 1024;
-// Once all audio has arrived, a lease cannot expire between the local seal
-// and its cloud acknowledgement. Peers see a busy claim, never a receipt.
-// A future expiry also keeps older claim-aware replicas from taking over.
-const SEAL_PENDING = Number.MAX_SAFE_INTEGER;
+// Keep short outages from causing a duplicate import, but allow another
+// installation to recover when the sealing desktop is lost permanently.
+const SEAL_WINDOW = 24 * 60 * 60_000;
 const PAIR_WINDOW = 5 * 60_000;
 const TRANSFER_WINDOW = 2 * 60 * 60_000;
 const audioOwners = owner => [owner + ':audio', owner + ':live-audio', owner + ':live-audio-v2'];
@@ -387,7 +386,7 @@ export async function createPrivateSyncStore({ root, pool }) {
         return { acknowledged: Number((updated || existing).acknowledged), bytes: Number(row.bytes) };
       });
     },
-    claimImport(owner, vault, item, device, finish, now, inspect = false, prepare = false) {
+    claimImport(owner, vault, item, device, finish, now, inspect = false, prepare = false, release = false) {
       return write(async conn => {
         const [parent] = await run(conn, 'SELECT data,head FROM sync_vaults WHERE owner=$1' + (pool ? ' FOR UPDATE' : ''), [owner]);
         requireThat(decode(parent)?.id === vault && !reserved(parent), 'sync_vault_unavailable', 404);
@@ -395,21 +394,31 @@ export async function createPrivateSyncStore({ root, pool }) {
         // Explicit proof distinguishes a durable reservation from an older server's temporary lease.
         const owned = prepare ? { state: 'owned', prepared: true } : { state: 'owned' };
         // A sealed import stays assigned. Other devices synchronize its meeting instead of running ASR.
-        if (current && Number(current.expires) === 0) return current.device === device ? owned : { state: 'complete' };
-        const pending = Number(current?.expires) === SEAL_PENDING;
-        if (inspect) return { state: pending && current.device === device ? 'owned' : 'busy' };
+        if (current && Number(current.expires) === 0) {
+          return !inspect && !release && current.device === device ? owned : { state: 'complete' };
+        }
+        if (release) {
+          if (current && current.device !== device) return { state: 'busy' };
+          await run(conn,'DELETE FROM sync_import_claims WHERE owner=$1 AND item=$2 AND device=$3 AND expires>0',[owner,item,device]);
+          return { state: 'busy', released: true };
+        }
+        let expires = Number(current?.expires ?? 0);
+        if (expires === Number.MAX_SAFE_INTEGER) {
+          // Give existing reservations a full recovery window from first access.
+          expires = now + SEAL_WINDOW;
+          await run(conn,'UPDATE sync_import_claims SET expires=$3 WHERE owner=$1 AND item=$2',[owner,item,expires]);
+        }
+        if (inspect) return { state: current?.device === device && expires > now ? 'owned' : 'busy' };
         if (finish) requireThat(current?.device === device, 'sync_claim_changed', 409);
-        // A stale sender may not reserve a peer's recording, even after expiry.
         if (prepare && current?.device !== device) return { state: 'busy' };
-        if (pending && !finish) return current.device === device ? owned : { state: 'busy' };
-        if (current && current.device !== device && Number(current.expires) > now) return { state: 'busy' };
+        if (current && current.device !== device && expires > now) return { state: 'busy' };
         // Keep sealed receipts (expires=0) indefinitely. Retire abandoned
         // leases only after a grace period and never remove the current item.
         if (!current) await run(conn,
           'DELETE FROM sync_import_claims WHERE owner=$1 AND expires>0 AND expires<=$2 AND item<>$3',
           [owner, now - 86400000, item]);
         await run(conn, `INSERT INTO sync_import_claims(owner,item,device,expires) VALUES($1,$2,$3,$4)
-          ON CONFLICT(owner,item) DO UPDATE SET device=excluded.device, expires=excluded.expires`, [owner,item,device,finish ? 0 : prepare ? SEAL_PENDING : now + 5 * 60_000]);
+          ON CONFLICT(owner,item) DO UPDATE SET device=excluded.device, expires=excluded.expires`, [owner,item,device,finish ? 0 : prepare ? now + SEAL_WINDOW : Math.max(expires, now + 5 * 60_000)]);
         return owned;
       });
     },

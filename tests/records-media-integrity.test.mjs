@@ -80,3 +80,16 @@ test('Doubao provider error codes survive well-formed frames but truncated error
   assert.throws(()=>decodeAsrFrame(frame),{code:'doubao_asr_42'});
   for(const end of [8,11,13])assert.throws(()=>decodeAsrFrame(frame.subarray(0,end)),{code:'doubao_invalid_frame'});
 });
+
+test('audio storage round-trips over 1 MiB while rejecting oversized headers and corrupt streams', async () => {
+  for (const length of [1_048_578, 32 * 1024 * 1024, 64 * 1024 * 1024]) {
+    const pcm = Buffer.alloc(length, 0x32), expected = digest(pcm);
+    const stored = await encodeAudioStorage(pcm);
+    assert.equal(stored.compressed, true);
+    assert.deepEqual(await decodeAudioStorage(stored.bytes, expected), pcm);
+    const oversized = Buffer.from(stored.bytes);
+    oversized.writeUInt32BE(64 * 1024 * 1024 + 1, 5);
+    await assert.rejects(decodeAudioStorage(oversized, expected), {code: 'storage_corrupt'});
+    await assert.rejects(decodeAudioStorage(stored.bytes.subarray(0, 90), expected), {code: 'storage_corrupt'});
+  }
+});

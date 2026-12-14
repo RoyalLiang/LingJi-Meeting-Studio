@@ -34,9 +34,27 @@ public final class MeetingCaptureService extends Service {
     private static String authorized;
     private String captureId, owner;
     private NativeMicrophone recording;
-    private NativeMicrophone.MeetingWriter writer;
+    private volatile NativeMicrophone.MeetingWriter writer;
+    private int latestStart;
 
-    static synchronized void authorize(String id) { authorized = id; }
+    static synchronized boolean authorize(String id) {
+        if (active != null) return false;
+        authorized = id;
+        return true;
+    }
+
+    static synchronized boolean keepRecording() {
+        return active != null && active.running && active.writer != null
+            && active.captureId != null && active.captureId.equals(authorized);
+    }
+
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        if (!keepRecording()) {
+            revoke(captureId);
+            stopSelf(latestStart);
+        }
+        super.onTaskRemoved(rootIntent);
+    }
 
     // A late service start or a simultaneous first frame must not create an
     // untracked file after the activity confirms cancellation.
@@ -74,6 +92,15 @@ public final class MeetingCaptureService extends Service {
         else send("system-audio-ended");
     }
 
+    // A user can stop a detached meeting without reopening the WebView.
+    // Scope the intent to this exact recording, including pending-intent identity.
+    Intent stopIntent() {
+        if (captureId == null || writer == null) return null;
+        return new Intent(this, MeetingCaptureService.class)
+            .setAction("com.rookiehouse.lingji.STOP_MEETING." + captureId)
+            .putExtra("stopMeeting", captureId);
+    }
+
     static void acknowledge() {
         MeetingCaptureService instance = active;
         if (instance != null) instance.queued.updateAndGet(count -> Math.max(0, count - 1));
@@ -86,6 +113,12 @@ public final class MeetingCaptureService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        latestStart = startId;
+        if (intent != null && intent.hasExtra("stopMeeting")) {
+            if (!running) stopSelf(startId);
+            else if (captureId != null && captureId.equals(intent.getStringExtra("stopMeeting"))) finishing = true;
+            return START_NOT_STICKY;
+        }
         if (running) return START_NOT_STICKY;
         try {
             android.app.Notification notice = RecordingService.notification(this, false, 0, "等待会议通话");
@@ -124,6 +157,11 @@ public final class MeetingCaptureService extends Service {
                 }
             }
             while (running && !MeetingCallListener.connected() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(250);
+            if (!running) return;
+            if (!MeetingCallListener.connected()) {
+                report("system-audio-error:通话通知检测尚未连接，请检查授权后重试");
+                return;
+            }
             main.post(() -> { if (running) send("system-audio-armed"); });
             while (running && MeetingCallListener.connected() && calls < 4) {
                 calls = inMeeting(audio) ? calls + 1 : 0;
@@ -139,7 +177,12 @@ public final class MeetingCaptureService extends Service {
             }
         } finally {
             if (recording != null) recording.discardHeader();
-            main.post(this::stopSelf);
+            main.post(() -> {
+                // The writer is now closed. A destroyed service must never
+                // send an end event to a newly armed recording.
+                if (active == this) stopSelf(latestStart);
+                if (active == this || active == null && authorized == null) send("system-audio-ended");
+            });
         }
     }
 
@@ -316,7 +359,7 @@ public final class MeetingCaptureService extends Service {
             active = null;
             MeetingCallListener.watch(false);
         }
-        send("system-audio-ended");
+        if (recording != null) recording.stop();
         super.onDestroy();
     }
 

@@ -7,13 +7,24 @@ export async function createS3Objects(options = {}) {
   const bucket = options.bucket || process.env.RECORD_S3_BUCKET;
   if (!bucket) return null;
   const { S3Client, PutObjectCommand, GetObjectCommand, ListObjectsV2Command, DeleteObjectsCommand, GetBucketVersioningCommand } = await import('@aws-sdk/client-s3');
-  const agent=networkAgent();
+  const shared = networkAgent();
+  // Smithy destroys both agents when its client closes. Route requests through
+  // the owner's pool, but leave the lifetime of that pool with installNetworkProxy.
+  const agent = shared && Object.create(shared, {
+    addRequest: { value: shared.addRequest.bind(shared) },
+    destroy: { value() {} },
+  });
   const client = options.client || new S3Client({
     requestHandler:{connectionTimeout:10000,requestTimeout:30000,throwOnRequestTimeout:true,...(agent?{httpAgent:agent,httpsAgent:agent}:{})},
     region: process.env.AWS_REGION || 'us-east-1', endpoint: process.env.RECORD_S3_ENDPOINT || undefined,
     forcePathStyle: process.env.RECORD_S3_PATH_STYLE === 'true', maxAttempts: 3 });
-  const versioning = await client.send(new GetBucketVersioningCommand({ Bucket: bucket }));
-  requireThat(!versioning.Status, 's3_bucket_must_have_versioning_disabled', 500);
+  try {
+    const versioning = await client.send(new GetBucketVersioningCommand({ Bucket: bucket }));
+    requireThat(!versioning.Status, 's3_bucket_must_have_versioning_disabled', 500);
+  } catch (error) {
+    if (!options.client) client.destroy();
+    throw error;
+  }
   const prefix = 'meeting-audio/';
   const keyFor = object => { requireThat(/^[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(object), 'invalid_object', 400); return prefix + object; };
   async function read(object) {

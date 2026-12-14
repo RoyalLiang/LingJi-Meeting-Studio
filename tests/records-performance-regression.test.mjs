@@ -81,6 +81,31 @@ test('two-character Chinese search uses an inverted index and preserves literal 
   assert.match(db.prepare('EXPLAIN QUERY PLAN SELECT rowid FROM record_search_cjk WHERE record_search_cjk MATCH ?').all('"上海"').map(row=>row.detail).join(' '),/VIRTUAL TABLE INDEX/);
 });
 
+test('append-only search keeps CJK boundaries without rewriting unchanged tokens and can recover a missing index',async t=>{
+  const {root,repo}=await fixture(t), record=createRecord('owner');
+  record.title='会议'; record.notes='𠀀'; await repo.insert(record);
+  const db=new DatabaseSync(join(root,'records.sqlite')); t.after(()=>db.close());
+  const id=db.prepare('SELECT rowid FROM record_list_projection WHERE id=?').get(record.id).rowid;
+  const tokens=()=>db.prepare('SELECT search FROM record_search_cjk WHERE rowid=?').get(id)?.search;
+  await repo.change(record.id,r=>{r.notes+='港口';});
+  assert.equal(tokens(),'会议 𠀀港 港口');
+  const prepare=DatabaseSync.prototype.prepare, writes=[];
+  DatabaseSync.prototype.prepare=function(sql,...args){
+    if (/INSERT .*INTO record_search_cjk/i.test(sql)) writes.push(sql);
+    return prepare.call(this,sql,...args);
+  };
+  try {await repo.change(record.id,r=>{r.notes+='。港口123';});}
+  finally { DatabaseSync.prototype.prepare=prepare; }
+  assert.equal(writes.length,0);
+  assert.equal((await repo.listSummaries('owner','all','123'))[0].id,record.id);
+  db.prepare('DELETE FROM record_search_cjk WHERE rowid=?').run(id);
+  await repo.change(record.id,r=>{r.notes+='出港';});
+  assert.equal(tokens(),'会议 𠀀港 港口 出港');
+  await repo.change(record.id,r=>{r.notes='换行';});
+  assert.equal(tokens(),'会议 换行');
+  assert.equal((await repo.listSummaries('owner','all','港口')).length,0);
+});
+
 test('independent training jobs participate in lane deadlines; historical workspace jobs are excluded',async t=>{
   const {repo}=await fixture(t),now=Date.now();
   await repo.insert({id:'voice',kind:'voiceprint-job',status:'waiting',retryAt:now+60000});

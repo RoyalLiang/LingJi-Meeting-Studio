@@ -460,7 +460,7 @@ impl Updates {
                 permit.validate(captures.active())?;
                 let handoff=crate::preview_updates::open(app, &path, self.status().version.as_deref().unwrap_or(""), || permit.validate(captures.active()))?;
                 self.phase(app,"installing",None);
-                if let Err(error)=crate::resident::finish_update(app) {handoff.cancel();return Err(error);}
+                if let Err(error)=crate::resident::finish_update(app).await {handoff.cancel();return Err(error);}
                 Ok(())
             }
             .await;

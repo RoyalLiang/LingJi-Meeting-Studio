@@ -50,7 +50,20 @@ export async function createAudioArchive({root,db,pool,header}) {
     }
     return row;
   }
-  async function closeFile(path){const entry=handles.get(path);handles.delete(path);if(entry){entry.retired=true;if(!entry.readers)await (await entry.file).close();}}
+  async function releaseHandle(entry) {
+    // The reader owns the original open error. A rejected open allocated
+    // no descriptor and must not interrupt deletion of the offset rows.
+    const file = await entry.file.catch(() => null);
+    if (file) await file.close();
+  }
+  async function closeFile(path) {
+    const entry = handles.get(path);
+    handles.delete(path);
+    if (entry) {
+      entry.retired = true;
+      if (!entry.readers) await releaseHandle(entry);
+    }
+  }
   async function prune(){for(const [path,entry] of handles){if(handles.size<=4)break;if(!entry.readers)await closeFile(path);}}
   return {
     async read(object) {
@@ -69,7 +82,7 @@ export async function createAudioArchive({root,db,pool,header}) {
         const file=await entry.file,bytes=Buffer.alloc(Number(row.byte_length));let offset=0;
         while(offset<bytes.length){const read=await file.read(bytes,offset,bytes.length-offset,Number(row.byte_offset)+offset);requireThat(read.bytesRead>0,'audio_object_corrupt',500);offset+=read.bytesRead;}
     try{return await decodeAudioStorage(bytes,object.split('/')[1]);}catch{throw new DomainError('audio_object_corrupt',500);}
-      } finally {entry.readers--;if(entry.retired&&!entry.readers)await (await entry.file).close();await prune();}
+      } finally {entry.readers--;if(entry.retired&&!entry.readers)await releaseHandle(entry);await prune();}
     },
     async compact(record) {
       if(record.deleted || record.capture!=='completed' || !record.retainAudio || record.audioPurged || record.chunks.some(chunk=>chunk.state!=='done'))return false;
@@ -90,7 +103,29 @@ export async function createAudioArchive({root,db,pool,header}) {
         let installed=false;
         try{
           const file=await open(temporary,'wx',0o600),offsets=[];let offset=0;
-     try{for(const chunk of batch){requireThat(/^[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(chunk.object)&&chunk.object.startsWith(record.id+'/'),'invalid_object',400);const bytes=await readFile(join(root,'audio',chunk.object));requireThat((await decodeAudioStorage(bytes,chunk.object.split('/')[1])).length===chunk.sampleCount*2,'audio_object_corrupt',500);await file.writeFile(bytes);offsets.push({...chunk,byteOffset:offset,byteLength:bytes.length});offset+=bytes.length;}await file.sync();}finally{await file.close();}
+          try {
+            // Preserve the independent frame index for random reads. Batch
+            // small writes without dropping verification before source purge.
+            let pending = [], buffered = 0;
+            async function flush() {
+              if (buffered) await file.writeFile(pending.length === 1 ? pending[0] : Buffer.concat(pending, buffered));
+              pending = [];
+              buffered = 0;
+            }
+            for (const chunk of batch) {
+              requireThat(/^[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(chunk.object) && chunk.object.startsWith(record.id+'/'),'invalid_object',400);
+              const bytes = await readFile(join(root, 'audio', chunk.object));
+              requireThat((await decodeAudioStorage(bytes,chunk.object.split('/')[1])).length===chunk.sampleCount*2,'audio_object_corrupt',500);
+              if (buffered + bytes.length > 256 * 1024) await flush();
+              pending.push(bytes);
+              buffered += bytes.length;
+              offsets.push({...chunk,byteOffset:offset,byteLength:bytes.length});
+              offset += bytes.length;
+              if (pending.length >= 64) await flush();
+            }
+            await flush();
+            await file.sync();
+          } finally { await file.close(); }
           await link(temporary,destination);await flushAudioObject(destination,directory);
           const client=pool?await pool.connect():null;
           try{

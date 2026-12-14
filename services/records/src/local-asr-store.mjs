@@ -24,7 +24,8 @@ export async function createLocalAsrStore({ db, pool, sqliteStore, postgresStore
     const rows = new Map();
     for (const item of record.sources) {
    // Every source contributes to the shared deadline, including during a single-source lease update.
-   if (item.stopped && item.asr?.state === 'done') continue;
+      if (item.stopped && item.asr?.state === 'completed' && Number.isSafeInteger(item.lastSequence)
+          && item.watermark === item.lastSequence) continue;
       const pending = yield select(`SELECT position,data FROM record_collections WHERE record_id=$1 AND field='chunks' AND ${source}=$2 AND ${epoch}=$3 AND ${state}<>'done' ORDER BY ${sequence} LIMIT ${MAX_CHUNKS + 1}`, [id,item.id,item.epoch]);
       for (const row of pending) rows.set(row.position, row);
       if (pending.length) {
@@ -108,10 +109,10 @@ export async function createLocalAsrStore({ db, pool, sqliteStore, postgresStore
   return {
     async localAsrNeedsCleanup(record) {
       if (record.retainAudio || Date.now()-Date.parse(record.createdAt)<86400000) return false;
-      return transaction((function*(){return (yield select(`SELECT 1 AS found FROM record_collections WHERE record_id=$1 AND field='chunks' AND ${unexpired} AND ${accepted}<=$2 LIMIT 1`,[record.id,Date.now()-86400000])).length>0;})());
+      return transaction((function*(){return (yield select(`SELECT 1 AS found FROM record_collections WHERE record_id=$1 AND field='chunks' AND ${unexpired} AND ${accepted}<=$2 LIMIT 1`,[record.id,Date.now()-86400000])).length>0;})(),true);
     },
-    localAsrTail: id => transaction((function*(){return (yield select("SELECT data FROM record_collections WHERE record_id=$1 AND field='segments' ORDER BY position DESC LIMIT 3",[id])).map(decode).reverse();})()),
-    inspectLocalAsr: (id, claim) => transaction((function*(){return (yield* view(id,claim,false))?.record || null;})()),
+    localAsrTail: id => transaction((function*(){return (yield select("SELECT data FROM record_collections WHERE record_id=$1 AND field='segments' ORDER BY position DESC LIMIT 3",[id])).map(decode).reverse();})(),true),
+    inspectLocalAsr: (id, claim) => transaction((function*(){return (yield* view(id,claim,false))?.record || null;})(),true),
     async changeLocalAsr(id, claim, operation, { streaming=false }={}) {
       const outcome=await transaction((function*(){
         const selected=yield* view(id,claim,true);if (!selected) return {changed:false};

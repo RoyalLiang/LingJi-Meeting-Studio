@@ -131,8 +131,10 @@ export async function processFunasrAudio(repo, candidate, config, transcriber = 
       const draining = latestSource.stopped && latestSource.watermark === latestSource.lastSequence;
       if(claim.streaming && !claim.stopped && !draining){
       try{
-        const pcm=Buffer.concat(parts),known=claim.language==='auto'?latestSource.asr?.streamingLanguage:claim.language;
-        const language=known?Promise.resolve(known):pcm.length>=RATE*4?transcribeLocalAsr(pcm.subarray(0,RATE*8),config,{metadata:true}).then(result=>result.language):Promise.resolve(undefined);
+        const known=claim.language==='auto'?latestSource.asr?.streamingLanguage:claim.language;
+        const total=parts.reduce((sum,part)=>sum+part.length,0);
+        const pcm=stream===transcribeLocalStreaming ? parts : Buffer.concat(parts,total);
+        const language=known?Promise.resolve(known):total>=RATE*4?transcribeLocalAsr(Buffer.concat(parts,Math.min(total,RATE*8)),config,{metadata:true}).then(result=>result.language):Promise.resolve(undefined);
         const [preview,detected]=await Promise.all([Promise.resolve().then(()=>stream(pcm,config,{key:streamKey,sampleOffset:claim.chunks[0].sampleOffset,final:claim.stopped||draining})),language]);
         const current=await readConfig(repo.root);
         if(sameService(config,current))await changeState(r=>{

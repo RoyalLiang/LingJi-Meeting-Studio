@@ -35,6 +35,18 @@ async function audioRecord(repo, human = false) {
   await repo.change(record.id, r => pause(r, sources.map(s => ({ sessionId: s.sessionId, sourceId: s.id, epoch: s.epoch, lastSequence: 0 }))));
   return repo.get(record.id);
 }
+test('the migration cursor skips healthy history and still visits failed sources',async()=>fixture(async repo=>{
+ const healthy=createRecord('owner'),failed=createRecord('owner');
+ const source=addSource(failed,{kind:'microphone',label:'mic'});
+ source.asr={provider:'funasr',state:'failed'};
+ await repo.insert(healthy);await repo.insert(failed);
+ const seen=[],get=repo.get;
+ repo.get=async id=>{seen.push(id);return get.call(repo,id);};
+ const ids=[];
+ for await(const row of repo.recoveryRecords({failedFunasrOnly:true}))ids.push(row.id);
+ assert.deepEqual(ids,[failed.id]);assert.deepEqual(seen,[failed.id]);
+}));
+
 test('old default local server migrates and drains failed audio, preserving human revision and source identity', async () => fixture(async (repo, root) => {
   await writeFile(join(root, 'providers.json'), JSON.stringify({ ASR_PROVIDER: 'funasr', FUNASR_API_URL: defaults.FUNASR_API_URL, FUNASR_MODEL: 'sensevoice' }));
   const record = await audioRecord(repo, true), failedSource = record.sources[1].id;
