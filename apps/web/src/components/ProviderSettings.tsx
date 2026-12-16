@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { CaretDown, CloudCheck } from '@phosphor-icons/react';
 import { api, messageOf } from '../api';
+import {requestWindowPermission} from '../audio/meeting-window';
 import { Button, Status } from './ui';
 import { Select } from './Select';
 import { Toast } from './Toast';
@@ -29,7 +30,7 @@ function ProviderCheckFields({ checkProps, header, children }: {
     {checkProps && <p className={`module-check-note is-${checkState.status}`} title={note} aria-hidden="true">{note}</p>}
   </div>;
 }
-export function ProviderSettings({otherDirty=false,onDirty, saved, actionsTarget, beforeSave, section = 'models', initialProvider = 'doubao', initialMinutesMode = 'asr-llm' }: {otherDirty?:boolean;onDirty?:DirtyListener; section?:'models'|'translation'; saved: (state: Pick<Bootstrap,'providers'|'meetingAutomation'|'audioMinutesDefault'>) => void; actionsTarget: HTMLElement | null; beforeSave?:()=>Promise<void>|undefined; initialProvider?: string; initialMinutesMode?: string }) {
+export function ProviderSettings({localDesktop=false,otherDirty=false,onDirty, saved, actionsTarget, beforeSave, section = 'models', initialProvider = 'doubao', initialMinutesMode = 'asr-llm' }: {localDesktop?:boolean;otherDirty?:boolean;onDirty?:DirtyListener; section?:'models'|'translation'; saved: (state: Pick<Bootstrap,'providers'|'meetingAutomation'|'audioMinutesDefault'>) => void; actionsTarget: HTMLElement | null; beforeSave?:()=>Promise<void>|undefined; initialProvider?: string; initialMinutesMode?: string }) {
   const savedDraft=useRef<Record<string,string>>({});
   const [values, setValues] = useState<Values | null>(null), [provider, setProvider] = useState(initialProvider);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
@@ -51,6 +52,9 @@ export function ProviderSettings({otherDirty=false,onDirty, saved, actionsTarget
     const submitted = Object.fromEntries(new FormData(e.currentTarget));
     pending.current = true; setBusy(true); setError(''); setNotice('');
     try {
+      if (submitted.AUTO_MEETING_SCREENSHOTS==='true' && savedDraft.current.AUTO_MEETING_SCREENSHOTS!=='true') {
+        await requestWindowPermission();
+      }
       await beforeSave?.();
       if (otherDirty && !dirty) { setNotice('设置已保存。'); return; }
       const { values: config, providers, meetingAutomation, audioMinutesDefault } = await api<{ values: Values } & Pick<Bootstrap,'providers'|'meetingAutomation'|'audioMinutesDefault'>>('/settings/providers', 'PUT', submitted);
@@ -87,6 +91,8 @@ export function ProviderSettings({otherDirty=false,onDirty, saved, actionsTarget
     return { label, revision, disabled: busy, blockedReason: !values?'正在加载配置…':dirty?'请先保存这组配置，再检测已保存的连接。':undefined, check: async (signal: AbortSignal)=>{if(kind==='learning'){const status=await api<{available:boolean;status:string}>('/learning/status','GET',undefined,signal);if(!status.available)throw new Error(status.status==='disabled'?'学习服务尚未启用。':status.status==='checking'?'学习服务正在检查，请稍后重试。':'学习服务暂不可用，请检查该模块配置。');return '学习服务可用。';}return (await api<{message:string}>('/settings/providers/test','POST',{kind},signal)).message;} };
   };
   const nativeMeeting = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && /Mac|Windows/.test(navigator.userAgent);
+  const macWindows = nativeMeeting && localDesktop && /Mac/.test(navigator.userAgent);
+  const targetsDisabled = !values || !nativeMeeting || (draft.AUTO_MEETING_ENABLED!=='true' && !(macWindows && draft.AUTO_MEETING_SCREENSHOTS==='true'));
   const audioOnly = draft.MINUTES_MODE === 'doubao-audio-only';
   return <div className="settings-section provider-settings-surface">
     <Toast message={error || notice} error={Boolean(error)} dismiss={dismiss}/>
@@ -125,7 +131,12 @@ export function ProviderSettings({otherDirty=false,onDirty, saved, actionsTarget
       {['openai-realtime','doubao-audio','doubao-audio-only'].includes(draft.MINUTES_MODE)&&<label className="checkbox-label"><input type="checkbox" checked={draft.AUTO_AUDIO_MINUTES==='true'} disabled={!values} onChange={event=>setDraft(current=>({...current,AUTO_AUDIO_MINUTES:String(event.target.checked)}))}/><span>新会议默认发送音频生成 AI 纪要</span></label>}
       <input type="hidden" name="AUTO_MEETING_ENABLED" value={draft.AUTO_MEETING_ENABLED || 'false'}/><input type="hidden" name="AUTO_MEETING_BROWSER" value={draft.AUTO_MEETING_BROWSER || 'true'}/><input type="hidden" name="AUTO_MEETING_FEISHU" value={draft.AUTO_MEETING_FEISHU || 'true'}/>
       <div className="meeting-linkage-toggle"><span>允许音频调用触发自动录音</span><CapabilitySwitch label="允许音频调用触发自动录音" enabled={draft.AUTO_MEETING_ENABLED==='true'} disabled={!values || !nativeMeeting} onChange={enabled=>setDraft(current=>({...current,AUTO_MEETING_ENABLED:String(enabled)}))}/></div>
-      <div className="meeting-app-options"><label className="meeting-app-option"><input type="checkbox" checked={draft.AUTO_MEETING_BROWSER!=='false'} disabled={!values || !nativeMeeting || draft.AUTO_MEETING_ENABLED!=='true'} onChange={event=>setDraft(current=>({...current,AUTO_MEETING_BROWSER:String(event.target.checked)}))}/>浏览器 · Chrome / Edge</label><label className="meeting-app-option"><input type="checkbox" checked={draft.AUTO_MEETING_FEISHU!=='false'} disabled={!values || !nativeMeeting || draft.AUTO_MEETING_ENABLED!=='true'} onChange={event=>setDraft(current=>({...current,AUTO_MEETING_FEISHU:String(event.target.checked)}))}/>飞书</label></div>
+      {macWindows&&<>
+        <input type="hidden" name="AUTO_MEETING_SCREENSHOTS" value={draft.AUTO_MEETING_SCREENSHOTS || 'false'}/>
+        <div className="meeting-linkage-toggle"><span>录音时自动截取会议窗口</span><CapabilitySwitch label="录音时自动截取会议窗口" enabled={draft.AUTO_MEETING_SCREENSHOTS==='true'} disabled={!values||busy} onChange={enabled=>setDraft(current=>({...current,AUTO_MEETING_SCREENSHOTS:String(enabled)}))}/></div>
+        <p className="settings-mode-note">仅截取下方应用中识别出的会议窗口。截图随会议保存，生成纪要时可能发送给已配置的模型。</p>
+      </>}
+      <div className="meeting-app-options"><label className="meeting-app-option"><input type="checkbox" checked={draft.AUTO_MEETING_BROWSER!=='false'} disabled={targetsDisabled} onChange={event=>setDraft(current=>({...current,AUTO_MEETING_BROWSER:String(event.target.checked)}))}/>浏览器 · Chrome / Edge</label><label className="meeting-app-option"><input type="checkbox" checked={draft.AUTO_MEETING_FEISHU!=='false'} disabled={targetsDisabled} onChange={event=>setDraft(current=>({...current,AUTO_MEETING_FEISHU:String(event.target.checked)}))}/>飞书</label></div>
     </div></section><section className="provider-module translation-provider-module" hidden={section!=='translation'}><div className="provider-module-copy"><h3>翻译</h3></div><div className="provider-module-fields"><div className="settings-heading-row"><div className="settings-subheading"><CloudCheck size={18}/><h4>翻译服务</h4></div><Select label="翻译服务" name="TRANSLATION_PROVIDER" disabled={!values} value={draft.TRANSLATION_PROVIDER || 'auto'} onChange={value => setDraft(current => ({...current,TRANSLATION_PROVIDER:value}))} options={[{value:'auto',label:'自动选择'},{value:'text-model',label:'当前文字模型'},{value:'doubao-seed',label:'豆包 Seed 专用翻译'}]}/></div>
       {(draft.TRANSLATION_PROVIDER === 'text-model' || ((!draft.TRANSLATION_PROVIDER || draft.TRANSLATION_PROVIDER === 'auto') && roleValues.translation)) ? null : <div className="settings-dependent-fields">{field('DOUBAO_TRANSLATION_MODEL','翻译模型 / 接入点 ID',false,'doubao-seed-translation-250915')}{field('DOUBAO_TRANSLATION_API_URL','翻译服务地址（可选）',false,'留空沿用上方完整模型服务地址')}{field('DOUBAO_TRANSLATION_API_KEY','翻译 API Key（可选）',true)}</div>}
 </div></section>{actionsTarget && createPortal(<><span className="settings-save-state" role="status" data-dirty={dirty||otherDirty}>{busy?'正在保存…':error?'保存失败':(dirty||otherDirty)?'有未保存的更改':notice?'已保存':''}</span><Button disabled={busy || (!dirty&&!otherDirty)} type="submit" form="provider-settings" variant="primary">保存设置</Button></>, actionsTarget)}

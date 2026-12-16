@@ -18,8 +18,15 @@ struct Signal {
     input: bool,
     output: bool,
     error: Option<String>,
+    #[cfg(target_os = "macos")]
+    targets: Vec<TargetActivity>,
 }
 impl MeetingWatch {
+    #[cfg(target_os = "macos")]
+    pub fn active(&self) -> bool {
+        self.worker.lock().map(|worker| worker.is_some()).unwrap_or(true)
+    }
+
     pub fn configure(
         &self,
         app: AppHandle,
@@ -49,6 +56,17 @@ impl MeetingWatch {
         let handle = std::thread::Builder::new().name("lingji-meeting-watch".into()).spawn(move || {
             while generation.load(Ordering::SeqCst) == version {
                 let result = sample(browser, feishu);
+                #[cfg(target_os = "macos")]
+                let (input, output, error, targets) = match result {
+                    Ok(targets) => (
+                        targets.iter().any(|target| target.input),
+                        targets.iter().any(|target| target.output),
+                        None,
+                        targets,
+                    ),
+                    Err(_) => (false, false, Some("audio_activity_unavailable".into()), vec![]),
+                };
+                #[cfg(not(target_os = "macos"))]
                 let (input, output, error) = match result {
                     Ok((input, output)) => (input, output, None),
                     Err(_) => (false, false, Some("audio_activity_unavailable".into())),
@@ -69,6 +87,8 @@ impl MeetingWatch {
                         input,
                         output,
                         error,
+                        #[cfg(target_os = "macos")]
+                        targets,
                     },
                 );
                 // A stop or replacement releases the sleeper immediately.
@@ -87,30 +107,36 @@ impl Drop for MeetingWatch {
         if let Ok(Some((_, worker))) = self.worker.get_mut() { worker.unpark(); }
     }
 }
-fn selected(bundle: &str, browser: bool, feishu: bool) -> bool {
-    const BROWSERS: &[&str] = &[
-        "com.google.Chrome",
-        "com.google.Chrome.helper",
-        "com.google.Chrome.helper.renderer",
-        "com.microsoft.edgemac",
-        "com.microsoft.edgemac.helper",
-        "com.microsoft.edgemac.helper.renderer",
-    ];
-    const FEISHU: &[&str] = &[
-        "com.electron.lark",
-        "com.electron.lark.helper",
-        "com.electron.lark.helper.renderer",
-        "com.electron.lark.helper.plugin",
-        "com.electron.lark.iron",
-    ];
-    (browser && BROWSERS.contains(&bundle)) || (feishu && FEISHU.contains(&bundle))
+#[cfg(any(test, target_os = "macos"))]
+fn selected(bundle: &str, browser: bool, feishu: bool) -> Option<&'static str> {
+    match bundle {
+        "com.google.Chrome" | "com.google.Chrome.helper" | "com.google.Chrome.helper.renderer"
+            if browser => Some("chrome"),
+        "com.microsoft.edgemac" | "com.microsoft.edgemac.helper" | "com.microsoft.edgemac.helper.renderer"
+            if browser => Some("edge"),
+        "com.electron.lark" | "com.electron.lark.helper" | "com.electron.lark.helper.renderer"
+        | "com.electron.lark.helper.plugin" | "com.electron.lark.iron"
+        | "com.bytedance.macos.feishu" | "com.bytedance.macos.feishu.helper"
+        | "com.bytedance.macos.feishu.helper.renderer" | "com.bytedance.macos.feishu.helper.plugin"
+        | "com.bytedance.macos.feishu.iron" if feishu => Some("feishu"),
+        _ => None,
+    }
 }
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, Serialize, PartialEq)]
+struct TargetActivity {
+    app: &'static str,
+    input: bool,
+    output: bool,
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn sample(_browser: bool, _feishu: bool) -> Result<(bool, bool), String> {
     Err("unsupported".into())
 }
 #[cfg(target_os = "macos")]
-fn sample(browser: bool, feishu: bool) -> Result<(bool, bool), String> {
+fn sample(browser: bool, feishu: bool) -> Result<Vec<TargetActivity>, String> {
     macos::sample(browser, feishu)
 }
 
@@ -197,7 +223,13 @@ mod macos {
         }
         Ok(value)
     }
-    pub fn sample(browser: bool, feishu: bool) -> Result<(bool, bool), String> {
+    // A background process with no bundle ID and proven idle IO cannot
+    // be keeping a meeting alive. Preserve uncertainty for all other cases.
+    unsafe fn possibly_active(object: u32) -> bool {
+        property::<u32>(object, *b"piri") != Ok(0) || property::<u32>(object, *b"piro") != Ok(0)
+    }
+
+    pub(super) fn sample(browser: bool, feishu: bool) -> Result<Vec<super::TargetActivity>, String> {
         unsafe {
             let mut size = 0;
             if AudioObjectGetPropertyDataSize(1, &address(*b"prs#"), 0, null(), &mut size) != 0
@@ -221,13 +253,13 @@ mod macos {
                 return Err("audio_processes_unavailable".into());
             }
             objects.truncate(size as usize / 4);
-            let (mut input, mut output) = (false, false);
+            let mut targets: Vec<super::TargetActivity> = Vec::new();
             let mut unknown = false;
             let mut selected_unknown = false;
             for object in objects {
-                let Ok(pid) = property::<i32>(object, *b"ppid") else { unknown = true; continue };
+                let Ok(pid) = property::<i32>(object, *b"ppid") else { unknown |= possibly_active(object); continue };
                 if pid <= 0 {
-                    unknown = true;
+                    unknown |= possibly_active(object);
                     continue;
                 }
                 if pid as u32 == std::process::id() {
@@ -245,7 +277,7 @@ mod macos {
                 ) != 0
                     || bundle.is_null()
                 {
-                    unknown = true;
+                    unknown |= possibly_active(object);
                     continue;
                 }
                 let mut name = [0i8; 1024];
@@ -255,25 +287,29 @@ mod macos {
                 // CoreAudio transfers ownership of the bundle CFString to the caller.
                 CFRelease(bundle);
                 if !valid {
-                    unknown = true;
+                    unknown |= possibly_active(object);
                     continue;
                 }
                 let id = std::ffi::CStr::from_ptr(name.as_ptr()).to_string_lossy();
-                if !super::selected(&id, browser, feishu) {
+                let Some(app) = super::selected(&id, browser, feishu) else { continue };
+                let input = property::<u32>(object, *b"piri");
+                let output = property::<u32>(object, *b"piro");
+                let (Ok(input), Ok(output)) = (input, output) else {
+                    selected_unknown = true;
                     continue;
+                };
+                if input == 0 && output == 0 { continue; }
+                if let Some(target) = targets.iter_mut().find(|target| target.app == app) {
+                    target.input |= input != 0;
+                    target.output |= output != 0;
+                } else {
+                    targets.push(super::TargetActivity { app, input: input != 0, output: output != 0 });
                 }
-                match property::<u32>(object, *b"piri") {
-                    Ok(value) => input |= value != 0,
-                    Err(_) => selected_unknown = true,
-                }
-                match property::<u32>(object, *b"piro") {
-                    Ok(value) => output |= value != 0,
-                    Err(_) => selected_unknown = true,
-                }
-                if input && output { return Ok((true, true)); }
             }
-            if selected_unknown || (unknown && !input && !output) { return Err("audio_process_identity_unavailable".into()); }
-            Ok((input, output))
+            if selected_unknown || (unknown && targets.is_empty()) {
+                return Err("audio_process_identity_unavailable".into());
+            }
+            Ok(targets)
         }
     }
 }
@@ -314,16 +350,24 @@ mod tests {
     }
     #[test]
     fn targets_exclude_self_safari_and_notification_helpers() {
-        assert!(selected("com.google.Chrome.helper", true, false));
-        assert!(selected("com.electron.lark.helper.renderer", false, true));
-        assert!(!selected("com.google.Chrome.helper", false, true));
+        assert_eq!(selected("com.google.Chrome.helper", true, false), Some("chrome"));
+        assert_eq!(selected("com.microsoft.edgemac.helper", true, false), Some("edge"));
+        for suffix in ["", ".helper", ".helper.renderer", ".helper.plugin", ".iron"] {
+            let bundle = format!("com.bytedance.macos.feishu{suffix}");
+            assert_eq!(selected(&bundle, false, true), Some("feishu"));
+            assert_eq!(selected(&bundle, true, false), None);
+        }
+        assert_eq!(selected("com.electron.lark.helper.renderer", false, true), Some("feishu"));
+        assert_eq!(selected("com.google.Chrome.helper", false, true), None);
         for id in [
             "com.citrolabs.ego.lite",
             "com.apple.WebKit.WebContent",
             "com.google.Chrome.framework.AlertNotificationService",
             "com.electron.lark-spoof",
+            "com.bytedance.macos.feishu-notifier",
+            "com.bytedance.macos.feishu.iron.other",
         ] {
-            assert!(!selected(id, true, true));
+            assert_eq!(selected(id, true, true), None);
         }
     }
 }

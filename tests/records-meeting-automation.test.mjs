@@ -59,9 +59,9 @@ test('queued stale native events cannot trigger immediate recording',()=>{
 test('background automation defaults off, requires a target, and persists independent target choices',async()=>{
  const root=await mkdtemp(join(tmpdir(),'meeting-auto-config-'));
  try{
-  assert.deepEqual(meetingAutomationConfig(await readConfig(root,{})),{enabled:false,browser:true,feishu:true});
+  assert.deepEqual(meetingAutomationConfig(await readConfig(root,{})),{enabled:false,browser:true,feishu:true,screenshots:false});
   await saveConfig(root,{AUTO_MEETING_ENABLED:'true',AUTO_MEETING_BROWSER:'false',AUTO_MEETING_FEISHU:'true'},{});
-  assert.deepEqual(meetingAutomationConfig(await readConfig(root,{})),{enabled:true,browser:false,feishu:true});
+  assert.deepEqual(meetingAutomationConfig(await readConfig(root,{})),{enabled:true,browser:false,feishu:true,screenshots:false});
   await assert.rejects(saveConfig(root,{AUTO_MEETING_FEISHU:'false'},{}),{code:'invalid_meeting_automation'});
   await saveConfig(root,{AUTO_MEETING_ENABLED:'false'},{});assert.equal(meetingAutomationConfig(await readConfig(root,{})).enabled,false);
  }finally{await rm(root,{recursive:true,force:true});}
@@ -149,8 +149,53 @@ test('automatic close seals the owned record even if its audio stream is already
   const {transform}=await import('esbuild'),vm=await import('node:vm');const app=await readFile(new URL('../apps/web/src/App.tsx',import.meta.url),'utf8');
   const line=app.split('\n').find(line=>line.includes('const meetingAutomation=useMeetingAutomation('));
   const code=(await transform(line+'\nexports.commands=meetingAutomation;',{loader:'tsx',format:'cjs'})).code;
-  let seals=0;const context={exports:{},useMeetingAutomation:(_config,report,commands)=>({...commands,report}),pendingStop:{current:null},authReady:true,boot:{meetingAutomation:{enabled:true}},record:{id:'auto-record'},recording:true,busy:false,stopping:{current:false},modal:null,quickRecord:async()=>undefined,activeId:{current:'auto-record'},capture:{current:{active:false}},stopCapture:async mode=>{assert.equal(mode,'seal');seals++;return true;},setError:()=>{}};
+  let seals=0;const context={exports:{},useMeetingAutomation:(_config,report,commands)=>({...commands,report}),pendingStop:{current:null},authReady:true,loading:false,syncCompanion:false,boot:{meetingAutomation:{enabled:true}},record:{id:'auto-record'},recording:true,busy:false,stopping:{current:false},modal:null,quickRecord:async()=>undefined,activeId:{current:'auto-record'},capture:{current:{active:false}},stopCapture:async mode=>{assert.equal(mode,'seal');seals++;return true;},setError:()=>{}};
   vm.runInNewContext(code,context);assert.equal(await context.exports.commands.stop('auto-record'),true);assert.equal(seals,1);
   assert.equal(await context.exports.commands.stop('different-record'),false);assert.equal(seals,1);
   const retryContext={...context,exports:{},recording:false,pendingStop:{current:{recordId:'auto-record',mode:'seal',title:''}}};vm.runInNewContext(code,retryContext);assert.equal(retryContext.exports.commands.report.recording,true);
+});
+
+test('macOS joins helper activity only within the same app and stops when that app goes quiet',()=>{
+  for(const app of ['chrome','edge','feishu']){
+    const engine=createMeetingAutomation(),other=app==='feishu'?'chrome':'feishu';
+    const playback={app:other,input:false,output:true};
+    const feed=(sampledAt,targets,report=idle)=>engine.sample({sampledAt,active:targets.length>0,targets},report);
+    for(let at=0;at<=8000;at+=2000)assert.equal(feed(at,[{app,input:true,output:false},playback]),null);
+    let decision;
+    for(let at=10000;at<=14000;at+=2000)decision=feed(at,[{app,input:false,output:true},playback]);
+    assert.equal(decision?.kind,'start');assert.equal(decision.app,app);
+    engine.started(recording.id);
+    for(let at=16000;at<=28000;at+=2000)assert.equal(feed(at,[playback,{app,input:true,output:false}],recording),null);
+    for(let at=30000;at<=38000;at+=2000)assert.equal(feed(at,[playback],recording),null);
+    assert.equal(feed(40000,[playback],recording)?.kind,'stop');
+    engine.stopped();
+    for(let at=42000;at<=46000;at+=2000)decision=feed(at,[playback,{app,input:true,output:true}]);
+    assert.equal(decision?.kind,'start','a new meeting can start while unrelated playback continues');
+  }
+});
+
+test('screenshot consent is independent, durable, validated, and revocable',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'meeting-window-config-'));
+  const config=async()=>meetingAutomationConfig(await readConfig(root,{}));
+  try{
+    assert.equal((await config()).screenshots,false);
+    await saveConfig(root,{AUTO_MEETING_ENABLED:'true'},{});
+    assert.equal((await config()).screenshots,false);
+    await saveConfig(root,{AUTO_MEETING_ENABLED:'false',AUTO_MEETING_SCREENSHOTS:'true',AUTO_MEETING_FEISHU:'false'},{});
+    assert.deepEqual(await config(),{enabled:false,screenshots:true,browser:true,feishu:false});
+    await assert.rejects(saveConfig(root,{AUTO_MEETING_BROWSER:'false'},{}),{code:'invalid_meeting_automation'});
+    await assert.rejects(saveConfig(root,{AUTO_MEETING_SCREENSHOTS:'yes'},{}),{code:'invalid_meeting_automation'});
+    await saveConfig(root,{AUTO_MEETING_SCREENSHOTS:'false'},{});
+    assert.equal((await config()).screenshots,false);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('deselecting an active app does not become an automatic stop signal',()=>{
+  const engine=createMeetingAutomation();
+  const targets=[{app:'feishu',input:true,output:true}];
+  for(let at=0;at<=4000;at+=2000)engine.sample({sampledAt:at,active:true,targets},idle);
+  assert.equal(engine.pending.app,'feishu');engine.started(recording.id);
+  engine.reconfigure({feishu:false,browser:true});
+  assert.equal(tick(engine,6000,18000,false,recording),null);
+  assert.equal(engine.pending,null);
 });

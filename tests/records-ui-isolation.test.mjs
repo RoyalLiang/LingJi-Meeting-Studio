@@ -239,3 +239,43 @@ test('correction candidates skip repeated transcript scans and discard outdated 
   assert.equal(scanned,10000);
   assert.equal(render([{id:'0',text:'字',revision:2}]),0);
 });
+
+test('macOS window sharing pins one meeting, skips unchanged frames, and discards late screen reads',async()=>{
+  const requests=[],uploads=[],frames=[];
+  let issue='',time=0,sample,active=false,level=20,cleanup;
+  const bridge=await component('audio/meeting-window.ts',{'@tauri-apps/api/core':{invoke:async(command,args)=>{
+    assert.equal(command,'meeting_window');requests.push(args);return frames.shift();
+  }}});
+  const {useMeetingScreenshots}=await component('audio/meeting-screenshots.ts',{
+    './meeting-window':bridge,
+    react:{useEffect:f=>{cleanup=f();},useState:value=>[value,next=>{if(typeof next==='string')issue=next;else if(value===false&&next===true)active=true;}],useCallback:f=>f,useRef:current=>({current})},
+    '../api':{messageOf:String,api:async(path,method,body)=>{uploads.push({path,method,body});return {accepted:true,full:uploads.length===3};}}
+  },{Image:class{async decode(){}},performance:{now:()=>time},navigator:{},window:{setTimeout,clearTimeout,setInterval:f=>{sample=f;return 1;},clearInterval:()=>{sample=undefined;}},
+    AbortController,document:{createElement:()=>({getContext:()=>({drawImage(){},getImageData:()=>({data:Uint8ClampedArray.of(level,level,level,255)})})})}});
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const render=(enabled,scope)=>useMeetingScreenshots('record','session',enabled,true,scope);
+  render(false,'chrome');cleanup();
+  const manual=render(true,undefined);assert.equal(requests.length,0);assert.ok(manual.supported);cleanup();
+  frames.push({issue:'ambiguous'});
+  const current=render(true,'chrome');await tick();
+  assert.equal(uploads.length,0);assert.match(issue,/多个/);assert.equal(requests[0].action,'auto');assert.ok(active);
+  frames.push({key:'one',jpeg:'first'});await sample();
+  assert.equal(requests.at(-1).scope,'chrome');
+  assert.equal(uploads[0].path,'/records/record/screenshots');
+  assert.deepEqual({...uploads[0].body},{sessionId:'session',surface:'window',jpeg:'first',consent:true});
+  time+=4500;await sample();assert.equal(requests.length,2);
+  time+=16000;frames.push({key:'one',jpeg:'unchanged'});await sample();assert.equal(uploads.length,1);
+  level=80;frames.push({key:'other',jpeg:'other'});await sample();
+  assert.equal(requests.at(-1).key,'one');assert.equal(uploads.length,1);assert.match(issue,/切换/);
+  frames.push({key:'one',jpeg:'slide'});await sample();assert.equal(uploads.length,2);
+  time+=16000;level=140;let release;frames.push(new Promise(done=>{release=done;}));
+  const late=sample();await current.stop();assert.equal(sample,undefined);
+  release({key:'one',jpeg:'late'});await late;assert.equal(uploads.length,2);
+  frames.push({key:'chosen',jpeg:'last'});current.selectWindow('chosen');await tick();
+  assert.equal(requests.at(-1).action,'manual');assert.equal(requests.at(-1).key,'chosen');
+  assert.equal(uploads.length,3);assert.match(issue,/24/);assert.equal(sample,undefined);cleanup();
+  frames.push({issue:'permission'});render(true,'feishu');await tick();
+  assert.match(issue,/隐私与安全性/);assert.equal(sample,undefined);assert.equal(uploads.length,3);
+  assert.equal(requests.some(item=>item.action==='permission'),false,'never request OS permission automatically');
+  cleanup();
+});

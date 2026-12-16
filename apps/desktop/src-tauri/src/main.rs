@@ -3,6 +3,8 @@ mod audio;
 #[cfg(feature = "smoke-test")] mod native_evolution_probe;
 #[cfg(feature = "smoke-test")] static NATIVE_EVOLUTION_PROBE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 mod meeting_watch;
+#[cfg(target_os = "macos")]
+mod meeting_window;
 mod config;
 mod profile_credential;
 mod integration_links;
@@ -53,7 +55,8 @@ fn schedule_webview(window: &WebviewWindow, state: &Client, idle: bool) {
     use std::sync::atomic::Ordering;
     use objc2_web_kit::{WKInactiveSchedulingPolicy as Policy, WKWebView};
     if !objc2::available!(macos = 14.0) { return; }
-    let idle = idle && state.updates.gate.can_throttle(state.captures.active());
+    let idle = idle && !window.state::<meeting_watch::MeetingWatch>().active()
+        && state.updates.gate.can_throttle(state.captures.active());
     if state.idle_throttle.swap(idle, Ordering::AcqRel) == idle { return; }
     let app = window.app_handle().clone();
     if window.with_webview(move |webview| {
@@ -61,6 +64,7 @@ fn schedule_webview(window: &WebviewWindow, state: &Client, idle: bool) {
         // both the start permit and actual capture state on the UI thread.
         let state = app.state::<Client>();
         let idle = state.idle_throttle.load(Ordering::Acquire) && state.menu_bar.fresh_idle()
+            && !app.state::<meeting_watch::MeetingWatch>().active()
             && state.updates.gate.can_throttle(state.captures.active());
         if !idle { state.idle_throttle.store(false, Ordering::Release); }
         // Tauri supplies the WKWebView on its main thread for this callback.
@@ -121,7 +125,45 @@ fn integration_open(window: WebviewWindow, state: State<'_, Client>, url: String
 #[tauri::command]
 fn meeting_watch_configure(window: WebviewWindow, state: State<'_, Client>, watch: State<'_, meeting_watch::MeetingWatch>, enabled: bool, browser: bool, feishu: bool, token: String) -> Result<bool, String> {
     authorize(&window, &state)?;
-    watch.configure(window.app_handle().clone(),enabled,browser,feishu,token)
+    let supported = watch.configure(window.app_handle().clone(),enabled,browser,feishu,token)?;
+    // The webview consumes native samples even while the main window is hidden.
+    #[cfg(target_os = "macos")]
+    schedule_webview(&window, &state, state.menu_bar.fresh_idle());
+    Ok(supported)
+}
+
+#[tauri::command]
+async fn meeting_window(
+    window: WebviewWindow,
+    state: State<'_, Client>,
+    action: String,
+    scope: String,
+    key: String,
+    record_id: Option<String>,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    authorize(&window, &state)?;
+    #[cfg(target_os = "macos")]
+    {
+        let captures = state.captures.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let active = || !matches!(action.as_str(), "auto" | "manual") ||
+                captures.direct_sessions().iter().any(|source| {
+                    source["stopped"] == false && source["purged"] == false &&
+                    record_id.as_deref().is_some_and(|id| source["recordId"] == id) &&
+                    session_id.as_deref().is_some_and(|id| source["source"]["sessionId"] == id)
+                });
+            if !active() { return Err("录音已结束".into()); }
+            let result = meeting_window::request(&action, &scope, &key)?;
+            if !active() { return Err("录音已结束".into()); }
+            Ok(result)
+        }).await.map_err(|error| error.to_string())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (action, scope, key, record_id, session_id);
+        Err("当前系统不支持原生会议窗口截图".into())
+    }
 }
 
 #[tauri::command]
@@ -494,6 +536,7 @@ fn main() {
             client_attention,
         audio_backup_directory,
         meeting_watch_configure,
+        meeting_window,
         capture_start,
         capture_direct_start, capture_direct_progress, capture_direct_stop, capture_direct_sessions, capture_direct_control, capture_direct_kind,
         capture_read,
@@ -520,6 +563,7 @@ fn main() {
             client_attention,
         audio_backup_directory,
         meeting_watch_configure,
+        meeting_window,
         capture_start,
         capture_direct_start, capture_direct_progress, capture_direct_stop, capture_direct_sessions, capture_direct_control, capture_direct_kind,
         capture_read,
@@ -580,7 +624,7 @@ fn main() {
                 profile: profile.clone(),
                 origin: origin.clone(), captures: Arc::new(audio::Captures::default()), resident: resident::Resident::default(), _lock: binding._lock, _backend: backend, updates, api });
             app.add_capability(CapabilityBuilder::new("local-capture").window("main").local(false).remote(format!("{origin}/*"))
-                .permission("allow-integration-open").permission("allow-audio-backup-directory").permission("allow-client-attention").permission("allow-meeting-watch-configure").permission("allow-capture-direct-kind").permission("allow-capture-direct-control").permission("allow-capture-direct-sessions").permission("allow-capture-direct-start").permission("allow-capture-direct-progress").permission("allow-capture-direct-stop").permission("allow-capture-start").permission("allow-capture-read").permission("allow-capture-ack").permission("allow-capture-progress").permission("allow-capture-stop").permission("allow-capture-inputs")
+                .permission("allow-integration-open").permission("allow-audio-backup-directory").permission("allow-client-attention").permission("allow-meeting-watch-configure").permission("allow-meeting-window").permission("allow-capture-direct-kind").permission("allow-capture-direct-control").permission("allow-capture-direct-sessions").permission("allow-capture-direct-start").permission("allow-capture-direct-progress").permission("allow-capture-direct-stop").permission("allow-capture-start").permission("allow-capture-read").permission("allow-capture-ack").permission("allow-capture-progress").permission("allow-capture-stop").permission("allow-capture-inputs")
                 .permission("allow-capture-applications").permission("allow-recording-widget-update").permission("allow-client-close").permission("allow-client-ready").permission("allow-client-status").permission("allow-client-theme").permission("allow-update-status").permission("allow-update-activity").permission("allow-update-check").permission("allow-update-download").permission("allow-update-install")
                 .permission("core:event:allow-listen").permission("core:event:allow-unlisten").permission("core:window:allow-start-dragging").permission("core:window:allow-internal-toggle-maximize").permission("core:window:allow-is-fullscreen"))?;
             app.add_capability(CapabilityBuilder::new("recording-widget").window("recording-widget").local(false).remote(format!("{origin}/*"))

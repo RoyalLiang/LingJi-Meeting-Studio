@@ -1,5 +1,17 @@
 fn main() {
     build_dsp();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=native/meeting-window.m");
+        cc::Build::new()
+            .file("native/meeting-window.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .flag("-mmacosx-version-min=14.6")
+            .compile("lingji_meeting_window");
+        for framework in ["ScreenCaptureKit", "ImageIO", "CoreGraphics", "Foundation"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     println!("cargo:rerun-if-env-changed=TTS_UPDATER_ENDPOINT");
     println!("cargo:rerun-if-env-changed=TTS_UPDATER_PUBLIC_KEY");
     const COMMANDS: &[&str] = &[
@@ -7,6 +19,7 @@ fn main() {
         "audio_backup_directory",
         "client_attention",
         "meeting_watch_configure",
+        "meeting_window",
         "capture_start",
         "capture_direct_start", "capture_direct_progress", "capture_direct_stop", "capture_direct_sessions", "capture_direct_control", "capture_direct_kind",
         "recording_widget_update",
@@ -34,6 +47,7 @@ fn main() {
         "audio_backup_directory",
         "client_attention",
         "meeting_watch_configure",
+        "meeting_window",
         "capture_start",
         "capture_direct_start", "capture_direct_progress", "capture_direct_stop", "capture_direct_sessions", "capture_direct_control", "capture_direct_kind",
         "recording_widget_update",

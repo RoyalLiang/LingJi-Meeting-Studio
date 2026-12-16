@@ -1,0 +1,22 @@
+.meeting-window-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 16px;
+}
+.meeting-window-choices .button {
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 44px;
+  background: var(--bg-subtle, var(--panel-2));
+}
+.meeting-window-choices .button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .meeting-window-choices .button:hover:not(:disabled) { background: var(--bg-subtle-hover, var(--border)); }
+}
+.meeting-window-choices .button:focus-visible { outline: 2px solid var(--focus-ring); }
+.meeting-window-choices .button:active { background: var(--accent-soft); }

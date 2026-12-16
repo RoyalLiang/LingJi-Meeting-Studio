@@ -12,6 +12,7 @@ import { learningServiceTarget, validLearningServiceTarget } from '../../../pack
 
 export const defaults = {
   AUTO_MEETING_ENABLED: 'false',
+  AUTO_MEETING_SCREENSHOTS: 'false',
   AUTO_MEETING_BROWSER: 'true',
   AUTO_MEETING_FEISHU: 'true',
   ASR_PROVIDER: 'doubao',
@@ -28,7 +29,7 @@ export const defaults = {
   DOUBAO_TRANSLATION_MODEL: 'doubao-seed-translation-250915',
   TRANSLATION_PROVIDER: 'auto',
 };
-const fields = ['AUTO_MEETING_ENABLED', 'AUTO_MEETING_BROWSER', 'AUTO_MEETING_FEISHU', 'LEARNING_SSH_HOST', 'LEARNING_REMOTE_BASE', 'TRANSLATION_PROVIDER', 'FUNASR_API_URL', 'FUNASR_MODEL', 'FUNASR_API_KEY', 'MINUTES_MODE', 'OPENAI_REALTIME_URL', 'OPENAI_REALTIME_MODEL', 'OPENAI_REALTIME_API_KEY', 'DOUBAO_TRANSLATION_API_URL', 'DOUBAO_TRANSLATION_API_KEY', 'DOUBAO_TRANSLATION_MODEL', 'DOUBAO_ASR_HOTWORDS', 'DOUBAO_ASR_CONTEXT', 'ASR_PROVIDER', 'DOUBAO_API_KEY', 'DOUBAO_ASR_URL', 'DOUBAO_ASR_RESOURCE_ID', 'ASR_API_URL', 'ASR_API_KEY', 'ASR_MODEL', 'DEEPGRAM_API_KEY', 'LLM_API_URL', 'LLM_API_KEY', 'LLM_MODEL', 'LLM_PROTOCOL', 'LLM_REASONING_EFFORT','LLM_MODEL_PROFILES','LLM_ROLE_MODELS','MEETING_TASK_BUDGET_USD'];
+const fields = ['AUTO_MEETING_ENABLED', 'AUTO_MEETING_SCREENSHOTS', 'AUTO_MEETING_BROWSER', 'AUTO_MEETING_FEISHU', 'LEARNING_SSH_HOST', 'LEARNING_REMOTE_BASE', 'TRANSLATION_PROVIDER', 'FUNASR_API_URL', 'FUNASR_MODEL', 'FUNASR_API_KEY', 'MINUTES_MODE', 'OPENAI_REALTIME_URL', 'OPENAI_REALTIME_MODEL', 'OPENAI_REALTIME_API_KEY', 'DOUBAO_TRANSLATION_API_URL', 'DOUBAO_TRANSLATION_API_KEY', 'DOUBAO_TRANSLATION_MODEL', 'DOUBAO_ASR_HOTWORDS', 'DOUBAO_ASR_CONTEXT', 'ASR_PROVIDER', 'DOUBAO_API_KEY', 'DOUBAO_ASR_URL', 'DOUBAO_ASR_RESOURCE_ID', 'ASR_API_URL', 'ASR_API_KEY', 'ASR_MODEL', 'DEEPGRAM_API_KEY', 'LLM_API_URL', 'LLM_API_KEY', 'LLM_MODEL', 'LLM_PROTOCOL', 'LLM_REASONING_EFFORT','LLM_MODEL_PROFILES','LLM_ROLE_MODELS','MEETING_TASK_BUDGET_USD'];
 const secretFields = new Set(['FUNASR_API_KEY', 'OPENAI_REALTIME_API_KEY', 'DOUBAO_TRANSLATION_API_KEY', 'DOUBAO_API_KEY', 'ASR_API_KEY', 'DEEPGRAM_API_KEY', 'LLM_API_KEY']);
 export const configured = value => Boolean(value && !/^(your[-_]|replace|mock|<|xxx)/i.test(value));
 export const reasoningEfforts = ['auto', 'default', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -109,8 +110,8 @@ async function persistConfig(root, input, env) {
   if(next.LLM_MODEL_PROFILES)modelProfile(next);
   parseModelRoles(next.LLM_ROLE_MODELS);
   if(next.MEETING_TASK_BUDGET_USD!==undefined)requireThat(Number.isFinite(Number(next.MEETING_TASK_BUDGET_USD))&&Number(next.MEETING_TASK_BUDGET_USD)>=0,'invalid_task_budget',400);
-  for(const key of ['AUTO_MEETING_ENABLED','AUTO_MEETING_BROWSER','AUTO_MEETING_FEISHU'])requireThat(['true','false'].includes(next[key]),'invalid_meeting_automation',400);
-  requireThat(next.AUTO_MEETING_ENABLED!=='true' || next.AUTO_MEETING_BROWSER==='true' || next.AUTO_MEETING_FEISHU==='true','invalid_meeting_automation',400);
+  for(const key of ['AUTO_MEETING_ENABLED','AUTO_MEETING_SCREENSHOTS','AUTO_MEETING_BROWSER','AUTO_MEETING_FEISHU'])requireThat(['true','false'].includes(next[key]),'invalid_meeting_automation',400);
+  requireThat((next.AUTO_MEETING_ENABLED!=='true' && next.AUTO_MEETING_SCREENSHOTS!=='true') || next.AUTO_MEETING_BROWSER==='true' || next.AUTO_MEETING_FEISHU==='true','invalid_meeting_automation',400);
   const learningTarget=learningServiceTarget(next);
   requireThat((!learningTarget.host && !learningTarget.remoteBase) || validLearningServiceTarget(learningTarget),'invalid_learning_service_config',400);
   requireThat(['doubao', 'deepgram', 'openai-compatible', 'funasr', 'sensevoice-local'].includes(next.ASR_PROVIDER), 'invalid_asr_provider', 400);
@@ -163,7 +164,7 @@ export const audioMinutesEnabled = config => ['openai-realtime', 'doubao-audio',
 
 export const doubaoAudioEnabled = config => ['doubao-audio', 'doubao-audio-only'].includes(config.MINUTES_MODE);
 
-export const meetingAutomationConfig=config=>({enabled:config.AUTO_MEETING_ENABLED==='true',browser:config.AUTO_MEETING_BROWSER!=='false',feishu:config.AUTO_MEETING_FEISHU!=='false'});
+export const meetingAutomationConfig=config=>({enabled:config.AUTO_MEETING_ENABLED==='true',browser:config.AUTO_MEETING_BROWSER!=='false',feishu:config.AUTO_MEETING_FEISHU!=='false',screenshots:config.AUTO_MEETING_SCREENSHOTS==='true'});
 
 // Automatic text minutes remain available without granting permission to send raw audio.
 export function recordMinutesConfig(record,config){

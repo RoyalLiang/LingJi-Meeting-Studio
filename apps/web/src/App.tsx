@@ -5,6 +5,8 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import type { CopySummary } from './sync/journal';
 import type { AccountOverview } from './components/PrivateSyncSettings';
 import {useMeetingScreenshots} from './audio/meeting-screenshots';
+import type {MeetingTarget} from './meeting-automation';
+import {MeetingWindowPicker} from './components/MeetingWindowPicker';
 import { Auth, type AccountLogin } from './components/AccountLogin';
 const loadPrivateSyncSettings = () => import('./components/PrivateSyncSettings').then(module => ({ default: module.PrivateSyncSettings }));
 const PrivateSyncSettings = memo(lazy(loadPrivateSyncSettings));
@@ -330,11 +332,25 @@ function Workspace() {
    if(meetingPage==='transcript' && transcriptTarget?.recordId===id)return;
    if(scrollRoot.current&&id)scrollRoot.current.scrollTop=meetingScroll.current[`${id}:${meetingPage}`]||0;},[id,meetingPage]);
   const stopping = useRef(false), capture = useRef<CaptureController | null>(null), activeId = useRef(''), mounted = useRef(true), fileInput = useRef<HTMLInputElement>(null);
-  const screenshotSession = record?.sources.find(source=>!source.stopped)?.sessionId;
-  const screenshots = useMeetingScreenshots(record?.id,screenshotSession,authReady&&recording&&record?.capture==='recording');
+  const [linkedMeeting,setLinkedMeeting]=useState<{id:string;app?:MeetingTarget['app']}>();
+  const nativeWindows=localBackend && boot?.nativeAudioTransport==='native-file-v1' && isTauri() && /Mac/.test(navigator.userAgent);
+  const screenshotSession = (nativeWindows && record?.id===activeId.current ? capture.current?.sources : record?.sources)?.find(source=>!source.stopped)?.sessionId;
+  const targets=boot?.meetingAutomation;
+  const linkedApp=linkedMeeting?.id===record?.id ? linkedMeeting?.app : undefined;
+  const windowScope=linkedApp ? ((linkedApp==='feishu'?targets?.feishu:targets?.browser) ? linkedApp : undefined)
+    : targets?.browser ? (targets.feishu?'all':'browser') : targets?.feishu?'feishu':undefined;
+  const screenshots = useMeetingScreenshots(record?.id,screenshotSession,
+    authReady&&recording&&!stopping.current&&record?.id===activeId.current&&(nativeWindows || record?.capture==='recording'),
+    nativeWindows,targets?.screenshots && linkedMeeting?.id!=='' ? windowScope : undefined);
+  async function startLinkedMeeting(app?:MeetingTarget['app']) {
+    setLinkedMeeting({id:'',app});
+    let started;
+    try { started=await quickRecord();return started; }
+    finally { setLinkedMeeting(started ? {id:started,app} : undefined); }
+  }
   const pendingStop = useRef<{recordId:string;mode:'pause'|'seal';title:string}|null>(null);
   // Keep ownership while a failed seal needs retry after capture has stopped.
-  const meetingAutomation=useMeetingAutomation(authReady ? boot?.meetingAutomation : undefined,{id:record?.id || '',recording:recording || Boolean(pendingStop.current?.recordId===activeId.current && pendingStop.current?.mode==='seal'),paused:record?.capture==='paused',busy:busy || stopping.current,startBlocked:Boolean(modal)},{start:quickRecord,stop:async ownedId=>activeId.current===ownedId ? stopCapture('seal') : false,error:setError});
+  const meetingAutomation=useMeetingAutomation(authReady && !syncCompanion ? boot?.meetingAutomation : undefined,{id:record?.id || '',recording:recording || Boolean(pendingStop.current?.recordId===activeId.current && pendingStop.current?.mode==='seal'),paused:record?.capture==='paused',busy:busy || stopping.current,startBlocked:loading || Boolean(modal)},{start:app=>startLinkedMeeting(app),stop:async ownedId=>activeId.current===ownedId ? stopCapture('seal') : false,error:setError});
   useNativeMenuBar({ authenticated: authReady, recordTitle: record?.title || '', capture: record?.capture || 'idle', recording, busy: loading || busy || stopping.current,
     connection: !online && !localBackend ? 'offline' : !id ? 'idle' : connectionState }, {
     pause: () => { if (!stopping.current) void stopCapture('pause'); },
@@ -759,7 +775,8 @@ function Workspace() {
   const screenshotStatus = record && (screenshots?.issue || record.visualRevision)
     ? <p className="meeting-screenshot-status" role="status">{screenshots?.issue || (record.minutes?.screenshotInput || record.liveMinutes?.screenshotInput
       ? ((record.minutes?.screenshotInput || record.liveMinutes?.screenshotInput)?.used ? '纪要已参考会议截图' : '本次纪要未使用截图')
-      : `已保存 ${record.visualRevision} 张会议截图`)}</p>
+      : `已保存 ${record.visualRevision} 张会议截图`)}{nativeWindows&&recording&&screenshots.issue&&screenshots.active&&
+        <Button variant="ghost" disabled={busy} onClick={()=>{void screenshots.stop();setModal('meeting-visual');}}>选择窗口</Button>}</p>
     : null;
   const showContextToggle = (homeActive || (agentOpen && automationVisible)) && modal !== 'settings';
   const contextLabel = agentOpen && automationVisible ? '自动化任务' : '速览';
@@ -836,7 +853,9 @@ function Workspace() {
     {voiceOpen&&<Suspense fallback={null}><VoiceprintDialog scope="all" close={()=>setVoiceOpen(false)} open={recording||busy?undefined:next=>{setVoiceOpen(false);setModal(null);chooseScope('all');selectRecord(next);}}/></Suspense>}
     {modal === 'directory' && <WorkspaceEditor directory={editingDirectory} save={saveDirectory} close={()=>{setModal(archiveIds.length?'archive':null);}}/>}
     {modal === 'archive' && <ArchiveRecords key={archiveInitial||'inbox'} directories={directories} count={archiveIds.length} initial={archiveInitial} save={saveArchive} close={()=>{setModal(null);setArchiveIds([]);}} create={newDirectory}/>}
-{modal === 'meeting-visual' && <Modal title="会议画面" onClose={()=>setModal(null)}><p>选择飞书或 Chrome 会议窗口，也可选择 Chrome 会议标签页。录制期间会自动截取变化的画面，并发送给配置的纪要模型作为补充资料。</p><div className="actions"><Button variant="primary" disabled={!recording||!screenshotSession} onClick={()=>{setModal(null);void screenshots.start();}}>选择会议窗口</Button></div></Modal>}
+      {modal==='meeting-visual' && nativeWindows && recording && screenshotSession &&
+        <MeetingWindowPicker key={screenshotSession} close={()=>setModal(null)} select={key=>{setModal(null);screenshots.selectWindow(key);}}/>}
+      {modal === 'meeting-visual' && !nativeWindows && <Modal title="会议画面" onClose={()=>setModal(null)}><p>选择飞书或 Chrome 会议窗口，也可选择 Chrome 会议标签页。录制期间会自动截取变化的画面，并发送给配置的纪要模型作为补充资料。</p><div className="actions"><Button variant="primary" disabled={!recording||!screenshotSession} onClick={()=>{setModal(null);void screenshots.start();}}>选择会议窗口</Button></div></Modal>}
       {modal === 'capture' && <CaptureSetup connected={connectedKinds} signals={signals} issues={captureIssues} busy={busy} onConnect={kind => void startCapture(kind)} onMicrophoneOff={() => void toggleMicrophone()} onClose={() => {
         setModal(null);
         const pending=pendingQuickCleanup.current;

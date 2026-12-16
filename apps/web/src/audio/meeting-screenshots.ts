@@ -1,13 +1,17 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, messageOf} from '../api';
+import {readMeetingWindow, type WindowScope} from './meeting-window';
 
 function meaningfullyChanged(previous: Uint8ClampedArray | undefined, next: Uint8ClampedArray) {
   if (!previous) return true;
-  let difference = 0;
+  let difference = 0, changed = 0;
   for (let i = 0; i < next.length; i += 4) {
-    difference += Math.max(Math.abs(previous[i] - next[i]), Math.abs(previous[i+1] - next[i+1]), Math.abs(previous[i+2] - next[i+2]));
+    const delta = Math.max(Math.abs(previous[i] - next[i]), Math.abs(previous[i+1] - next[i+1]), Math.abs(previous[i+2] - next[i+2]));
+    difference += delta;
+    if(delta>=28)changed++;
   }
-  return difference / (next.length / 4) >= 6;
+  // A changed chart or paragraph can occupy only a small part of a slide.
+  return difference / (next.length / 4) >= 6 || changed >= next.length / 4 * 0.04;
 }
 
 async function encodeScreenshot(canvas:HTMLCanvasElement) {
@@ -25,10 +29,11 @@ async function encodeScreenshot(canvas:HTMLCanvasElement) {
   });
 }
 
-export function useMeetingScreenshots(recordId: string | undefined, sessionId: string | undefined, enabled: boolean) {
+export function useMeetingScreenshots(recordId: string | undefined, sessionId: string | undefined, enabled: boolean, native=false, autoScope?:WindowScope) {
   const [active, setActive] = useState(false), [picking, setPicking] = useState(false), [issue, setIssue] = useState('');
   const generation = useRef(0), stream = useRef<MediaStream | null>(null), interval = useRef<number | undefined>(undefined);
   const pending = useRef<Promise<void> | undefined>(undefined);
+  const stoppedSession=useRef<string|undefined>(undefined);
   const player = useRef<HTMLVideoElement | null>(null);
   const upload = useRef<AbortController | null>(null);
   const stopTrack = useCallback(() => {
@@ -45,14 +50,77 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
     setActive(false);
     setPicking(false);
     setIssue('');
+    if(enabled && native && autoScope && recordId && sessionId && stoppedSession.current!==sessionId)startNative(autoScope);
     return stopTrack;
-  }, [recordId, sessionId, enabled, stopTrack]);
+  }, [recordId, sessionId, enabled, stopTrack, native, autoScope]);
 
   async function stop() {
+    stoppedSession.current=sessionId;
     stopTrack();
     setActive(false);
     setPicking(false);
+    setIssue('');
     await pending.current;
+  }
+
+  async function saveFrame(jpeg:string,surface:'browser'|'window') {
+    const controller=upload.current=new AbortController();
+    const timeout=window.setTimeout(()=>controller.abort(),6000);
+    const saved = await api<{full:boolean;accepted?:boolean}>(`/records/${recordId}/screenshots`, 'POST', {sessionId, surface, jpeg, consent:true}, controller.signal)
+      .finally(()=>{window.clearTimeout(timeout);if(upload.current===controller)upload.current=null;});
+    if (saved.full && !controller.signal.aborted) {
+      stoppedSession.current=sessionId;
+      stopTrack();
+      setActive(false);
+      setIssue('已保存 24 张会议截图。');
+    }
+    return saved;
+  }
+
+  function startNative(scope:WindowScope,selectedKey='') {
+    if(!enabled || !native || !recordId || !sessionId)return;
+    stopTrack();
+    const current=generation.current;
+    let key=selectedKey,loading=false,savedAt=-Infinity;
+    let previous:Uint8ClampedArray|undefined;
+    const canvas=document.createElement('canvas');
+    canvas.width=32;canvas.height=18;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    if(!ctx){setIssue('当前环境无法生成会议截图。');return;}
+    ctx.imageSmoothingQuality='high';
+    setActive(true);
+    setIssue('');
+    const sample=async()=>{
+      if(generation.current!==current || loading || performance.now()-savedAt<15000)return;
+      loading=true;
+      try{
+        const frame=await readMeetingWindow(recordId,sessionId,scope,!selectedKey,key);
+        if(generation.current!==current)return;
+        if(frame.issue!==undefined){
+          if(frame.denied){stopTrack();setActive(false);}
+          setIssue(frame.issue);
+          return;
+        }
+        key=frame.key;
+        const image=new Image();
+        image.src='data:image/jpeg;base64,'+frame.jpeg;
+        await image.decode();
+        if(generation.current!==current)return;
+        ctx.drawImage(image,0,0,canvas.width,canvas.height);
+        const next=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+        if(!meaningfullyChanged(previous,next)){setIssue('');return;}
+        const saved=await saveFrame(frame.jpeg,'window');
+        if(generation.current!==current || saved.accepted===false)return;
+        previous=next;savedAt=performance.now();
+        setIssue('');
+      }catch(error){
+        if(generation.current===current)setIssue(messageOf(error));
+      }finally{loading=false;}
+    };
+    // The native call is a bounded one-shot. A late result must not delay
+    // sealing audio or upload a frame into a different session.
+    interval.current=window.setInterval(sample,4500);
+    void sample();
   }
 
   async function start() {
@@ -114,19 +182,12 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
             setIssue('当前画面过大，画面变化后会再试。');
             return;
           }
-          const controller=upload.current=new AbortController();
-          const timeout=window.setTimeout(()=>controller.abort(),6000);
-          const saved = await api<{full:boolean;accepted?:boolean}>(`/records/${recordId}/screenshots`, 'POST', {sessionId, surface, jpeg, consent:true}, controller.signal)
-            .finally(()=>{window.clearTimeout(timeout);if(upload.current===controller)upload.current=null;});
+          const saved = await saveFrame(jpeg,surface);
           if (generation.current !== current) return;
           if(saved.accepted===false&&!saved.full)return;
           previous = next;
           savedAt = performance.now();
-          setIssue(saved.full ? '已保存 24 张会议截图。' : '');
-          if (saved.full) {
-            stopTrack();
-            setActive(false);
-          }
+          setIssue('');
         } catch (error) {
           if (generation.current === current) setIssue(messageOf(error));
         }
@@ -148,5 +209,5 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
     }
   }
 
-  return {active, picking, issue, start, stop, supported:typeof navigator.mediaDevices?.getDisplayMedia === 'function'};
+  return {active, picking, issue, start, stop, selectWindow:(key:string)=>startNative('all',key), supported:native||typeof navigator.mediaDevices?.getDisplayMedia === 'function'};
 }
