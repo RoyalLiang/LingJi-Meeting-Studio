@@ -8,13 +8,13 @@ pub struct Report {
     pub capture: String,
     pub recording: bool,
     pub busy: bool,
-    pub pending_count: u64,
+    pub pending_count: Option<u64>,
     pub connection: String,
 }
 
 impl Report {
     pub fn idle(&self) -> bool {
-        !self.busy && !self.recording && self.pending_count == 0
+        !self.busy && !self.recording && self.pending_count == Some(0)
             && !matches!(self.capture.as_str(), "paused" | "recording")
     }
     pub fn display_ttl(&self, native_active: bool) -> std::time::Duration {
@@ -47,7 +47,7 @@ pub fn present(report: &Report, native_active: bool, fresh: bool) -> Presentatio
         ("录音", "正在记录")
     } else if report.capture == "paused" {
         ("暂停", "本场已暂停")
-    } else if report.pending_count > 0 {
+    } else if report.pending_count.is_some_and(|count| count > 0) {
         ("补传", "正在等待音频补传")
     } else if !report.authenticated {
         ("", "请先登录")
@@ -82,10 +82,9 @@ pub fn present(report: &Report, native_active: bool, fresh: bool) -> Presentatio
         } else {
             "后台状态待确认".into()
         },
-        queue: if fresh {
-            format!("待上传音频：{} 段", report.pending_count)
-        } else {
-            "待上传音频：待确认".into()
+        queue: match report.pending_count.filter(|_| fresh) {
+            Some(count) => format!("待上传音频：{count} 段"),
+            None => "待上传音频：待确认".into(),
         },
         pause: safe && recording,
         resume: safe && !recording && report.capture == "paused",
@@ -194,7 +193,7 @@ mod tests {
     }
     #[test]
     fn idle_display_ttl_never_applies_to_live_controls_or_backlog() {
-        let empty = Report::default();
+        let empty = Report { pending_count: Some(0), ..Default::default() };
         assert_eq!(empty.display_ttl(false).as_secs(), 13);
         assert_eq!(empty.display_ttl(true).as_secs(), 5);
         for report in [
@@ -202,7 +201,8 @@ mod tests {
             Report { busy: true, ..Default::default() },
             Report { capture: "paused".into(), ..Default::default() },
             Report { capture: "recording".into(), ..Default::default() },
-            Report { pending_count: 1, ..Default::default() },
+            Report { pending_count: Some(1), ..Default::default() },
+            Report::default(),
         ] { assert_eq!(report.display_ttl(false).as_secs(), 5); }
     }
     #[test]
@@ -220,8 +220,9 @@ mod tests {
         r.capture = "paused".into();
         let p = present(&r, false, true);
         assert!(p.resume && p.finish && !p.pause);
+        assert_eq!(p.queue, "待上传音频：待确认");
         r.capture = "completed".into();
-        r.pending_count = 4;
+        r.pending_count = Some(4);
         assert_eq!(present(&r, false, true).title, "补传");
         let stale = present(&r, false, false);
         assert!(!stale.pause && !stale.resume && !stale.finish);

@@ -10,6 +10,9 @@ type Actions = { pause: () => void; resume: () => void; finish: () => void; sett
 export function useNativeMenuBar(state: MenuState, actions: Actions) {
   const monitoring=state.recording||state.busy||state.capture==='paused'||state.capture==='recording';
   const latest = useRef({ state, actions }); latest.current = { state, actions };
+  const queue = useRef<{pending: number | null; reading: boolean; revision: number}>({
+    pending: null, reading: false, revision: 0,
+  });
   const appearance=useRef<ReturnType<typeof nativeThemeSync>|null>(null);
   if(!appearance.current)appearance.current=nativeThemeSync(theme=>invoke('client_theme',{theme}));
   useEffect(()=>{
@@ -23,34 +26,53 @@ export function useNativeMenuBar(state: MenuState, actions: Actions) {
     if (!isTauri()) return;
     let live = true, publishing = false, changed = false;
     let delay = monitoring ? 1000 : 3000;
-    let timer = window.setInterval(() => void publish(), delay);
+    let timer = window.setInterval(tick, delay);
     function schedule(next: number) {
       if (next === delay || !live) return;
       clearInterval(timer);
       delay = next;
-      timer = window.setInterval(() => void publish(), delay);
+      timer = window.setInterval(tick, delay);
     }
     const publish = async () => {
-      if (!live || publishing) return;
+      if (!live) return;
+      if (publishing) { changed = true; return; }
       publishing = true;
       void appearance.current?.set(document.documentElement.dataset.theme).catch(()=>{});
       try {
-        const pending = await pendingCount(undefined, !monitoring);
-        if (live) {
-          const {theme,...report}=latest.current.state;
-          await invoke('client_status', { report: { ...report, pendingCount: pending } });
-          // Only an empty, inactive report has a longer native display TTL.
-          if (!monitoring) schedule(pending ? 3000 : 8000);
-        }
+        const pending = queue.current.pending;
+        const {theme,...report}=latest.current.state;
+        await invoke('client_status', { report: { ...report, pendingCount: pending } });
+        // Only an empty, inactive report has a longer native display TTL.
+        if (!monitoring) schedule(pending === 0 ? 8000 : 3000);
       } catch { if (!monitoring) schedule(3000); }
       finally {
         publishing = false;
         if (changed && live) { changed = false; void publish(); }
       }
     };
-    const queueChanged = () => { if (publishing) changed = true; else void publish(); };
-    if (!monitoring) document.addEventListener('meeting:queue-changed', queueChanged);
-    void publish();
+    function tick() {
+      if (!live) return;
+      const snapshot = queue.current;
+      if (!snapshot.reading) {
+        snapshot.reading = true;
+        const revision = snapshot.revision;
+        // An IndexedDB read must never hold a recording-control update.
+        void pendingCount(undefined, !monitoring).catch(() => null).then(pending => {
+          snapshot.reading = false;
+          if (revision !== snapshot.revision || pending === snapshot.pending) return;
+          snapshot.pending = pending;
+          if (live) void publish();
+        });
+      }
+      void publish();
+    }
+    const queueChanged = () => {
+      queue.current.revision++;
+      queue.current.pending = null;
+      if (!monitoring) tick();
+    };
+    document.addEventListener('meeting:queue-changed', queueChanged);
+    tick();
     return()=>{live=false;clearInterval(timer);document.removeEventListener('meeting:queue-changed', queueChanged);};
   },[monitoring,state.authenticated,state.recordTitle,state.capture,state.connection,state.busy]);
   useEffect(()=>{

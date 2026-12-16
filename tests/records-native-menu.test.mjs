@@ -32,7 +32,8 @@ async function harness(pending=async()=>7) {
 test('native menu reports account-wide queue count and uses current callbacks', async () => {
   const h = await harness();
   assert.equal(h.calls[0].command, 'client_status');
-  assert.equal(h.calls[0].input.report.pendingCount, 7);
+  assert.equal(h.calls[0].input.report.pendingCount, null);
+  assert.equal(h.calls.at(-1).input.report.pendingCount, 7);
   h.event('status-pause'); assert.deepEqual(h.actions, ['pause']);
   h.refs[0].current = { state: { ...h.state, capture: 'paused', recording: false }, actions: h.callbacks };
   h.event('status-pause'); h.event('status-resume'); h.event('status-finish');
@@ -51,8 +52,9 @@ test('busy, signed-out and completed meetings cannot trigger recording controls'
 
 test('unmount stops reports from an old renderer lifecycle', async () => {
   const h = await harness(); h.cleanup();
+  const count = h.calls.length;
   h.timers[0](); await new Promise(resolve => setImmediate(resolve));
-  assert.equal(h.calls.length, 1); assert.deepEqual(h.actions, []);
+  assert.equal(h.calls.length, count); assert.deepEqual(h.actions, []);
 });
 
 test('native updater menu listener shares dropdown preferences and rechecks the recording gate', async () => {
@@ -134,6 +136,23 @@ test('native appearance updates immediately and heartbeats do not reset it', asy
 test('pending audio storage cannot delay a theme change',async()=>{
  const h=await harness(()=>new Promise(()=>{}));h.render({...h.state,theme:'dark'});await new Promise(resolve=>setImmediate(resolve));
  assert.ok(h.calls.some(c=>c.command==='client_theme'&&c.input.theme==='dark'));h.cleanup();
+});
+
+test('a stalled queue read cannot block a resumed renderer from publishing paused recording controls', async () => {
+  let reads = 0;
+  const h = await harness(async () => { reads++; return new Promise(() => {}); });
+  h.render({...h.state, capture:'paused', recording:false});
+  await new Promise(resolve => setImmediate(resolve));
+  h.timers.at(-1)();
+  await new Promise(resolve => setImmediate(resolve));
+  const report = h.calls.at(-1).input.report;
+  assert.equal(report.capture, 'paused');
+  assert.equal(report.authenticated, true);
+  assert.equal(report.pendingCount, null);
+  assert.equal(reads, 1);
+  h.event('status-resume');
+  assert.deepEqual(h.actions, ['resume']);
+  h.cleanup();
 });
 
 test('idle menu reports slow down within the native freshness window and publish immediately on state changes',async()=>{

@@ -18,7 +18,9 @@ pub fn native_heartbeat(app: &AppHandle) {
     });
     if hide { hide_floating(app); }
     if notify { let _ = app.emit_to("recording-widget", "recording-widget-state", report); }
-    client.menu_bar.report(crate::menu_status::Report { authenticated:true,record_title:"当前会议".into(),capture:if status.recording {"recording"} else if status.paused {"paused"} else {"sealed"}.into(),recording:status.recording,busy:false,pending_count:status.pending_count,connection:"local".into() });
+    // The native backlog cannot establish that the renderer's queued audio is empty.
+    let pending_count = (status.pending_count > 0).then_some(status.pending_count);
+    client.menu_bar.report(crate::menu_status::Report { authenticated:true,record_title:"当前会议".into(),capture:if status.recording {"recording"} else if status.paused {"paused"} else {"sealed"}.into(),recording:status.recording,busy:false,pending_count,connection:"local".into() });
 }
 
 const WIDTH: f64 = 340.0;
