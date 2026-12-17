@@ -147,12 +147,12 @@ test('automation retries a failed stop without giving up ownership or stopping m
 
 test('automatic close seals the owned record even if its audio stream is already inactive',async()=>{
   const {transform}=await import('esbuild'),vm=await import('node:vm');const app=await readFile(new URL('../apps/web/src/App.tsx',import.meta.url),'utf8');
-  const line=app.split('\n').find(line=>line.includes('const meetingAutomation=useMeetingAutomation('));
+  const line=app.slice(app.indexOf('  const sealing = pendingStop.'),app.indexOf('  useNativeMenuBar('));
   const code=(await transform(line+'\nexports.commands=meetingAutomation;',{loader:'tsx',format:'cjs'})).code;
-  let seals=0;const context={exports:{},useMeetingAutomation:(_config,report,commands)=>({...commands,report}),pendingStop:{current:null},authReady:true,loading:false,syncCompanion:false,boot:{meetingAutomation:{enabled:true}},record:{id:'auto-record'},recording:true,busy:false,stopping:{current:false},modal:null,quickRecord:async()=>undefined,activeId:{current:'auto-record'},capture:{current:{active:false}},stopCapture:async mode=>{assert.equal(mode,'seal');seals++;return true;},setError:()=>{}};
-  vm.runInNewContext(code,context);assert.equal(await context.exports.commands.stop('auto-record'),true);assert.equal(seals,1);
+  let seals=0;const context={exports:{},useMeetingAutomation:(_config,report,commands)=>({...commands,report}),screenshots:{windowClosedAt:8100},pendingStop:{current:null},authReady:true,loading:false,syncCompanion:false,boot:{meetingAutomation:{enabled:true}},record:{id:'auto-record'},recording:true,busy:false,stopping:{current:false},modal:null,quickRecord:async()=>undefined,activeId:{current:'auto-record'},capture:{current:{active:false}},stopCapture:async mode=>{assert.equal(mode,'seal');seals++;return true;},setError:()=>{}};
+  vm.runInNewContext(code,context);assert.equal(context.exports.commands.report.windowClosedAt,8100);assert.equal(await context.exports.commands.stop('auto-record'),true);assert.equal(seals,1);
   assert.equal(await context.exports.commands.stop('different-record'),false);assert.equal(seals,1);
-  const retryContext={...context,exports:{},recording:false,pendingStop:{current:{recordId:'auto-record',mode:'seal',title:''}}};vm.runInNewContext(code,retryContext);assert.equal(retryContext.exports.commands.report.recording,true);
+  const retryContext={...context,exports:{},recording:false,pendingStop:{current:{recordId:'auto-record',mode:'seal',title:''}}};vm.runInNewContext(code,retryContext);assert.equal(retryContext.exports.commands.report.recording,true);assert.equal(retryContext.exports.commands.report.sealing,true);
 });
 
 test('macOS joins helper activity only within the same app and stops when that app goes quiet',()=>{
@@ -198,4 +198,70 @@ test('deselecting an active app does not become an automatic stop signal',()=>{
   engine.reconfigure({feishu:false,browser:true});
   assert.equal(tick(engine,6000,18000,false,recording),null);
   assert.equal(engine.pending,null);
+});
+
+function linked(app='feishu'){
+  const engine=createMeetingAutomation();
+  const feed=(sampledAt,target={},report=recording)=>engine.sample({sampledAt,active:true,
+    targets:[{app,input:false,output:true,pids:[41],...target}]},report);
+  for(let at=0;at<=4000;at+=2000)feed(at,{input:true},idle);
+  assert.equal(engine.pending.kind,'start');
+  engine.started(recording.id);
+  return {engine,feed};
+}
+
+test('another playback process from the same app cannot hold a departed meeting open',()=>{
+  for(const app of ['feishu','chrome','edge']){
+    const {feed}=linked(app);
+    for(let at=6000;at<16000;at+=2000)assert.equal(feed(at,{pids:[72]}),null);
+    assert.equal(feed(16000,{pids:[72]})?.kind,'stop');
+  }
+});
+
+test('confirmed window loss plus residual one-way audio stops only the linked meeting',()=>{
+  for(const input of [true,false]){
+    const {feed,engine}=linked();
+    for(let at=6000;at<=26000;at+=2000)assert.equal(feed(at,{input,output:!input}),null);
+    assert.equal(engine.pending,null,'mute alone is not departure');
+    for(let at=28000;at<38000;at+=2000)assert.equal(feed(at,{input,output:!input},{...recording,windowClosedAt:at}),null);
+    assert.equal(feed(38000,{input,output:!input},{...recording,windowClosedAt:38000})?.kind,'stop');
+  }
+});
+
+test('a restored window, expired evidence or recovered audio cancels the pending stop',()=>{
+  const {feed,engine}=linked('chrome');
+  for(let at=6000;at<=14000;at+=2000)feed(at,{}, {...recording,windowClosedAt:at});
+  assert.equal(engine.pending.kind,'stop');
+  assert.equal(feed(16000),null);
+  assert.equal(engine.pending,null);
+  for(let at=18000;at<=30000;at+=2000)assert.equal(feed(at,{}, {...recording,windowClosedAt:18000}),null);
+  assert.equal(engine.pending,null);
+  for(let at=32000;at<=40000;at+=2000)feed(at,{pids:[82]});
+  assert.equal(feed(42000,{pids:[82],input:true}),null);
+  for(let at=44000;at<=60000;at+=2000)assert.equal(feed(at,{pids:[82]}),null);
+  assert.equal(engine.pending,null,'a replacement duplex device owns its subsequent one-way activity');
+});
+
+test('a transient empty UI snapshot cannot silently surrender an automatic recording',()=>{
+  const {feed,engine}=linked();
+  feed(6000,{}, {...idle,busy:true});
+  feed(8000,{}, {...idle,recording:true});
+  assert.equal(tick(engine,10000,20000,false,recording)?.kind,'stop');
+});
+
+test('alternating input and playback after a brief gap do not look like sustained one-way audio',()=>{
+  const {feed,engine}=linked();
+  sample(engine,6000,false,recording);
+  for(let at=8000;at<=30000;at+=2000){
+    const input=at%4000===0;
+    assert.equal(feed(at,{input,output:!input},{...recording,windowClosedAt:at}),null);
+  }
+});
+
+test('after the audio stopped a pending seal retries even if another meeting makes sound',()=>{
+  const {feed,engine}=linked('edge');
+  assert.equal(tick(engine,6000,16000,false,recording)?.kind,'stop');
+  engine.stopFailed();
+  for(let at=18000;at<28000;at+=2000)assert.equal(feed(at,{input:true},{...recording,sealing:true}),null);
+  assert.equal(feed(28000,{input:true},{...recording,sealing:true})?.kind,'stop');
 });

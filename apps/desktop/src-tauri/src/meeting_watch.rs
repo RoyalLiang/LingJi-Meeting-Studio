@@ -129,6 +129,7 @@ struct TargetActivity {
     app: &'static str,
     input: bool,
     output: bool,
+    pids: Vec<i32>,
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -302,8 +303,9 @@ mod macos {
                 if let Some(target) = targets.iter_mut().find(|target| target.app == app) {
                     target.input |= input != 0;
                     target.output |= output != 0;
+                    if !target.pids.contains(&pid) { target.pids.push(pid); }
                 } else {
-                    targets.push(super::TargetActivity { app, input: input != 0, output: output != 0 });
+                    targets.push(super::TargetActivity { app, input: input != 0, output: output != 0, pids: vec![pid] });
                 }
             }
             if selected_unknown || (unknown && targets.is_empty()) {

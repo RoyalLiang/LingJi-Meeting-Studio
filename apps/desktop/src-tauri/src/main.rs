@@ -145,9 +145,15 @@ async fn meeting_window(
     authorize(&window, &state)?;
     #[cfg(target_os = "macos")]
     {
+        // Wake the hidden webview without starting a persistent capture
+        // worker. No screen read is queued while the timer is asleep.
+        if action == "wait" {
+            tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+            return Ok(serde_json::Value::Bool(true));
+        }
         let captures = state.captures.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let active = || !matches!(action.as_str(), "auto" | "manual") ||
+            let active = || !matches!(action.as_str(), "auto" | "manual" | "presence") ||
                 captures.direct_sessions().iter().any(|source| {
                     source["stopped"] == false && source["purged"] == false &&
                     record_id.as_deref().is_some_and(|id| source["recordId"] == id) &&

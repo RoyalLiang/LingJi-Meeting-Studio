@@ -341,7 +341,7 @@ function Workspace() {
     : targets?.browser ? (targets.feishu?'all':'browser') : targets?.feishu?'feishu':undefined;
   const screenshots = useMeetingScreenshots(record?.id,screenshotSession,
     authReady&&recording&&!stopping.current&&record?.id===activeId.current&&(nativeWindows || record?.capture==='recording'),
-    nativeWindows,targets?.screenshots && linkedMeeting?.id!=='' ? windowScope : undefined);
+    nativeWindows,targets?.screenshots && linkedMeeting?.id!=='' ? windowScope : undefined,Boolean(linkedApp && targets?.enabled));
   async function startLinkedMeeting(app?:MeetingTarget['app']) {
     setLinkedMeeting({id:'',app});
     let started;
@@ -350,7 +350,16 @@ function Workspace() {
   }
   const pendingStop = useRef<{recordId:string;mode:'pause'|'seal';title:string}|null>(null);
   // Keep ownership while a failed seal needs retry after capture has stopped.
-  const meetingAutomation=useMeetingAutomation(authReady && !syncCompanion ? boot?.meetingAutomation : undefined,{id:record?.id || '',recording:recording || Boolean(pendingStop.current?.recordId===activeId.current && pendingStop.current?.mode==='seal'),paused:record?.capture==='paused',busy:busy || stopping.current,startBlocked:loading || Boolean(modal)},{start:app=>startLinkedMeeting(app),stop:async ownedId=>activeId.current===ownedId ? stopCapture('seal') : false,error:setError});
+  const sealing = pendingStop.current?.recordId===activeId.current && pendingStop.current?.mode==='seal';
+  const meetingAutomation=useMeetingAutomation(authReady && !syncCompanion ? boot?.meetingAutomation : undefined,{
+    id:record?.id || '',recording:recording || sealing,paused:record?.capture==='paused',
+    busy:busy || stopping.current,startBlocked:loading || Boolean(modal),
+    windowClosedAt:screenshots?.windowClosedAt,sealing:!recording && sealing
+  },{
+    start:app=>startLinkedMeeting(app),
+    stop:async ownedId=>activeId.current===ownedId ? stopCapture('seal') : false,
+    error:setError
+  });
   useNativeMenuBar({ authenticated: authReady, recordTitle: record?.title || '', capture: record?.capture || 'idle', recording, busy: loading || busy || stopping.current,
     connection: !online && !localBackend ? 'offline' : !id ? 'idle' : connectionState }, {
     pause: () => { if (!stopping.current) void stopCapture('pause'); },

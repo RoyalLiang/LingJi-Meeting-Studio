@@ -10,8 +10,8 @@ extern "C" {
 
 pub fn request(action: &str, scope: &str, key: &str) -> Result<serde_json::Value, String> {
     if !matches!(scope, "all" | "browser" | "feishu" | "chrome" | "edge")
-        || !matches!(action, "list" | "permission" | "auto" | "manual")
-        || (action == "manual" && key.is_empty())
+        || !matches!(action, "list" | "permission" | "auto" | "manual" | "presence")
+        || (matches!(action, "manual" | "presence") && key.is_empty())
         || key.len() > 64
     {
         return Err("会议窗口请求无效".into());
@@ -37,6 +37,7 @@ mod tests {
     fn rejects_unscoped_requests_before_accessing_the_screen() {
         for (action, scope, key) in [
             ("manual", "all", ""),
+            ("presence", "feishu", ""),
             ("auto", "monitor", ""),
             ("desktop", "all", ""),
             ("manual", "chrome", "a\0b"),

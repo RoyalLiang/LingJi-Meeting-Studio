@@ -240,19 +240,23 @@ test('correction candidates skip repeated transcript scans and discard outdated 
   assert.equal(render([{id:'0',text:'字',revision:2}]),0);
 });
 
-test('macOS window sharing pins one meeting, skips unchanged frames, and discards late screen reads',async()=>{
+test('hidden macOS recordings use native ticks and thumbnails, pin one window, and discard late reads',async()=>{
   const requests=[],uploads=[],frames=[];
-  let issue='',time=0,sample,active=false,level=20,cleanup;
+  let issue='',time=0,wake,active=false,level=20,cleanup,closed;
   const bridge=await component('audio/meeting-window.ts',{'@tauri-apps/api/core':{invoke:async(command,args)=>{
-    assert.equal(command,'meeting_window');requests.push(args);return frames.shift();
-  }}});
+    assert.equal(command,'meeting_window');
+    if(args.action==='wait')return new Promise(resolve=>{assert.equal(wake,undefined);wake=()=>{wake=undefined;resolve(true);};});
+    requests.push(args);
+    const result=await frames.shift();
+    return result?.jpeg ? {...result,thumbnail:Buffer.alloc(32*18*4,level).toString('base64')} : result;
+  }}},{atob});
   const {useMeetingScreenshots}=await component('audio/meeting-screenshots.ts',{
     './meeting-window':bridge,
-    react:{useEffect:f=>{cleanup=f();},useState:value=>[value,next=>{if(typeof next==='string')issue=next;else if(value===false&&next===true)active=true;}],useCallback:f=>f,useRef:current=>({current})},
+    react:{useEffect:f=>{cleanup=f();},useState:value=>[value,next=>{if(typeof next==='string')issue=next;else if(value===false&&next===true)active=true;else if(value===undefined)closed=next;}],useCallback:f=>f,useRef:current=>({current})},
     '../api':{messageOf:String,api:async(path,method,body)=>{uploads.push({path,method,body});return {accepted:true,full:uploads.length===3};}}
-  },{Image:class{async decode(){}},performance:{now:()=>time},navigator:{},window:{setTimeout,clearTimeout,setInterval:f=>{sample=f;return 1;},clearInterval:()=>{sample=undefined;}},
-    AbortController,document:{createElement:()=>({getContext:()=>({drawImage(){},getImageData:()=>({data:Uint8ClampedArray.of(level,level,level,255)})})})}});
+  },{performance:{now:()=>time},navigator:{},window:{setTimeout,clearTimeout,clearInterval(){}},AbortController});
   const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const sample=async()=>{assert.ok(wake);wake();await tick();};
   const render=(enabled,scope)=>useMeetingScreenshots('record','session',enabled,true,scope);
   render(false,'chrome');cleanup();
   const manual=render(true,undefined);assert.equal(requests.length,0);assert.ok(manual.supported);cleanup();
@@ -265,17 +269,48 @@ test('macOS window sharing pins one meeting, skips unchanged frames, and discard
   assert.deepEqual({...uploads[0].body},{sessionId:'session',surface:'window',jpeg:'first',consent:true});
   time+=4500;await sample();assert.equal(requests.length,2);
   time+=16000;frames.push({key:'one',jpeg:'unchanged'});await sample();assert.equal(uploads.length,1);
+  frames.push({issue:'closed'});await sample();assert.equal(closed.session,'session');assert.ok(closed.at>0);
+  frames.push({issue:'changed'});await sample();assert.equal(closed,undefined,'a tab change does not mean the window closed');
   level=80;frames.push({key:'other',jpeg:'other'});await sample();
   assert.equal(requests.at(-1).key,'one');assert.equal(uploads.length,1);assert.match(issue,/切换/);
   frames.push({key:'one',jpeg:'slide'});await sample();assert.equal(uploads.length,2);
   time+=16000;level=140;let release;frames.push(new Promise(done=>{release=done;}));
-  const late=sample();await current.stop();assert.equal(sample,undefined);
-  release({key:'one',jpeg:'late'});await late;assert.equal(uploads.length,2);
+  await sample();await current.stop();assert.equal(wake,undefined);
+  release({key:'one',jpeg:'late'});await tick();assert.equal(uploads.length,2);
   frames.push({key:'chosen',jpeg:'last'});current.selectWindow('chosen');await tick();
   assert.equal(requests.at(-1).action,'manual');assert.equal(requests.at(-1).key,'chosen');
-  assert.equal(uploads.length,3);assert.match(issue,/24/);assert.equal(sample,undefined);cleanup();
+  assert.equal(uploads.length,3);assert.match(issue,/24/);assert.equal(wake,undefined);cleanup();
   frames.push({issue:'permission'});render(true,'feishu');await tick();
-  assert.match(issue,/隐私与安全性/);assert.equal(sample,undefined);assert.equal(uploads.length,3);
+  assert.match(issue,/隐私与安全性/);assert.equal(wake,undefined);assert.equal(uploads.length,3);
   assert.equal(requests.some(item=>item.action==='permission'),false,'never request OS permission automatically');
+  cleanup();
+  frames.push({issue:'missing'});render(true,'edge');await tick();cleanup();
+  const total=requests.length;
+  await sample();assert.equal(requests.length,total,'a late native wake must not start another capture');
+});
+
+test('a full linked recording watches only window existence and stops on permission loss',async()=>{
+  const actions=[],signals=[];
+  let wake,cleanup,uploads=0;
+  const bridge=await component('audio/meeting-window.ts',{'@tauri-apps/api/core':{invoke:async(_command,args)=>{
+    if(args.action==='wait')return new Promise(resolve=>{wake=()=>{wake=undefined;resolve(true);};});
+    actions.push(args.action);
+    assert.equal(args.recordId,'rec');assert.equal(args.sessionId,'sess');assert.equal(args.scope,'edge');
+    if(args.action==='auto')return {key:'pinned',jpeg:'last',thumbnail:Buffer.alloc(2304,28).toString('base64')};
+    assert.equal(args.key,'pinned');
+    return {issue:actions.length===2?'closed':'permission'};
+  }}},{atob});
+  const screen=await component('audio/meeting-screenshots.ts',{
+    './meeting-window':bridge,
+    react:{useEffect:f=>{cleanup=f();},useState:value=>[value,next=>{if(value===undefined)signals.push(next);}],useCallback:f=>f,useRef:current=>({current})},
+    '../api':{messageOf:String,api:async()=>{uploads++;return {accepted:true,full:true};}}
+  },{performance,navigator:{},window:{setTimeout,clearTimeout,clearInterval(){}},AbortController});
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  screen.useMeetingScreenshots('rec','sess',true,true,'edge',true);
+  await tick();wake();await tick();
+  assert.equal(signals.at(-1).session,'sess');
+  wake();await tick();
+  assert.equal(signals.at(-1),undefined);assert.equal(wake,undefined);assert.equal(uploads,1);
+  assert.deepEqual(actions,['auto','presence','presence']);
   cleanup();
 });

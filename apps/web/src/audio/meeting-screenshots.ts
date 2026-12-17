@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, messageOf} from '../api';
-import {readMeetingWindow, type WindowScope} from './meeting-window';
+import {meetingWindowClosed, readMeetingWindow, waitForMeetingSample, type WindowScope} from './meeting-window';
 
 function meaningfullyChanged(previous: Uint8ClampedArray | undefined, next: Uint8ClampedArray) {
   if (!previous) return true;
@@ -29,11 +29,12 @@ async function encodeScreenshot(canvas:HTMLCanvasElement) {
   });
 }
 
-export function useMeetingScreenshots(recordId: string | undefined, sessionId: string | undefined, enabled: boolean, native=false, autoScope?:WindowScope) {
+export function useMeetingScreenshots(recordId: string | undefined, sessionId: string | undefined, enabled: boolean, native=false, autoScope?:WindowScope, linked=false) {
   const [active, setActive] = useState(false), [picking, setPicking] = useState(false), [issue, setIssue] = useState('');
   const generation = useRef(0), stream = useRef<MediaStream | null>(null), interval = useRef<number | undefined>(undefined);
   const pending = useRef<Promise<void> | undefined>(undefined);
   const stoppedSession=useRef<string|undefined>(undefined);
+  const [closed,setClosed]=useState<{session:string;at:number}>();
   const player = useRef<HTMLVideoElement | null>(null);
   const upload = useRef<AbortController | null>(null);
   const stopTrack = useCallback(() => {
@@ -47,30 +48,32 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
   }, []);
   useEffect(() => {
     stopTrack();
+    setClosed(undefined);
     setActive(false);
     setPicking(false);
     setIssue('');
     if(enabled && native && autoScope && recordId && sessionId && stoppedSession.current!==sessionId)startNative(autoScope);
     return stopTrack;
-  }, [recordId, sessionId, enabled, stopTrack, native, autoScope]);
+  }, [recordId, sessionId, enabled, stopTrack, native, autoScope, linked]);
 
   async function stop() {
     stoppedSession.current=sessionId;
     stopTrack();
+    setClosed(undefined);
     setActive(false);
     setPicking(false);
     setIssue('');
     await pending.current;
   }
 
-  async function saveFrame(jpeg:string,surface:'browser'|'window') {
+  async function saveFrame(jpeg:string,surface:'browser'|'window',keepPresence=false) {
     const controller=upload.current=new AbortController();
     const timeout=window.setTimeout(()=>controller.abort(),6000);
     const saved = await api<{full:boolean;accepted?:boolean}>(`/records/${recordId}/screenshots`, 'POST', {sessionId, surface, jpeg, consent:true}, controller.signal)
       .finally(()=>{window.clearTimeout(timeout);if(upload.current===controller)upload.current=null;});
     if (saved.full && !controller.signal.aborted) {
       stoppedSession.current=sessionId;
-      stopTrack();
+      if(!keepPresence)stopTrack();
       setActive(false);
       setIssue('已保存 24 张会议截图。');
     }
@@ -81,46 +84,60 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
     if(!enabled || !native || !recordId || !sessionId)return;
     stopTrack();
     const current=generation.current;
-    let key=selectedKey,loading=false,savedAt=-Infinity;
+    let key=selectedKey,savedAt=-Infinity,full=false;
+    const keepPresence=linked && !selectedKey;
     let previous:Uint8ClampedArray|undefined;
-    const canvas=document.createElement('canvas');
-    canvas.width=32;canvas.height=18;
-    const ctx=canvas.getContext('2d',{willReadFrequently:true});
-    if(!ctx){setIssue('当前环境无法生成会议截图。');return;}
-    ctx.imageSmoothingQuality='high';
+    setClosed(undefined);
     setActive(true);
     setIssue('');
     const sample=async()=>{
-      if(generation.current!==current || loading || performance.now()-savedAt<15000)return;
-      loading=true;
+      if(generation.current!==current)return;
       try{
+        if(full || performance.now()-savedAt<15000){
+          // A long meeting can reach its frame limit before it ends. Only
+          // check window existence here, never request another image.
+          if(keepPresence && key){
+            const status=await meetingWindowClosed(recordId,sessionId,scope,key);
+            if(generation.current!==current)return;
+            setClosed(status.closed ? {session:sessionId,at:Date.now()} : undefined);
+            if(status.denied){stopTrack();setActive(false);setIssue('录屏权限已关闭。');}
+          }
+          return;
+        }
         const frame=await readMeetingWindow(recordId,sessionId,scope,!selectedKey,key);
         if(generation.current!==current)return;
+        setClosed(frame.closed ? {session:sessionId,at:Date.now()} : undefined);
         if(frame.issue!==undefined){
           if(frame.denied){stopTrack();setActive(false);}
           setIssue(frame.issue);
           return;
         }
         key=frame.key;
-        const image=new Image();
-        image.src='data:image/jpeg;base64,'+frame.jpeg;
-        await image.decode();
-        if(generation.current!==current)return;
-        ctx.drawImage(image,0,0,canvas.width,canvas.height);
-        const next=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+        const next=frame.thumbnail;
         if(!meaningfullyChanged(previous,next)){setIssue('');return;}
-        const saved=await saveFrame(frame.jpeg,'window');
-        if(generation.current!==current || saved.accepted===false)return;
+        const saved=await saveFrame(frame.jpeg,'window',keepPresence);
+        if(generation.current!==current)return;
+        full=saved.full;
+        if(full || saved.accepted===false)return;
         previous=next;savedAt=performance.now();
         setIssue('');
       }catch(error){
-        if(generation.current===current)setIssue(messageOf(error));
-      }finally{loading=false;}
+        if(generation.current===current){setClosed(undefined);setIssue(messageOf(error));}
+      }
     };
     // The native call is a bounded one-shot. A late result must not delay
     // sealing audio or upload a frame into a different session.
-    interval.current=window.setInterval(sample,4500);
-    void sample();
+    void (async()=>{
+      while(generation.current===current){
+        await sample();
+        if(generation.current!==current)return;
+        try{await waitForMeetingSample();}
+        catch{
+          // A transient IPC failure must not become a tight capture loop.
+          await new Promise(resolve=>window.setTimeout(resolve,4500));
+        }
+      }
+    })();
   }
 
   async function start() {
@@ -209,5 +226,6 @@ export function useMeetingScreenshots(recordId: string | undefined, sessionId: s
     }
   }
 
-  return {active, picking, issue, start, stop, selectWindow:(key:string)=>startNative('all',key), supported:native||typeof navigator.mediaDevices?.getDisplayMedia === 'function'};
+  const windowClosedAt=enabled && autoScope && closed && closed.session===sessionId ? closed.at : undefined;
+  return {active, picking, issue, windowClosedAt, start, stop, selectWindow:(key:string)=>startNative('all',key), supported:native||typeof navigator.mediaDevices?.getDisplayMedia === 'function'};
 }

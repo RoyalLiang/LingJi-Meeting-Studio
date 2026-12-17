@@ -26,10 +26,13 @@ static BOOL MeetingTitle(NSString *title, NSString *bundle) {
         return YES;
     }
     if (![app isEqualToString:@"feishu"]) {
-        for (NSString *suffix in @[@" - Google Chrome", @" - Microsoft Edge", @" – Google Chrome"]) {
-            if ([name hasSuffix:suffix]) name = [name substringToIndex:name.length - suffix.length];
+        for (NSString *suffix in @[@" - Google Chrome", @" - Microsoft Edge", @" – Google Chrome", @" – Microsoft Edge"]) {
+            if ([name hasSuffix:suffix]) {
+                name = [name substringToIndex:name.length - suffix.length];
+                break;
+            }
         }
-        if ([name rangeOfString:@"^Meet [–-] [a-z]{3}-[a-z]{4}-[a-z]{3}$"
+        if ([name rangeOfString:@"^(Google )?Meet [–—-] [a-z]{3}-[a-z]{4}-[a-z]{3}$"
                         options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     }
     NSArray *products = [app isEqualToString:@"feishu"]
@@ -38,7 +41,7 @@ static BOOL MeetingTitle(NSString *title, NSString *bundle) {
             @"Zoom Meeting", @"Zoom 会议", @"腾讯会议", @"Microsoft Teams Meeting"];
     for (NSString *product in products) {
         if ([name isEqualToString:product]) return YES;
-        for (NSString *separator in @[@" - ", @" – ", @" | ", @" · "]) {
+        for (NSString *separator in @[@" - ", @" – ", @" — ", @" | ", @" · "]) {
             if ([name hasSuffix:[separator stringByAppendingString:product]] ||
                 [name hasPrefix:[product stringByAppendingString:separator]]) return YES;
         }
@@ -55,22 +58,23 @@ static NSString *WindowKey(SCWindow *window) {
     NSData *data = [identity dataUsingEncoding:NSUTF8StringEncoding];
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
-    return [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0];
+    // The prefix can rule out a closed window even if its tab or title changed.
+    NSString *hash = [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0];
+    return [NSString stringWithFormat:@"%u:%@", window.windowID, hash];
 }
 
-static NSArray<SCWindow *> *Windows(NSString *scope, BOOL automatic) {
-    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
-    __block SCShareableContent *content;
-    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
-        completionHandler:^(SCShareableContent *result, NSError *error) {
-            if (!error) content = result;
-            dispatch_semaphore_signal(ready);
-        }];
-    if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) || !content) return nil;
+static BOOL VisibleOnly(BOOL automatic, NSString *key) {
+    return !automatic && !key.length;
+}
+
+static NSArray<SCWindow *> *MatchingWindows(NSArray<SCWindow *> *inventory, NSString *scope, BOOL automatic, NSString *key, BOOL *present) {
+    BOOL visibleOnly = VisibleOnly(automatic, key);
+    if (present) *present = NO;
     NSMutableArray *windows = [NSMutableArray array];
-    for (SCWindow *window in content.windows) {
+    for (SCWindow *window in inventory) {
+        if (present && key.length && [key hasPrefix:[NSString stringWithFormat:@"%u:", window.windowID]]) *present = YES;
         NSString *bundle = window.owningApplication.bundleIdentifier;
-        if (!bundle || !window.isOnScreen || window.windowLayer != 0 ||
+        if (!bundle || (visibleOnly && !window.isOnScreen) || window.windowLayer != 0 ||
             window.frame.size.width < 320 || window.frame.size.height < 180) continue;
         NSString *app = AppForBundle(bundle);
         if (!app || !([scope isEqualToString:@"all"] || [scope isEqualToString:app] ||
@@ -79,6 +83,21 @@ static NSArray<SCWindow *> *Windows(NSString *scope, BOOL automatic) {
         [windows addObject:window];
     }
     return windows;
+}
+
+static NSArray<SCWindow *> *Windows(NSString *scope, BOOL automatic, NSString *key, BOOL *present) {
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    __block SCShareableContent *content;
+    // The manual picker lists visible windows. A meeting on another Space
+    // or under another app can still be captured as an independent window.
+    BOOL visibleOnly = VisibleOnly(automatic, key);
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:visibleOnly
+        completionHandler:^(SCShareableContent *result, NSError *error) {
+            if (!error) content = result;
+            dispatch_semaphore_signal(ready);
+        }];
+    if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) || !content) return nil;
+    return MatchingWindows(content.windows, scope, automatic, key, present);
 }
 
 static NSData *Encode(CGImageRef image) {
@@ -94,7 +113,30 @@ static NSData *Encode(CGImageRef image) {
     return nil;
 }
 
-static NSData *CaptureWindow(SCWindow *window) {
+// Compare native frames even when the hidden WKWebView defers image.decode().
+static NSDictionary *Frame(CGImageRef image) {
+    unsigned char pixels[32 * 18 * 4] = {0};
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    if (!rgb) return nil;
+    CGContextRef context = CGBitmapContextCreate(pixels, 32, 18, 8, 32 * 4, rgb,
+        kCGImageAlphaPremultipliedLast | (CGBitmapInfo)kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(rgb);
+    if (!context) return nil;
+    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+    CGContextDrawImage(context, CGRectMake(0, 0, 32, 18), image);
+    CGContextRelease(context);
+    BOOL visible = NO;
+    for (size_t i = 3; i < sizeof pixels; i += 4) {
+        if (pixels[i]) { visible = YES; break; }
+    }
+    if (!visible) return nil;
+    NSData *jpeg = Encode(image);
+    if (!jpeg) return nil;
+    return @{@"jpeg":[jpeg base64EncodedStringWithOptions:0],
+             @"thumbnail":[[NSData dataWithBytes:pixels length:sizeof pixels] base64EncodedStringWithOptions:0]};
+}
+
+static NSDictionary *CaptureWindow(SCWindow *window) {
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
     SCStreamConfiguration *config = [SCStreamConfiguration new];
     CGSize size = window.frame.size;
@@ -106,13 +148,13 @@ static NSData *CaptureWindow(SCWindow *window) {
     config.ignoreShadowsSingleWindow = YES;
     config.includeChildWindows = NO;
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
-    __block NSData *jpeg;
+    __block NSDictionary *frame;
     [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef image, NSError *error) {
-        if (!error && image) jpeg = Encode(image);
+        if (!error && image) frame = Frame(image);
         dispatch_semaphore_signal(ready);
     }];
     if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC))) return nil;
-    return jpeg;
+    return frame;
 }
 
 static NSDictionary *Request(NSString *action, NSString *scope, NSString *key) {
@@ -120,8 +162,10 @@ static NSDictionary *Request(NSString *action, NSString *scope, NSString *key) {
         return @{@"allowed":@(CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess())};
     }
     if (!CGPreflightScreenCaptureAccess()) return @{@"issue":@"permission"};
-    BOOL automatic = [action isEqualToString:@"auto"];
-    NSArray *windows = Windows(scope, automatic);
+    BOOL probe = [action isEqualToString:@"presence"];
+    BOOL automatic = probe || [action isEqualToString:@"auto"];
+    BOOL present = NO;
+    NSArray *windows = Windows(scope, automatic, key, &present);
     if (!windows) return @{@"issue":@"unavailable"};
     if ([action isEqualToString:@"list"]) {
         NSMutableArray *choices = [NSMutableArray array];
@@ -133,17 +177,19 @@ static NSDictionary *Request(NSString *action, NSString *scope, NSString *key) {
         return @{@"windows":choices};
     }
     if (automatic && windows.count > 1) return @{@"issue":@"ambiguous"};
+    if (automatic && key.length && !present && !windows.count) return @{@"issue":@"closed"};
+    if (probe) return @{@"present":@(present)};
     for (SCWindow *window in windows) {
         NSString *candidate = WindowKey(window);
         if (key.length && ![candidate isEqualToString:key]) continue;
-        NSData *jpeg = CaptureWindow(window);
-        if (!jpeg) return @{@"issue":@"unavailable"};
+        NSDictionary *frame = CaptureWindow(window);
+        if (!frame) return @{@"issue":@"unavailable"};
         // Discard a frame if the user switched tabs while capture was in flight.
-        NSArray *verified = Windows(scope, automatic);
+        NSArray *verified = Windows(scope, automatic, key, NULL);
         if (automatic && verified.count != 1) break;
         for (SCWindow *current in verified) {
             if ([WindowKey(current) isEqualToString:candidate])
-                return @{@"key":candidate, @"jpeg":[jpeg base64EncodedStringWithOptions:0]};
+                return @{@"key":candidate, @"jpeg":frame[@"jpeg"], @"thumbnail":frame[@"thumbnail"]};
         }
         break;
     }
